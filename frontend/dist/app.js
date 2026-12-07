@@ -756,7 +756,7 @@
             <span class="attach-name" title="${esc(fname)}">${esc(fname)}</span>
             <span class="attach-sub">${esc(m.fileSize || "Local attachment")}</span>
           </div>
-          ${m.filePath ? `<button class="attach-btn" data-reveal-file="${esc(m.filePath)}">Show</button>` : ""}
+          ${m.filePath ? `<button class="attach-btn" data-open-file="${esc(m.filePath)}">Open</button><button class="attach-btn" data-reveal-file="${esc(m.filePath)}">Show</button>` : ""}
         </div>`;
     }
 
@@ -1522,9 +1522,15 @@
         return;
       }
 
+      const openFileBtn = e.target.closest("[data-open-file]");
+      if (openFileBtn) {
+        api()?.OpenFile(openFileBtn.dataset.openFile).catch((err) => showToast(String(err), "error", 3500));
+        return;
+      }
+
       const revealBtn = e.target.closest("[data-reveal-file]");
       if (revealBtn) {
-        api()?.OpenFileLocation(revealBtn.dataset.revealFile).catch(() => {});
+        api()?.OpenFileLocation(revealBtn.dataset.revealFile).catch((err) => showToast(String(err), "error", 3500));
         return;
       }
 

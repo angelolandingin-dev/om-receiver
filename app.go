@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -502,22 +501,14 @@ func (a *App) OpenFile(filePath string) error {
 	if _, err := os.Stat(clean); err != nil {
 		return fmt.Errorf("file not found: %s", clean)
 	}
-	return exec.Command("rundll32", "url.dll,FileProtocolHandler", clean).Start()
+	return openLocalFile(clean)
 }
 
 func (a *App) OpenFileLocation(filePath string) error {
 	if filePath == "" {
 		return fmt.Errorf("empty file path")
 	}
-	clean := filepath.Clean(filePath)
-	if _, err := os.Stat(clean); err == nil {
-		return exec.Command("explorer", "/select,"+clean).Start()
-	}
-	dir := filepath.Dir(clean)
-	if _, err := os.Stat(dir); err == nil {
-		return exec.Command("explorer", dir).Start()
-	}
-	return fmt.Errorf("file not found on disk: %s", clean)
+	return revealLocalFile(filepath.Clean(filePath))
 }
 
 func (a *App) GetImageDataURL(filePath string) (string, error) {

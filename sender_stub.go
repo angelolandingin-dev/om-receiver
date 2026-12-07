@@ -46,3 +46,11 @@ func reactViaOutputMessenger(req ReactRequest) (SendResult, error) {
 func diagnoseOutputMessengerBridge() (BridgeDiagnostics, error) {
 	return BridgeDiagnostics{Details: "Windows-only bridge"}, nil
 }
+
+func openLocalFile(cleanPath string) error {
+	return fmt.Errorf("opening local files is only supported on Windows")
+}
+
+func revealLocalFile(cleanPath string) error {
+	return fmt.Errorf("revealing local files is only supported on Windows")
+}

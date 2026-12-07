@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 type SendRequest struct {
@@ -787,4 +788,53 @@ func diagnoseOutputMessengerBridge() (BridgeDiagnostics, error) {
 		return BridgeDiagnostics{Details: raw}, jsonErr
 	}
 	return diag, nil
+}
+
+func openLocalFile(cleanPath string) error {
+	shell32 := syscall.NewLazyDLL("shell32.dll")
+	shellExec := shell32.NewProc("ShellExecuteW")
+	verb, err := syscall.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	file, err := syscall.UTF16PtrFromString(cleanPath)
+	if err != nil {
+		return err
+	}
+	dir, err := syscall.UTF16PtrFromString(filepath.Dir(cleanPath))
+	if err != nil {
+		return err
+	}
+	r, _, _ := shellExec.Call(
+		0,
+		uintptr(unsafe.Pointer(verb)),
+		uintptr(unsafe.Pointer(file)),
+		0,
+		uintptr(unsafe.Pointer(dir)),
+		1, // SW_SHOWNORMAL
+	)
+	if r <= 32 {
+		return fmt.Errorf("ShellExecuteW failed with code %d for %s", r, cleanPath)
+	}
+	return nil
+}
+
+func revealLocalFile(cleanPath string) error {
+	if _, err := os.Stat(cleanPath); err == nil {
+		cmd := exec.Command("explorer.exe")
+		// Pass /select, outside quotes so explorer.exe parses paths containing spaces properly.
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			CmdLine: fmt.Sprintf(`explorer.exe /select,"%s"`, cleanPath),
+		}
+		return cmd.Start()
+	}
+	dir := filepath.Dir(cleanPath)
+	if _, err := os.Stat(dir); err == nil {
+		cmd := exec.Command("explorer.exe")
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			CmdLine: fmt.Sprintf(`explorer.exe "%s"`, dir),
+		}
+		return cmd.Start()
+	}
+	return fmt.Errorf("file not found on disk: %s", cleanPath)
 }
