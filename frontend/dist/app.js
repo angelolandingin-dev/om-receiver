@@ -151,6 +151,7 @@
     mdModalRaw: "",
     mdModalPath: "",
     pendingNewInView: 0,
+    pinBottom: true,
     lightboxPath: "",
     paletteItems: [],
     paletteIndex: 0,
@@ -946,10 +947,11 @@
   function renderAuthView() {
     const a = state.auth || {};
     const loggedIn = Boolean(a.authenticated);
+    const wasHidden = $("appShell").classList.contains("hidden");
     $("loginScreen").classList.toggle("hidden", loggedIn);
     $("appShell").classList.toggle("hidden", !loggedIn);
 
-    const ver = "v" + ((state.status && state.status.version) || "0.4.0").replace(/^v/, "");
+    const ver = "v" + ((state.status && state.status.version) || "0.6.2").replace(/^v/, "");
     $("loginVersionBadge").textContent = ver;
 
     if (!loggedIn) {
@@ -971,6 +973,13 @@
     } else {
       $("settingsAccountTitle").textContent = a.displayName || a.username || "Signed in";
       $("settingsAccountSub").textContent = `${a.myJid || a.username} · ${a.host}:${a.port || 14121}`;
+      if (wasHidden) {
+        state.pinBottom = true;
+        scrollToBottom(false);
+        setTimeout(() => {
+          if (state.pinBottom) scrollToBottom(false);
+        }, 80);
+      }
     }
   }
 
@@ -1575,8 +1584,17 @@
 
   function scrollToBottom(smooth = false) {
     const el = $("timeline");
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    if (!el) return;
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+      requestAnimationFrame(() => {
+        el.scrollTop = el.scrollHeight;
+      });
+    }
     state.pendingNewInView = 0;
+    state.pinBottom = true;
     $("jumpBottomBtn").classList.add("hidden");
   }
 
@@ -1618,11 +1636,11 @@
     html += "</div>";
 
     $("timeline").innerHTML = html;
-    hydrateInlineImages();
-
     if (wasAtBottom) {
+      state.pinBottom = true;
       scrollToBottom(false);
     }
+    hydrateInlineImages();
   }
 
   function appendMessageToTimeline(msg) {
@@ -1645,16 +1663,26 @@
       if (img.src) continue;
       const p = img.dataset.imgPath;
       if (!p) continue;
+      const pinAfterLoad = () => {
+        if (state.pinBottom) scrollToBottom(false);
+      };
       if (state.imageCache.has(p)) {
         const cached = state.imageCache.get(p);
-        if (cached) img.src = cached;
-        else img.closest(".img-preview-wrap")?.remove();
+        if (cached) {
+          img.onload = pinAfterLoad;
+          img.src = cached;
+          pinAfterLoad();
+        } else {
+          img.closest(".img-preview-wrap")?.remove();
+        }
         continue;
       }
       try {
         const url = await api().GetImageDataURL(p);
         state.imageCache.set(p, url);
+        img.onload = pinAfterLoad;
         img.src = url;
+        pinAfterLoad();
       } catch (_) {
         state.imageCache.set(p, "");
         img.closest(".img-preview-wrap")?.remove();
@@ -1674,12 +1702,14 @@
       if (state.mdCache.has(p)) {
         const cached = state.mdCache.get(p);
         bodyEl.innerHTML = cached ? renderMarkdown(cached) : `<span style="color:var(--text-3)">File not found on disk</span>`;
+        if (state.pinBottom) scrollToBottom(false);
         continue;
       }
       try {
         const raw = await api().GetTextFileContent(p);
         state.mdCache.set(p, raw);
         bodyEl.innerHTML = renderMarkdown(raw);
+        if (state.pinBottom) scrollToBottom(false);
       } catch (err) {
         state.mdCache.set(p, "");
         bodyEl.innerHTML = `<span style="color:var(--text-3)">${esc(String(err).replace(/^Error:\s*/i, "") || "Preview unavailable")}</span>`;
@@ -2395,7 +2425,9 @@
     };
 
     $("timeline").addEventListener("scroll", () => {
-      if (isNearBottom()) {
+      const near = isNearBottom();
+      state.pinBottom = near;
+      if (near) {
         state.pendingNewInView = 0;
         $("jumpBottomBtn").classList.add("hidden");
       }
