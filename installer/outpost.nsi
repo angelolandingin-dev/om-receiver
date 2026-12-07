@@ -77,7 +77,7 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
   Delete "$INSTDIR\${APP_EXE}"
-  Delete "$INSTDIR\${APP_EXE}.old"
+  Delete "$INSTDIR\${APP_EXE}.old*"
   Delete "$INSTDIR\outpost.ico"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

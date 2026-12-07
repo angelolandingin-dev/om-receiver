@@ -21,10 +21,12 @@ import (
 )
 
 type XMPPCredentials struct {
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	SelfName   string `json:"selfName,omitempty"`
+	ProfileDir string `json:"profileDir,omitempty"`
 }
 
 type XMPPReactionEvent struct {
@@ -66,17 +68,19 @@ type XMPPCallbacks struct {
 
 type XMPPClient struct {
 	conn    net.Conn
+	reader  *bufio.Reader
 	writeMu sync.Mutex
 	stopCh  chan struct{}
 	closed  bool
 	closeMu sync.Mutex
 
-	host     string
-	port     int
-	username string
-	myJID    string
-	selfName string
-	cb       XMPPCallbacks
+	host       string
+	port       int
+	username   string
+	myJID      string
+	selfName   string
+	profileDir string
+	cb         XMPPCallbacks
 
 	iqMu      sync.Mutex
 	iqWaiters map[string]chan rawIQ
@@ -99,6 +103,7 @@ type pendingIncomingFile struct {
 	MessageID   string
 	IsRoom      bool
 	ChatroomKey string
+	CreatedAt   time.Time
 }
 
 func xmlEscape(s string) string {
@@ -164,13 +169,19 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 		return nil, fmt.Errorf("cannot connect to %s: %w", addr, err)
 	}
 
+	selfName := strings.TrimSpace(creds.SelfName)
+	if selfName == "" {
+		selfName = user
+	}
 	c := &XMPPClient{
-		conn:      conn,
-		stopCh:    make(chan struct{}),
-		host:      host,
-		port:      port,
-		username:  user,
-		selfName:  user,
+		conn:          conn,
+		reader:        bufio.NewReaderSize(conn, 32*1024),
+		stopCh:        make(chan struct{}),
+		host:          host,
+		port:          port,
+		username:      user,
+		selfName:      selfName,
+		profileDir:    strings.TrimSpace(creds.ProfileDir),
 		cb:            cb,
 		iqWaiters:     make(map[string]chan rawIQ),
 		incomingFiles: make(map[string]pendingIncomingFile),
@@ -204,7 +215,7 @@ func (c *XMPPClient) handshake(user, password string) error {
 		return fmt.Errorf("stream open failed: %w", err)
 	}
 
-	dec := xml.NewDecoder(bufio.NewReader(c.conn))
+	dec := xml.NewDecoder(c.reader)
 	if err := waitForElement(dec, "features"); err != nil {
 		return fmt.Errorf("server greeting failed: %w", err)
 	}
@@ -242,7 +253,7 @@ func (c *XMPPClient) handshake(user, password string) error {
 	if err := c.openStream(); err != nil {
 		return fmt.Errorf("post-auth stream reopen failed: %w", err)
 	}
-	dec = xml.NewDecoder(bufio.NewReader(c.conn))
+	dec = xml.NewDecoder(c.reader)
 	if err := waitForElement(dec, "features"); err != nil {
 		return fmt.Errorf("post-auth features failed: %w", err)
 	}
@@ -450,7 +461,7 @@ type rawPresence struct {
 }
 
 func (c *XMPPClient) readLoop() {
-	dec := xml.NewDecoder(bufio.NewReader(c.conn))
+	dec := xml.NewDecoder(c.reader)
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -510,6 +521,12 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		if c.incomingFiles == nil {
 			c.incomingFiles = make(map[string]pendingIncomingFile)
 		}
+		cutoff := time.Now().Add(-10 * time.Minute)
+		for k, v := range c.incomingFiles {
+			if !v.CreatedAt.IsZero() && v.CreatedAt.Before(cutoff) {
+				delete(c.incomingFiles, k)
+			}
+		}
 		c.incomingFiles[sid] = pendingIncomingFile{
 			SID:         sid,
 			FromJID:     iq.From,
@@ -518,6 +535,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			MessageID:   strings.TrimSpace(iq.SI.MessageID),
 			IsRoom:      iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference."),
 			ChatroomKey: strings.TrimSpace(iq.SI.ChatroomKey),
+			CreatedAt:   time.Now(),
 		}
 		c.incomingMu.Unlock()
 
@@ -855,6 +873,27 @@ func (c *XMPPClient) SendReadReceipt(toJID, origMsgID string, isRoom bool) error
 	stanza := fmt.Sprintf(
 		`<message to='%s' from='%s' type='%s'%s dt='%s'><x xmlns='jabber:x:event'><displayed/><id>%s</id></x></message>`,
 		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(dt), xmlEscape(origMsgID),
+	)
+	return c.sendRaw(stanza)
+}
+
+func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
+	if toJID == "" {
+		return nil
+	}
+	msgType := "chat"
+	extra := ""
+	if isRoom {
+		msgType = "groupchat"
+		extra = ` chatroom='1'`
+	}
+	stateEl := "<paused/>"
+	if typing {
+		stateEl = "<composing/>"
+	}
+	stanza := fmt.Sprintf(
+		`<message to='%s' from='%s' type='%s'%s><x xmlns='jabber:x:event'>%s</x></message>`,
+		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, stateEl,
 	)
 	return c.sendRaw(stanza)
 }
@@ -1257,7 +1296,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	))
 
 	// Save incoming file directly into Output Messenger's shared Received Files folder (fallback ~/Downloads/Outpost)
-	dlDir := resolveSharedFilesDir("", "Received Files", "Outpost")
+	dlDir := resolveSharedFilesDir(c.profileDir, "Received Files", "Outpost")
 
 	outPath := filepath.Join(dlDir, pending.FileName)
 	if _, err := os.Stat(outPath); err == nil {
@@ -1275,9 +1314,9 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	if pending.Size > 0 {
 		reader = io.LimitReader(sock, pending.Size)
 	}
-	written, _ := io.Copy(f, reader)
+	written, copyErr := io.Copy(f, reader)
 	_ = f.Close()
-	if written == 0 {
+	if copyErr != nil || written == 0 || (pending.Size > 0 && written < pending.Size) {
 		_ = os.Remove(outPath)
 		return
 	}
@@ -1345,10 +1384,14 @@ func (c *XMPPClient) handleDisconnect(err error) {
 	}
 	c.closed = true
 	close(c.stopCh)
+	c.closeMu.Unlock()
+
+	c.writeMu.Lock()
 	if c.conn != nil {
 		_ = c.conn.Close()
 	}
-	c.closeMu.Unlock()
+	c.writeMu.Unlock()
+
 	if c.cb.OnDisconnected != nil {
 		c.cb.OnDisconnected(err)
 	}
@@ -1365,7 +1408,9 @@ func (c *XMPPClient) Close() {
 	c.closeMu.Unlock()
 
 	_ = c.sendRaw("</stream:stream>")
+	c.writeMu.Lock()
 	if c.conn != nil {
 		_ = c.conn.Close()
 	}
+	c.writeMu.Unlock()
 }

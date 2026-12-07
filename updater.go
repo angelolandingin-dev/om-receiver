@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -193,6 +195,7 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 
 	total := resp.ContentLength
 	var downloaded int64
+	hasher := sha256.New()
 	buf := make([]byte, 32*1024)
 	lastPct := -1
 
@@ -204,6 +207,7 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 				_ = os.Remove(newPath)
 				return fmt.Errorf("write error: %w", writeErr)
 			}
+			_, _ = hasher.Write(buf[:n])
 			downloaded += int64(n)
 			if total > 0 && ctx != nil {
 				pct := int(downloaded * 100 / total)
@@ -241,6 +245,34 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 	if readErr != nil || magic[0] != 'M' || magic[1] != 'Z' {
 		_ = os.Remove(newPath)
 		return errors.New("downloaded file is not a valid Windows executable")
+	}
+
+	// Verify SHA-256 against release SHA256SUMS.txt when available
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if idx := strings.LastIndex(downloadURL, "/"); idx > 0 {
+		assetFile := downloadURL[idx+1:]
+		sumsURL := downloadURL[:idx+1] + "SHA256SUMS.txt"
+		if sReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil); err == nil {
+			sReq.Header.Set("User-Agent", fmt.Sprintf("om-receiver/%s", AppVersion))
+			if sResp, err := client.Do(sReq); err == nil {
+				if sResp.StatusCode == http.StatusOK {
+					if rawSums, err := io.ReadAll(io.LimitReader(sResp.Body, 32*1024)); err == nil {
+						for _, line := range strings.Split(string(rawSums), "\n") {
+							fields := strings.Fields(line)
+							if len(fields) >= 2 && strings.EqualFold(filepath.Base(fields[1]), assetFile) {
+								if !strings.EqualFold(fields[0], actualHash) {
+									_ = sResp.Body.Close()
+									_ = os.Remove(newPath)
+									return errors.New("update checksum verification failed")
+								}
+								break
+							}
+						}
+					}
+				}
+				_ = sResp.Body.Close()
+			}
+		}
 	}
 
 	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {

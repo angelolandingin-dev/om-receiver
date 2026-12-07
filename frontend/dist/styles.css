@@ -180,6 +180,11 @@ button, input, select, textarea {
   outline: none;
 }
 
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 2px;
+}
+
 button {
   cursor: pointer;
 }
@@ -2562,17 +2567,119 @@ html[data-style="thread"] .msg-group:hover {
   to { opacity: 1; transform: translateX(0); }
 }
 
-/* ================= FULLSCREEN / WIDESCREEN OPTIMIZATIONS ================= */
+/* ================= FULLSCREEN / WIDESCREEN & RESPONSIVE OPTIMIZATIONS ================= */
 @media (min-width: 1440px) {
-  .msg-row {
-    gap: 12px;
+  .msg-col {
+    max-width: min(var(--msg-max-width, 86%), 860px);
   }
-  .bubble {
-    max-width: min(var(--msg-max-w, 86%), 860px);
-  }
-  .inspector-drawer {
+  .inspector {
     width: 310px;
   }
+}
+
+@media (max-width: 960px) {
+  .app-shell {
+    grid-template-columns: 54px min(var(--sidebar-width), 230px) 1fr;
+  }
+  .app-shell.inspector-open {
+    grid-template-columns: 54px min(var(--sidebar-width), 210px) 1fr 240px;
+  }
+}
+
+.chat-pane {
+  position: relative;
+}
+
+.chat-drop-overlay {
+  position: absolute;
+  inset: 52px 12px 12px 12px;
+  z-index: 60;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-canvas) 82%, transparent);
+  backdrop-filter: blur(6px);
+  border: 2px dashed var(--accent);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.chat-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 20px 28px;
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.chat-drop-card svg {
+  color: var(--accent);
+}
+
+.chat-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.chat-search-bar input {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-size: 12.5px;
+}
+
+.chat-search-count {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.load-older-inline {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 14px;
+}
+
+.load-older-inline button {
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.load-older-inline button:hover {
+  color: var(--text-1);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+}
+
+.notif-card.compact {
+  padding: 8px 12px;
+  max-width: 240px;
+}
+
+.notif-card.compact .notif-body {
+  display: none;
+}
+
+.msg-group.search-hit .bubble {
+  outline: 2px solid color-mix(in srgb, var(--accent) 75%, transparent);
+  outline-offset: 1px;
 }
 
 /* ================= DELIVERED / SEEN BORDERS & SUBTEXT ================= */
@@ -2676,7 +2783,7 @@ html[data-theme="light"] .login-logo .logo-dot {
 
 /* ================= COMPLETE MARKDOWN STYLING ================= */
 .md-body {
-  font-size: var(--msg-font-size, 14px);
+  font-size: var(--font-size, 14px);
   line-height: 1.52;
   word-break: break-word;
 }

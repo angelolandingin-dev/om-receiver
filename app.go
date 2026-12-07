@@ -73,6 +73,8 @@ type App struct {
 	quitting        bool
 	wasMaximized    bool
 	sentReadIDs     map[string]bool
+	lastPassword    string
+	reconnecting    bool
 }
 
 func detectLastServerHost() string {
@@ -135,7 +137,7 @@ func (a *App) startup(ctx context.Context) {
 	a.loadLocalHistory()
 
 	// Start Windows system tray icon & apply dynamic theme/accent window & tray icon
-	a.tray = StartTray(a.ShowWindow, a.setStatusFromTray, a.QuitApp)
+	a.tray = StartTray(a.ShowWindow, a.setStatusFromTray, a.QuitApp, a.TriggerReconnect)
 	themeInit, accentInit := a.config.Theme, a.config.Accent
 	go func() {
 		time.Sleep(450 * time.Millisecond)
@@ -200,12 +202,17 @@ func (a *App) prepareForUpdateExit() {
 	a.tray = nil
 	client := a.xmpp
 	a.xmpp = nil
+	ldb := a.localDB
+	a.localDB = nil
 	a.mu.Unlock()
 	if tray != nil {
 		tray.Close()
 	}
 	if client != nil {
 		client.Close()
+	}
+	if ldb != nil {
+		ldb.Close()
 	}
 	ReleaseSingleInstance()
 }
@@ -312,16 +319,23 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	a.mu.Lock()
 	old := a.xmpp
 	a.xmpp = nil
+	initDisplayName := username
+	if a.meta != nil && a.meta.SelfName != "" {
+		initDisplayName = a.meta.SelfName
+	}
+	initProfileDir := a.profileDir
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
 	}
 
 	client, err := DialAndLoginXMPP(XMPPCredentials{
-		Host:     host,
-		Port:     port,
-		Username: username,
-		Password: password,
+		Host:       host,
+		Port:       port,
+		Username:   username,
+		Password:   password,
+		SelfName:   initDisplayName,
+		ProfileDir: initProfileDir,
 	}, XMPPCallbacks{
 		OnRoster:       a.handleXMPPRoster,
 		OnMessage:      a.handleXMPPMessage,
@@ -356,6 +370,8 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	nowStr := time.Now().Format("15:04:05")
 	a.mu.Lock()
 	a.xmpp = client
+	a.lastPassword = password
+	a.reconnecting = false
 	a.config.ServerHost = host
 	a.config.ServerPort = port
 	a.config.Username = username
@@ -365,11 +381,10 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	} else {
 		a.config.SavedPassword = ""
 	}
-	displayName := username
+	displayName := initDisplayName
 	if a.meta != nil && a.meta.SelfName != "" {
 		displayName = a.meta.SelfName
 	}
-	client.selfName = displayName
 
 	a.auth = AuthState{
 		Authenticated: true,
@@ -413,6 +428,8 @@ func (a *App) Logout() BootstrapData {
 	a.mu.Lock()
 	client := a.xmpp
 	a.xmpp = nil
+	a.lastPassword = ""
+	a.reconnecting = false
 	a.config.SavedPassword = ""
 	a.config.RememberLogin = false
 	a.auth.Authenticated = false
@@ -420,6 +437,9 @@ func (a *App) Logout() BootstrapData {
 	a.auth.Error = ""
 	a.status.Connected = false
 	a.status.Error = ""
+	a.status.SelfName = ""
+	a.messages = nil
+	a.sentReadIDs = make(map[string]bool)
 	cfgCopy := a.config
 	authCopy := a.auth
 	statusCopy := a.status
@@ -610,8 +630,12 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 			if strings.EqualFold(strings.TrimSpace(c.UserKey), ev.FromJID) ||
 				fmt.Sprintf("%d@a", c.ServerUserID) == strings.ToLower(ev.FromJID) {
 				c.Status = ev.Status
-				if ev.StatusText != "" {
-					c.PersonalMessage = ev.StatusText
+				c.PersonalMessage = ev.StatusText
+				if c.ServerUserID > 0 {
+					a.meta.UsersByServerID[c.ServerUserID] = *c
+				}
+				if c.DisplayName != "" {
+					a.meta.UsersByName[strings.ToLower(c.DisplayName)] = *c
 				}
 				changed = true
 			}
@@ -688,10 +712,66 @@ func (a *App) handleXMPPDisconnect(err error) {
 		a.status.Error = "Disconnected from server"
 	}
 	statusCopy := a.status
+	canReconnect := !a.quitting && a.auth.Authenticated && a.lastPassword != "" && !a.reconnecting
+	if canReconnect {
+		a.reconnecting = true
+	}
 	a.mu.Unlock()
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+	}
+	if canReconnect {
+		go a.reconnectLoop()
+	}
+}
+
+func (a *App) reconnectLoop() {
+	delays := []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 20 * time.Second, 30 * time.Second}
+	for attempt := 0; ; attempt++ {
+		wait := delays[len(delays)-1]
+		if attempt < len(delays) {
+			wait = delays[attempt]
+		}
+		select {
+		case <-a.stopCh:
+			return
+		case <-time.After(wait):
+		}
+		a.mu.RLock()
+		shouldTry := !a.quitting && a.auth.Authenticated && a.xmpp == nil && a.lastPassword != ""
+		host, port, user, pass, rem := a.auth.Host, a.auth.Port, a.auth.Username, a.lastPassword, a.auth.Remember
+		a.mu.RUnlock()
+		if !shouldTry {
+			a.mu.Lock()
+			a.reconnecting = false
+			a.mu.Unlock()
+			return
+		}
+		if _, err := a.Login(host, port, user, pass, rem); err == nil {
+			return
+		}
+	}
+}
+
+func (a *App) TriggerReconnect() {
+	a.mu.Lock()
+	if a.quitting || !a.auth.Authenticated || a.lastPassword == "" {
+		a.mu.Unlock()
+		return
+	}
+	old := a.xmpp
+	if old != nil {
+		a.xmpp = nil
+	}
+	already := a.reconnecting
+	a.reconnecting = true
+	a.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	if !already {
+		go a.reconnectLoop()
 	}
 }
 
@@ -1049,7 +1129,6 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 		FileSize:          formatByteSize(size),
 		MessageID:         msgID,
 		IsServerDelivered: true,
-		IsDelivered:       true,
 	}
 	if isRoom {
 		msg.Room = targetName
@@ -1092,11 +1171,68 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 	if err := client.SendReaction(toJID, req.MessageID, req.Emoji, req.Table, req.IsRoom); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
+	// Persist own reaction in memory & localDB and broadcast om:reaction so UI & restarts stay in sync
+	a.mu.Lock()
+	reactor := a.auth.DisplayName
+	if reactor == "" {
+		reactor = a.status.SelfName
+	}
+	if reactor == "" {
+		reactor = a.auth.Username
+	}
+	nowTS := time.Now().Format("2006-01-02 15:04:05")
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if a.messages[i].MessageID == req.MessageID {
+			entries := strings.Split(a.messages[i].ReactedUsers, ";")
+			kept := make([]string, 0, len(entries)+1)
+			for _, e := range entries {
+				e = strings.TrimSpace(e)
+				if e == "" {
+					continue
+				}
+				parts := strings.Split(e, "||")
+				if len(parts) >= 2 && strings.EqualFold(strings.TrimSpace(parts[0]), reactor) {
+					continue
+				}
+				kept = append(kept, e)
+			}
+			if req.Emoji != "" {
+				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, req.Emoji, nowTS))
+			}
+			a.messages[i].ReactedUsers = strings.Join(kept, ";")
+			if a.localDB != nil {
+				a.localDB.UpsertMessage(a.messages[i])
+			}
+			break
+		}
+	}
+	a.mu.Unlock()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:reaction", map[string]any{
+			"messageId": req.MessageID,
+			"reactor":   reactor,
+			"emoji":     req.Emoji,
+		})
+	}
 	detail := "Removed reaction"
 	if req.Emoji != "" {
 		detail = "Reacted " + req.Emoji
 	}
 	return SendResult{OK: true, Detail: detail, Method: "xmpp"}, nil
+}
+
+func (a *App) SendTyping(targetName, targetKey string, isRoom, typing bool) {
+	a.mu.RLock()
+	client := a.xmpp
+	a.mu.RUnlock()
+	if client == nil {
+		return
+	}
+	toJID := a.resolveTargetJID(targetName, targetKey, isRoom)
+	if toJID == "" {
+		return
+	}
+	_ = client.SendTyping(toJID, isRoom, typing)
 }
 
 func (a *App) PickFileToSend() (string, error) {
@@ -1118,10 +1254,8 @@ func (a *App) PickFilesToSend() ([]string, error) {
 }
 
 func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
-	normalizeConfig(&cfg)
-
 	a.mu.Lock()
-	// Preserve stored auth fields not edited in Appearance settings
+	// Preserve stored auth & list fields BEFORE normalizeConfig converts nil slices to empty slices
 	cfg.ServerHost = a.config.ServerHost
 	cfg.ServerPort = a.config.ServerPort
 	cfg.Username = a.config.Username
@@ -1136,6 +1270,7 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	if cfg.MutedConvos == nil {
 		cfg.MutedConvos = append([]string{}, a.config.MutedConvos...)
 	}
+	normalizeConfig(&cfg)
 	profileChanged := cfg.ProfileDir != a.config.ProfileDir
 	a.config = cfg
 	a.mu.Unlock()
@@ -1296,33 +1431,40 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 	}
 	sent := 0
 	var toSend []string
-	a.mu.Lock()
-	if a.sentReadIDs == nil {
-		a.sentReadIDs = make(map[string]bool)
-	}
-	idSet := make(map[string]bool, len(msgIDs))
+	a.mu.RLock()
 	for _, id := range msgIDs {
 		id = strings.TrimSpace(id)
 		if id == "" || a.sentReadIDs[id] {
 			continue
 		}
-		a.sentReadIDs[id] = true
-		idSet[id] = true
 		toSend = append(toSend, id)
 	}
-	if len(idSet) > 0 {
-		for i := range a.messages {
-			if idSet[a.messages[i].MessageID] {
-				a.messages[i].IsUnread = false
-			}
-		}
-	}
-	a.mu.Unlock()
+	a.mu.RUnlock()
 
+	acked := make(map[string]bool, len(toSend))
 	for _, id := range toSend {
 		if err := client.SendReadReceipt(toJID, id, isRoom); err == nil {
+			acked[id] = true
 			sent++
 		}
+	}
+	if len(acked) > 0 {
+		a.mu.Lock()
+		if a.sentReadIDs == nil || len(a.sentReadIDs) > 5000 {
+			a.sentReadIDs = make(map[string]bool)
+		}
+		for id := range acked {
+			a.sentReadIDs[id] = true
+		}
+		for i := range a.messages {
+			if acked[a.messages[i].MessageID] && a.messages[i].IsUnread {
+				a.messages[i].IsUnread = false
+				if a.localDB != nil {
+					a.localDB.UpsertMessage(a.messages[i])
+				}
+			}
+		}
+		a.mu.Unlock()
 	}
 	return sent
 }
@@ -1331,12 +1473,13 @@ func (a *App) NotifyUser(title, body string, urgent bool) {
 	a.mu.RLock()
 	tray := a.tray
 	enabled := a.config.DesktopNotifications
+	compact := !a.config.NotificationPreview
 	a.mu.RUnlock()
 	if !enabled && !urgent {
 		return
 	}
 	if tray != nil {
-		tray.Notify(title, body, urgent)
+		tray.Notify(title, body, urgent, compact)
 	}
 	FlashAppWindow("Outpost", urgent)
 }

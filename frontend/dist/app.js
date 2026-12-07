@@ -142,7 +142,14 @@
     onlineOnly: true,
     activeConvo: "",
     search: "",
+    chatSearch: "",
+    chatSearchMatches: [],
+    chatSearchIdx: 0,
     replyTo: null,
+    drafts: new Map(),
+    sending: false,
+    typingSentTimer: null,
+    typingSentActive: false,
     unreadByConvo: new Map(),
     readSentIds: new Set(),
     freshIds: new Set(),
@@ -222,7 +229,8 @@
     if (isRoom) return ICONS.hash;
     const url = explicitUrl || getContactAvatar(name);
     if (url) {
-      return `<img src="${url}" alt="" loading="lazy" />`;
+      const fb = esc(initials(name)).replace(/'/g, "\\'");
+      return `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.replaceWith(document.createTextNode('${fb}'))" />`;
     }
     return esc(initials(name));
   }
@@ -234,13 +242,13 @@
     const isFocused = document.hasFocus() && !document.hidden;
     const title = showFull
       ? (urgent ? `⚡ BUZZ from ${sender}` : sender)
-      : (urgent ? "⚡ Outpost · Buzz" : "Outpost");
+      : "Outpost";
     const body = showFull
       ? (text || (urgent ? "Sent you an urgent Buzz!" : "New message"))
-      : (urgent ? "You have an urgent Buzz!" : "You have a new message");
+      : "";
 
     // Smart non-redundant routing:
-    // - Background/minimized/tray: native Windows Action Center notification + taskbar flash ONLY
+    // - Background/minimized/tray: compact native Win32 toast + taskbar flash ONLY
     // - Focused on another chat (or urgent Buzz): persistent in-app card ONLY
     // - Focused on the exact same chat (normal message): no toast needed
     if (!isFocused) {
@@ -253,22 +261,29 @@
     const stack = $("notifStack");
     if (!stack) return;
 
-    // Limit stack to 4 visible persistent cards
     while (stack.children.length >= 4) {
       stack.removeChild(stack.firstElementChild);
     }
 
     const [fg, bg] = hashColor(showFull ? sender : "Outpost");
     const card = document.createElement("div");
-    card.className = `notif-card${urgent ? " urgent" : ""}`;
-    card.innerHTML = `
-      <div class="avatar" style="color:${fg};background:${bg};width:34px;height:34px;">${showFull ? avatarInner(sender, false) : "OP"}</div>
-      <div class="notif-body">
-        <div class="notif-title">${esc(title)}</div>
-        <div class="notif-text">${esc(body)}</div>
-      </div>
-      <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
-    `;
+    card.className = `notif-card${urgent ? " urgent" : ""}${!showFull ? " compact" : ""}`;
+    if (!showFull) {
+      card.innerHTML = `
+        <div class="avatar" style="color:${fg};background:${bg};width:24px;height:24px;font-size:10px;">OP</div>
+        <div class="notif-title" style="flex:1;font-size:12px;">${urgent ? "⚡ Outpost · Buzz" : "Outpost · New message"}</div>
+        <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
+      `;
+    } else {
+      card.innerHTML = `
+        <div class="avatar" style="color:${fg};background:${bg};width:34px;height:34px;">${avatarInner(sender, false)}</div>
+        <div class="notif-body">
+          <div class="notif-title">${esc(title)}</div>
+          <div class="notif-text">${esc(body)}</div>
+        </div>
+        <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
+      `;
+    }
     card.querySelector(".notif-close").onclick = (e) => {
       e.stopPropagation();
       card.remove();
@@ -367,10 +382,17 @@
       : str;
     s = esc(s);
     if (s.includes("http")) {
-      // Markdown links [label](https://...)
-      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, '<a href="$2" data-ext-url="$2">$1</a>');
-      // Bare URLs not already inside href="..." or >...</a>
+      const linkTokens = [];
+      // Protect Markdown links [label](https://...) before bare-URL auto-linking
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, (_, label, url) => {
+        const idx = linkTokens.length;
+        linkTokens.push(`<a href="${url}" data-ext-url="${url}">${label}</a>`);
+        return `\u0000LNK${idx}\u0000`;
+      });
       s = s.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/gi, '$1<a href="$2" data-ext-url="$2">$2</a>');
+      for (let i = 0; i < linkTokens.length; i++) {
+        s = s.replace(`\u0000LNK${i}\u0000`, linkTokens[i]);
+      }
     }
     if (s.includes("*")) {
       s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>");
@@ -675,9 +697,14 @@
   }
 
   function parseMinutes(timeStr) {
-    const m = String(timeStr || "").match(/^(\d{1,2}):(\d{2})/);
+    const m = String(timeStr || "").trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i);
     if (!m) return null;
-    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    let h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    const ap = (m[3] || "").toUpperCase();
+    if (ap === "PM" && h < 12) h += 12;
+    if (ap === "AM" && h === 12) h = 0;
+    return h * 60 + min;
   }
 
   function isImagePath(p) {
@@ -734,10 +761,21 @@
     }
   }
 
+  let sharedAudioCtx = null;
+  function getAudioCtx() {
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  }
+
   function playMessageSound(force = false) {
     if (!force && !state.config.soundEnabled) return;
     try {
-      const ctx = new AudioContext();
+      const ctx = getAudioCtx();
       const now = ctx.currentTime;
       const playTone = (freq, start, dur, peak) => {
         const osc = ctx.createOscillator();
@@ -760,7 +798,7 @@
   function playBuzzSound(force = false) {
     if (!force && !state.config.soundEnabled) return;
     try {
-      const ctx = new AudioContext();
+      const ctx = getAudioCtx();
       const now = ctx.currentTime;
       // Classic urgent double-burst buzzer
       [0, 0.22].forEach((offset) => {
@@ -819,7 +857,7 @@
     root.style.setProperty("--font-family", FONT_STACKS[cfg.fontFamily] || FONT_STACKS.system);
     root.style.setProperty("--bubble-radius", (cfg.bubbleRadius || 15) + "px");
     root.style.setProperty("--sidebar-width", (cfg.sidebarWidth || 292) + "px");
-    root.style.setProperty("--msg-max-width", (cfg.messageMaxWidth || 74) + "%");
+    root.style.setProperty("--msg-max-width", (cfg.messageMaxWidth || 86) + "%");
 
     if (cfg.outgoingColor) {
       root.style.setProperty("--bubble-out", `color-mix(in srgb, ${cfg.outgoingColor} 28%, var(--bg-surface))`);
@@ -1414,17 +1452,10 @@
 
   function getVisibleMessages() {
     if (!state.activeConvo) return [];
-    const q = state.search.trim().toLowerCase();
     return state.messages.filter((m) => {
       if (messageConvoKey(m) !== state.activeConvo) return false;
       if (state.tab === "starred" && !m.isStarred) return false;
-      if (!q) return true;
-      const body = cleanBody(m).toLowerCase();
-      return (
-        body.includes(q) ||
-        (m.from || "").toLowerCase().includes(q) ||
-        (m.fileName || "").toLowerCase().includes(q)
-      );
+      return true;
     });
   }
 
@@ -1670,13 +1701,49 @@
     $("jumpBottomBtn").classList.add("hidden");
   }
 
+  function runChatSearch(jumpToCurrent = true) {
+    const q = state.chatSearch.trim().toLowerCase();
+    document.querySelectorAll(".msg-group.search-hit").forEach((el) => el.classList.remove("search-hit"));
+    if (!q) {
+      state.chatSearchMatches = [];
+      state.chatSearchIdx = 0;
+      $("chatSearchCount").textContent = "";
+      return;
+    }
+    const visible = getVisibleMessages();
+    const matches = [];
+    for (const m of visible) {
+      const body = cleanBody(m).toLowerCase();
+      if (body.includes(q) || (m.from || "").toLowerCase().includes(q) || (m.fileName || "").toLowerCase().includes(q)) {
+        matches.push(`${m.table}:${m.logId}`);
+      }
+    }
+    state.chatSearchMatches = matches;
+    if (!matches.length) {
+      state.chatSearchIdx = 0;
+      $("chatSearchCount").textContent = "0 matches";
+      return;
+    }
+    if (state.chatSearchIdx >= matches.length) state.chatSearchIdx = matches.length - 1;
+    if (state.chatSearchIdx < 0) state.chatSearchIdx = 0;
+    $("chatSearchCount").textContent = `${state.chatSearchIdx + 1} / ${matches.length}`;
+    const hitKey = matches[state.chatSearchIdx];
+    const el = document.querySelector(`.msg-group[data-msg-key="${CSS.escape(hitKey)}"]`);
+    if (el) {
+      el.classList.add("search-hit");
+      if (jumpToCurrent) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
   function renderTimeline(forceScrollBottom = false) {
     renderHeader();
+    const tl = $("timeline");
+    const prevScrollTop = tl.scrollTop;
     const wasAtBottom = forceScrollBottom || isNearBottom();
     const visible = getVisibleMessages();
 
     if (!state.activeConvo) {
-      $("timeline").innerHTML = `
+      tl.innerHTML = `
         <div class="empty-state">
           <h3>No conversation selected</h3>
           <p>Pick a person or room from the sidebar, or press Ctrl+K to jump anywhere.</p>
@@ -1685,20 +1752,19 @@
     }
 
     if (!visible.length) {
-      $("timeline").innerHTML = `
+      tl.innerHTML = `
         <div class="empty-state">
           <h3>No messages here yet</h3>
-          <p>${
-            state.search
-              ? "Try clearing your filter query."
-              : "Messages in this conversation will appear automatically."
-          }</p>
+          <p>Messages in this conversation will appear automatically.</p>
         </div>`;
       return;
     }
 
     const msgById = buildMsgByIdMap();
     let html = '<div class="timeline-inner">';
+    if (state.loadedMonths.length < state.availableMonths.length) {
+      html += `<div class="load-older-inline"><button id="inlineLoadOlderBtn">Load older messages</button></div>`;
+    }
     let prev = null;
     for (let i = 0; i < visible.length; i++) {
       const next = i + 1 < visible.length ? visible[i + 1] : null;
@@ -1707,12 +1773,15 @@
     }
     html += "</div>";
 
-    $("timeline").innerHTML = html;
+    tl.innerHTML = html;
     if (wasAtBottom) {
       state.pinBottom = true;
       scrollToBottom(false);
+    } else {
+      tl.scrollTop = prevScrollTop;
     }
     hydrateInlineImages();
+    if (state.chatSearch) runChatSearch(false);
   }
 
   function appendMessageToTimeline(msg) {
@@ -1723,6 +1792,11 @@
     }
     const visible = getVisibleMessages();
     const prev = visible.length >= 2 ? visible[visible.length - 2] : null;
+    // Remove previous outgoing status subtext when continuing an outgoing burst
+    if (msg.isOutgoing && prev && prev.isOutgoing && prev.date === msg.date) {
+      const prevEl = inner.querySelector(`.msg-group[data-msg-key="${CSS.escape(`${prev.table}:${prev.logId}`)}"] .msg-status-sub`);
+      if (prevEl) prevEl.remove();
+    }
     const msgById = buildMsgByIdMap();
     const chunk = renderMessageHTML(msg, visible.length - 1, prev, msgById);
     inner.insertAdjacentHTML("beforeend", chunk);
@@ -1823,10 +1897,41 @@
     renderTimeline(forceScrollBottom);
   }
 
+  function saveDraftForConvo(key) {
+    if (!key) return;
+    const text = $("composerInput")?.value || "";
+    const replyTo = state.replyTo || null;
+    const pendingAttaches = state.pendingAttaches.length ? [...state.pendingAttaches] : [];
+    if (text || replyTo || pendingAttaches.length) {
+      state.drafts.set(key, { text, replyTo, pendingAttaches });
+    } else {
+      state.drafts.delete(key);
+    }
+  }
+
+  function restoreDraftForConvo(key) {
+    const d = state.drafts.get(key);
+    const inp = $("composerInput");
+    if (inp) {
+      inp.value = d ? d.text : "";
+      inp.style.height = "auto";
+      if (inp.value) inp.style.height = Math.min(inp.scrollHeight, 120) + "px";
+    }
+    setReplyTarget(d ? d.replyTo : null);
+    state.pendingAttaches = d ? [...d.pendingAttaches] : [];
+    renderAttachQueue();
+  }
+
   function selectConversation(key, jumpMsgId = "", jumpMsgKey = "") {
+    if (state.activeConvo && state.activeConvo !== key) {
+      saveDraftForConvo(state.activeConvo);
+      sendTypingState(false);
+    }
     state.activeConvo = key;
     state.unreadByConvo.delete(key);
-    setReplyTarget(null);
+    clearTimeout(state.typingTimer);
+    $("typingBar").classList.add("hidden");
+    restoreDraftForConvo(key);
     renderSidebar();
     renderTimeline(!jumpMsgId && !jumpMsgKey);
     sendReadReceiptsForConvo(key);
@@ -1848,18 +1953,27 @@
     $("composerInput").focus();
   }
 
+  function sendTypingState(typing) {
+    const cur = getActiveConversationObj();
+    if (!cur || !state.auth.authenticated) return;
+    if (typing === state.typingSentActive && typing) return;
+    state.typingSentActive = typing;
+    api()?.SendTyping?.(cur.title, cur.chatKey || "", !!cur.isRoom, !!typing);
+  }
+
   async function executeSend(mode = "chat", overrideText = "", filePath = "", statusText = "") {
     const cur = getActiveConversationObj();
     let text = overrideText || $("composerInput").value.trim();
 
     if (mode !== "status" && !cur) {
       showToast("Select a conversation first.", "error");
-      return;
+      return false;
     }
-    if (mode === "chat" && !text) return;
+    if (mode === "chat" && !text) return false;
 
-    const replyToId = state.replyTo ? (state.replyTo.messageId || "") : "";
+    const replyToId = mode === "chat" && state.replyTo ? (state.replyTo.messageId || "") : "";
 
+    state.sending = true;
     $("sendBtn").disabled = true;
 
     try {
@@ -1873,15 +1987,21 @@
         filePath,
         statusText,
       });
-      $("composerInput").value = "";
-      $("composerInput").style.height = "auto";
-      setReplyTarget(null);
-      if (mode !== "chat") {
+      if (mode === "chat") {
+        $("composerInput").value = "";
+        $("composerInput").style.height = "auto";
+        setReplyTarget(null);
+        state.drafts.delete(state.activeConvo);
+        sendTypingState(false);
+      } else {
         showToast(res.detail || "Sent", "success", 2000);
       }
+      return true;
     } catch (err) {
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 5000);
+      return false;
     } finally {
+      state.sending = false;
       $("sendBtn").disabled = false;
     }
   }
@@ -2538,21 +2658,39 @@
     $("searchInput").oninput = (e) => {
       state.search = e.target.value;
       renderSidebar();
-      renderTimeline(false);
     };
 
     $("timeline").addEventListener("scroll", () => {
+      const el = $("timeline");
       const near = isNearBottom();
       state.pinBottom = near;
       if (near) {
         state.pendingNewInView = 0;
         $("jumpBottomBtn").classList.add("hidden");
+      } else if (el.scrollHeight - el.scrollTop - el.clientHeight > 220) {
+        $("jumpLabel").textContent =
+          state.pendingNewInView > 0
+            ? `${state.pendingNewInView} new message${state.pendingNewInView > 1 ? "s" : ""}`
+            : "Jump to latest";
+        $("jumpBottomBtn").classList.remove("hidden");
       }
     });
 
     $("jumpBottomBtn").onclick = () => scrollToBottom(true);
 
     $("timeline").onclick = async (e) => {
+      if (e.target.closest("#inlineLoadOlderBtn")) {
+        const btn = e.target.closest("#inlineLoadOlderBtn");
+        btn.disabled = true;
+        btn.textContent = "Loading…";
+        try {
+          const data = await api().LoadOlderMonth();
+          hydrate(data, false);
+        } catch (err) {
+          showToast(String(err).replace(/^Error:\s*/i, ""), "error");
+        }
+        return;
+      }
       const reactOpen = e.target.closest("[data-react-open]");
       if (reactOpen) {
         e.stopPropagation();
@@ -2674,8 +2812,56 @@
       if (state.mdModalPath) api()?.OpenFile(state.mdModalPath);
     };
 
+    // In-conversation search (Ctrl+F)
+    const openChatSearch = () => {
+      if (!state.activeConvo) return;
+      $("chatSearchBar").classList.remove("hidden");
+      $("chatSearchInput").focus();
+      $("chatSearchInput").select();
+    };
+
+    const closeChatSearch = () => {
+      state.chatSearch = "";
+      state.chatSearchMatches = [];
+      state.chatSearchIdx = 0;
+      $("chatSearchInput").value = "";
+      $("chatSearchCount").textContent = "";
+      $("chatSearchBar").classList.add("hidden");
+      document.querySelectorAll(".msg-group.search-hit").forEach((el) => el.classList.remove("search-hit"));
+    };
+
+    $("chatSearchInput").oninput = (e) => {
+      state.chatSearch = e.target.value;
+      state.chatSearchIdx = Math.max(0, state.chatSearchMatches.length - 1);
+      runChatSearch(true);
+    };
+    $("chatSearchInput").onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (!state.chatSearchMatches.length) return;
+        state.chatSearchIdx = e.shiftKey
+          ? (state.chatSearchIdx - 1 + state.chatSearchMatches.length) % state.chatSearchMatches.length
+          : (state.chatSearchIdx + 1) % state.chatSearchMatches.length;
+        runChatSearch(true);
+      } else if (e.key === "Escape") {
+        closeChatSearch();
+      }
+    };
+    $("chatSearchPrevBtn").onclick = () => {
+      if (!state.chatSearchMatches.length) return;
+      state.chatSearchIdx = (state.chatSearchIdx - 1 + state.chatSearchMatches.length) % state.chatSearchMatches.length;
+      runChatSearch(true);
+    };
+    $("chatSearchNextBtn").onclick = () => {
+      if (!state.chatSearchMatches.length) return;
+      state.chatSearchIdx = (state.chatSearchIdx + 1) % state.chatSearchMatches.length;
+      runChatSearch(true);
+    };
+    $("chatSearchCloseBtn").onclick = closeChatSearch;
+
     // Composer wiring
     const handleSendAction = async () => {
+      if (state.sending) return;
       const text = $("composerInput").value.trim();
       if (state.pendingAttaches.length > 0) {
         const queue = [...state.pendingAttaches];
@@ -2685,9 +2871,11 @@
           if (total > 1) {
             showToast(`Sending ${i + 1}/${total}: ${att.name}…`, "", 2000);
           }
-          await executeSend("file", "", att.path);
-          state.pendingAttaches = state.pendingAttaches.filter((x) => x.path !== att.path);
-          renderAttachQueue();
+          const ok = await executeSend("file", "", att.path);
+          if (ok) {
+            state.pendingAttaches = state.pendingAttaches.filter((x) => x.path !== att.path);
+            renderAttachQueue();
+          }
         }
         if (text) {
           await executeSend("chat", text);
@@ -2760,7 +2948,9 @@
       reader.readAsDataURL(file);
     };
 
-    $("composerInput").addEventListener("paste", (e) => {
+    // Clipboard paste anywhere while a chat is open (Ctrl+V images & files)
+    window.addEventListener("paste", (e) => {
+      if (!state.auth.authenticated || !state.activeConvo) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       const files = [];
@@ -2776,30 +2966,73 @@
       }
     });
 
-    // Drag & drop multiple files/images onto composer
+    // Drag & drop multiple files/images anywhere on the chat pane (body + composer)
+    const chatPane = document.querySelector(".chat-pane");
+    const dropOverlay = $("chatDropOverlay");
     const composerBox = $("composerBox");
-    composerBox.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      composerBox.classList.add("drag-over");
-    });
-    composerBox.addEventListener("dragleave", () => composerBox.classList.remove("drag-over"));
-    composerBox.addEventListener("drop", (e) => {
-      e.preventDefault();
-      composerBox.classList.remove("drag-over");
-      const files = Array.from(e.dataTransfer?.files || []);
-      for (const f of files) handleClipboardFile(f);
-    });
+    let dragDepth = 0;
+    const hasDraggedFiles = (e) => {
+      const dt = e.dataTransfer;
+      return dt && (dt.files?.length > 0 || Array.from(dt.types || []).includes("Files"));
+    };
+    const clearDropUI = () => {
+      dragDepth = 0;
+      dropOverlay?.classList.add("hidden");
+      composerBox?.classList.remove("drag-over");
+    };
+    if (chatPane) {
+      chatPane.addEventListener("dragenter", (e) => {
+        if (!state.activeConvo || !hasDraggedFiles(e)) return;
+        e.preventDefault();
+        dragDepth++;
+        dropOverlay?.classList.remove("hidden");
+        composerBox?.classList.add("drag-over");
+      });
+      chatPane.addEventListener("dragover", (e) => {
+        if (!state.activeConvo || !hasDraggedFiles(e)) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      });
+      chatPane.addEventListener("dragleave", (e) => {
+        if (dragDepth <= 0) return;
+        dragDepth--;
+        if (dragDepth === 0) clearDropUI();
+      });
+      chatPane.addEventListener("drop", (e) => {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        clearDropUI();
+        if (!state.activeConvo) {
+          showToast("Select a conversation before dropping files.", "error");
+          return;
+        }
+        const files = Array.from(e.dataTransfer?.files || []);
+        for (const f of files) handleClipboardFile(f);
+      });
+    }
 
     $("composerInput").addEventListener("input", () => {
       const el = $("composerInput");
       el.style.height = "auto";
       el.style.height = Math.min(el.scrollHeight, 120) + "px";
+      if (el.value.trim()) {
+        sendTypingState(true);
+        clearTimeout(state.typingSentTimer);
+        state.typingSentTimer = setTimeout(() => sendTypingState(false), 3000);
+      } else {
+        clearTimeout(state.typingSentTimer);
+        sendTypingState(false);
+      }
+    });
+    $("composerInput").addEventListener("blur", () => {
+      clearTimeout(state.typingSentTimer);
+      sendTypingState(false);
     });
 
     $("composerInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        handleSendAction();
+        if (!state.sending) handleSendAction();
       }
     });
 
@@ -3034,8 +3267,12 @@
         const items = [
           { label: "Open Conversation", action: () => selectConversation(key) },
           { label: unread > 0 ? "Mark as Read" : "Mark as Unread", action: () => {
-            if (unread > 0) state.unreadByConvo.delete(key);
-            else state.unreadByConvo.set(key, 1);
+            if (unread > 0) {
+              state.unreadByConvo.delete(key);
+              sendReadReceiptsForConvo(key);
+            } else {
+              state.unreadByConvo.set(key, 1);
+            }
             renderSidebar();
           }},
           { label: isConvoPinned(key) ? "Unpin Conversation" : "Pin to Top", action: () => togglePinConvo(key) },
@@ -3122,6 +3359,9 @@
       if (!e.target.closest("#statusPopover") && !e.target.closest("#myStatusBtn")) {
         $("statusPopover").classList.add("hidden");
       }
+      if (!e.target.closest("#presetPopover") && !e.target.closest("#presetBtn")) {
+        $("presetPopover").classList.add("hidden");
+      }
     });
 
     // Global keyboard shortcuts
@@ -3130,14 +3370,31 @@
         e.preventDefault();
         if ($("paletteBackdrop").classList.contains("hidden")) openPalette();
         else closePalette();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        if (state.auth.authenticated && state.activeConvo) {
+          e.preventDefault();
+          openChatSearch();
+        }
+      } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        if (!state.auth.authenticated) return;
+        const convos = buildConversations();
+        if (!convos.length) return;
+        e.preventDefault();
+        const idx = convos.findIndex((c) => c.key === state.activeConvo);
+        const nextIdx = e.key === "ArrowDown"
+          ? (idx + 1) % convos.length
+          : (idx - 1 + convos.length) % convos.length;
+        selectConversation(convos[nextIdx].key);
       } else if (e.key === "Escape") {
         closeContextMenu();
         closeReactPicker();
         closeEmojiPanel();
         $("presetPopover").classList.add("hidden");
         $("statusPopover").classList.add("hidden");
+        if (!$("chatSearchBar").classList.contains("hidden")) closeChatSearch();
         if (!$("paletteBackdrop").classList.contains("hidden")) closePalette();
         if (!$("lightboxBackdrop").classList.contains("hidden")) $("lightboxBackdrop").classList.add("hidden");
+        if (!$("mdPreviewBackdrop").classList.contains("hidden")) $("mdPreviewBackdrop").classList.add("hidden");
         if (!$("settingsBackdrop").classList.contains("hidden")) closeSettings(true);
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
       }
@@ -3261,8 +3518,6 @@
     $("use24HourToggle").onchange = (e) => {
       if (!state.draftConfig) return;
       state.draftConfig.use24Hour = e.target.checked;
-      state.config.use24Hour = e.target.checked;
-      renderTimeline(false);
     };
 
     $("customCssInput").oninput = (e) => {
@@ -3283,7 +3538,16 @@
       try {
         const text = await navigator.clipboard.readText();
         const imported = JSON.parse(text);
-        Object.assign(state.draftConfig, imported);
+        const allowedKeys = [
+          "theme", "accent", "outgoingColor", "chatPattern", "fontFamily",
+          "chatStyle", "density", "fontSize", "bubbleRadius", "sidebarWidth",
+          "messageMaxWidth", "showAvatars", "use24Hour", "customCss"
+        ];
+        for (const k of allowedKeys) {
+          if (Object.prototype.hasOwnProperty.call(imported, k)) {
+            state.draftConfig[k] = imported[k];
+          }
+        }
         syncSettingsUI(state.draftConfig);
         applyAppearance(state.draftConfig);
         showToast("Imported theme from clipboard", "success", 2200);
@@ -3305,7 +3569,7 @@
         fontSize: 14,
         bubbleRadius: 15,
         sidebarWidth: 292,
-        messageMaxWidth: 74,
+        messageMaxWidth: 86,
         showAvatars: true,
         use24Hour: false,
         customCss: "",
@@ -3374,6 +3638,9 @@
 
     window.runtime.EventsOn("om:message", (msg) => {
       if (!msg) return;
+      if (msg.messageId && state.messages.some((m) => m.messageId === msg.messageId)) {
+        return;
+      }
       state.messages.push(msg);
 
       const key = messageConvoKey(msg);

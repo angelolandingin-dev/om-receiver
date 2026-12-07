@@ -138,8 +138,8 @@ func mergeMessages(omMsgs []Message, localMsgs []Message) []Message {
 		id := strings.TrimSpace(lm.MessageID)
 		if id != "" {
 			if idx, exists := byID[id]; exists {
-				// Merge newer live metadata (reactions, receipts) into existing OM row
-				if lm.ReactedUsers != "" && len(lm.ReactedUsers) >= len(out[idx].ReactedUsers) {
+				// LocalDB holds the latest Outpost-side reactions & receipts (including reaction removals)
+				if lm.ReactedUsers != out[idx].ReactedUsers {
 					out[idx].ReactedUsers = lm.ReactedUsers
 				}
 				if lm.IsDelivered {
@@ -150,6 +150,9 @@ func mergeMessages(omMsgs []Message, localMsgs []Message) []Message {
 				}
 				if lm.SeenDate != "" && out[idx].SeenDate == "" {
 					out[idx].SeenDate = lm.SeenDate
+				}
+				if !lm.IsUnread {
+					out[idx].IsUnread = false
 				}
 				continue
 			}

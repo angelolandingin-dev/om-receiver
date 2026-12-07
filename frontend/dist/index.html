@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.6.16</span>
+        <span class="login-ver" id="loginVersionBadge">v0.7.0</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -159,7 +159,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.6.16</span>
+          <span id="versionBadge">v0.7.0</span>
           <span class="dot-sep">·</span>
           <span id="loadedMonthsLabel">—</span>
         </button>
@@ -211,6 +211,15 @@
         </div>
       </header>
 
+      <div class="chat-search-bar hidden" id="chatSearchBar">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="chatSearchInput" placeholder="Search in this conversation… (Enter for next)" autocomplete="off" />
+        <span class="chat-search-count" id="chatSearchCount"></span>
+        <button class="icon-btn" id="chatSearchPrevBtn" title="Previous match (Shift+Enter)">▲</button>
+        <button class="icon-btn" id="chatSearchNextBtn" title="Next match (Enter)">▼</button>
+        <button class="icon-btn" id="chatSearchCloseBtn" title="Close (Esc)">✕</button>
+      </div>
+
       <div class="buzz-banner hidden" id="buzzBanner">
         <span class="buzz-icon">⚡</span>
         <span id="buzzBannerText">Buzz!</span>
@@ -230,6 +239,13 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           <span id="jumpLabel">Latest messages</span>
         </button>
+      </div>
+
+      <div class="chat-drop-overlay hidden" id="chatDropOverlay">
+        <div class="chat-drop-card">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>Drop files or images anywhere to attach</span>
+        </div>
       </div>
 
       <div class="typing-bar hidden" id="typingBar">

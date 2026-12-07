@@ -25,15 +25,38 @@ import (
 var outpostICO []byte
 
 const (
-	wmDestroy        = 0x0002
-	wmSetIcon        = 0x0080
-	wmCommand        = 0x0111
-	wmLButtonUp      = 0x0202
-	wmLButtonDblClk  = 0x0203
-	wmRButtonUp      = 0x0205
-	wmContextMenu    = 0x007B
-	wmUser           = 0x0400
-	wmTrayCallback   = wmUser + 42
+	wmDestroy         = 0x0002
+	wmPaint           = 0x000F
+	wmClose           = 0x0010
+	wmSetIcon         = 0x0080
+	wmCommand         = 0x0111
+	wmTimer           = 0x0113
+	wmLButtonUp       = 0x0202
+	wmLButtonDblClk   = 0x0203
+	wmRButtonUp       = 0x0205
+	wmPowerBroadcast  = 0x0218
+	pbtResumeSuspend  = 0x0007
+	pbtResumeAuto     = 0x0012
+	wmContextMenu     = 0x007B
+	wmUser            = 0x0400
+	wmTrayCallback    = wmUser + 42
+	wmShowToast       = wmUser + 43
+	spiGetWorkArea    = 0x0030
+	wsPopup           = 0x80000000
+	wsExTopmost       = 0x00000008
+	wsExToolWindow    = 0x00000080
+	wsExNoActivate    = 0x08000000
+	swpShowWindow     = 0x0040
+	dtLeft            = 0x0000
+	dtVCenter         = 0x0004
+	dtSingleLine      = 0x0020
+	dtNoPrefix        = 0x0800
+	dtEndEllipsis     = 0x8000
+	diNormal          = 0x0003
+	transparentBkMode = 1
+	fwRegular         = 400
+	fwSemiBold        = 600
+	cleartypeQuality  = 5
 	ninBalloonClick  = wmUser + 5
 	nimAdd           = 0x00000000
 	nimModify        = 0x00000001
@@ -127,11 +150,29 @@ type flashWInfo struct {
 	dwTimeout uint32
 }
 
+type winRect struct {
+	left   int32
+	top    int32
+	right  int32
+	bottom int32
+}
+
+type paintStruct struct {
+	hdc         uintptr
+	fErase      int32
+	rcPaint     winRect
+	fRestore    int32
+	fIncUpdate  int32
+	rgbReserved [32]byte
+}
+
 var (
 	modUser32                   = syscall.NewLazyDLL("user32.dll")
+	modGdi32                    = syscall.NewLazyDLL("gdi32.dll")
 	modShell32                  = syscall.NewLazyDLL("shell32.dll")
 	modKernel32                 = syscall.NewLazyDLL("kernel32.dll")
 	procRegisterClassExW        = modUser32.NewProc("RegisterClassExW")
+	procRegisterWindowMessageW  = modUser32.NewProc("RegisterWindowMessageW")
 	procCreateWindowExW         = modUser32.NewProc("CreateWindowExW")
 	procDefWindowProcW          = modUser32.NewProc("DefWindowProcW")
 	procDestroyWindow           = modUser32.NewProc("DestroyWindow")
@@ -141,6 +182,23 @@ var (
 	procPostQuitMessage         = modUser32.NewProc("PostQuitMessage")
 	procPostMessageW            = modUser32.NewProc("PostMessageW")
 	procSendMessageW            = modUser32.NewProc("SendMessageW")
+	procBeginPaint              = modUser32.NewProc("BeginPaint")
+	procEndPaint                = modUser32.NewProc("EndPaint")
+	procFillRect                = modUser32.NewProc("FillRect")
+	procDrawTextW               = modUser32.NewProc("DrawTextW")
+	procDrawIconEx              = modUser32.NewProc("DrawIconEx")
+	procInvalidateRect          = modUser32.NewProc("InvalidateRect")
+	procSetTimer                = modUser32.NewProc("SetTimer")
+	procKillTimer               = modUser32.NewProc("KillTimer")
+	procSetWindowRgn            = modUser32.NewProc("SetWindowRgn")
+	procSystemParametersInfoW   = modUser32.NewProc("SystemParametersInfoW")
+	procCreateSolidBrush        = modGdi32.NewProc("CreateSolidBrush")
+	procCreateRoundRectRgn      = modGdi32.NewProc("CreateRoundRectRgn")
+	procCreateFontW             = modGdi32.NewProc("CreateFontW")
+	procSelectObject            = modGdi32.NewProc("SelectObject")
+	procDeleteObject            = modGdi32.NewProc("DeleteObject")
+	procSetBkMode               = modGdi32.NewProc("SetBkMode")
+	procSetTextColor            = modGdi32.NewProc("SetTextColor")
 	procCreatePopupMenu         = modUser32.NewProc("CreatePopupMenu")
 	procAppendMenuW             = modUser32.NewProc("AppendMenuW")
 	procSetMenuDefaultItem      = modUser32.NewProc("SetMenuDefaultItem")
@@ -172,18 +230,30 @@ var (
 	procCloseHandle             = modKernel32.NewProc("CloseHandle")
 	globalTray                  *TrayManager
 	singleInstanceHandle        uintptr
+	wmTaskbarCreated            uint32
 )
 
 type TrayManager struct {
-	mu       sync.Mutex
-	hwnd     uintptr
-	hIconBig uintptr
-	hIconSm  uintptr
-	onShow   func()
-	onStatus func(string)
-	onQuit   func()
-	ready    chan struct{}
-	closed   bool
+	mu           sync.Mutex
+	hwnd         uintptr
+	toastHwnd    uintptr
+	hIconBig     uintptr
+	hIconSm      uintptr
+	theme        string
+	accent       string
+	toastTitle   string
+	toastBody    string
+	toastUrgent  bool
+	toastCompact bool
+	toastW       int32
+	toastH       int32
+	toastDPI     int
+	onShow       func()
+	onStatus     func(string)
+	onQuit       func()
+	onWake       func()
+	ready        chan struct{}
+	closed       bool
 }
 
 func extractICOFrame(ico []byte, desiredSize int) []byte {
@@ -253,11 +323,14 @@ func copyUTF16(dst []uint16, s string) {
 	copy(dst[:n], u[:n])
 }
 
-func StartTray(onShow func(), onStatus func(string), onQuit func()) *TrayManager {
+func StartTray(onShow func(), onStatus func(string), onQuit func(), onWake func()) *TrayManager {
 	tm := &TrayManager{
 		onShow:   onShow,
 		onStatus: onStatus,
 		onQuit:   onQuit,
+		onWake:   onWake,
+		theme:    "dark",
+		accent:   "#38bdf8",
 		ready:    make(chan struct{}),
 	}
 	globalTray = tm
@@ -276,6 +349,11 @@ func (tm *TrayManager) runLoop() {
 	tm.hIconBig = createHIcon(32)
 	tm.hIconSm = createHIcon(16)
 
+	if p, err := syscall.UTF16PtrFromString("TaskbarCreated"); err == nil {
+		id, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(p)))
+		wmTaskbarCreated = uint32(id)
+	}
+
 	wc := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		lpfnWndProc:   syscall.NewCallback(trayWndProc),
@@ -283,6 +361,15 @@ func (tm *TrayManager) runLoop() {
 		lpszClassName: className,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+	toastClassName, _ := syscall.UTF16PtrFromString("OutpostCompactToastWnd")
+	toastWC := wndClassExW{
+		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		lpfnWndProc:   syscall.NewCallback(toastWndProc),
+		hInstance:     hInst,
+		lpszClassName: toastClassName,
+	}
+	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&toastWC)))
 
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,
@@ -292,22 +379,23 @@ func (tm *TrayManager) runLoop() {
 		0, 0, 0, 0,
 		0, 0, hInst, 0,
 	)
+	toastTitle, _ := syscall.UTF16PtrFromString("Outpost Notification")
+	toastHwnd, _, _ := procCreateWindowExW.Call(
+		wsExTopmost|wsExToolWindow|wsExNoActivate,
+		uintptr(unsafe.Pointer(toastClassName)),
+		uintptr(unsafe.Pointer(toastTitle)),
+		wsPopup,
+		0, 0, 240, 48,
+		0, 0, hInst, 0,
+	)
 	tm.mu.Lock()
 	tm.hwnd = hwnd
+	tm.toastHwnd = toastHwnd
 	tm.mu.Unlock()
 	close(tm.ready)
 
 	if hwnd != 0 {
-		nid := notifyIconDataW{
-			cbSize:           uint32(unsafe.Sizeof(notifyIconDataW{})),
-			hWnd:             hwnd,
-			uID:              1,
-			uFlags:           nifMessage | nifIcon | nifTip,
-			uCallbackMessage: wmTrayCallback,
-			hIcon:            tm.hIconSm,
-		}
-		copyUTF16(nid.szTip[:], "Outpost")
-		procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+		tm.addTrayIcon(hwnd)
 	}
 
 	var msg winMsg
@@ -321,8 +409,248 @@ func (tm *TrayManager) runLoop() {
 	}
 }
 
+func (tm *TrayManager) addTrayIcon(hwnd uintptr) {
+	tm.mu.Lock()
+	hSm := tm.hIconSm
+	tm.mu.Unlock()
+	nid := notifyIconDataW{
+		cbSize:           uint32(unsafe.Sizeof(notifyIconDataW{})),
+		hWnd:             hwnd,
+		uID:              1,
+		uFlags:           nifMessage | nifIcon | nifTip,
+		uCallbackMessage: wmTrayCallback,
+		hIcon:            hSm,
+	}
+	copyUTF16(nid.szTip[:], "Outpost")
+	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+}
+
+func rgbColorRef(r, g, b float64) uintptr {
+	ri := uint32(math.Max(0, math.Min(255, r)))
+	gi := uint32(math.Max(0, math.Min(255, g)))
+	bi := uint32(math.Max(0, math.Min(255, b)))
+	return uintptr(ri | (gi << 8) | (bi << 16))
+}
+
+func (tm *TrayManager) showCompactToastOnThread() {
+	tm.mu.Lock()
+	th := tm.toastHwnd
+	compact := tm.toastCompact || strings.TrimSpace(tm.toastBody) == ""
+	urgent := tm.toastUrgent
+	tm.mu.Unlock()
+	if th == 0 {
+		return
+	}
+	dpi := 96
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(th); d >= 96 && d <= 480 {
+			dpi = int(d)
+		}
+	}
+	scale := float64(dpi) / 96.0
+	var w, h int32
+	if compact {
+		// Ultra-compact privacy pill when message preview is hidden
+		w = int32(math.Round(216 * scale))
+		h = int32(math.Round(38 * scale))
+	} else {
+		// Compact 2-line toast card
+		w = int32(math.Round(272 * scale))
+		h = int32(math.Round(58 * scale))
+	}
+	var wa winRect
+	procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
+	if wa.right <= wa.left || wa.bottom <= wa.top {
+		wa = winRect{left: 0, top: 0, right: 1280, bottom: 720}
+	}
+	margin := int32(math.Round(12 * scale))
+	x := wa.right - w - margin
+	y := wa.bottom - h - margin
+	rad := int32(math.Round(10 * scale))
+
+	tm.mu.Lock()
+	tm.toastW = w
+	tm.toastH = h
+	tm.toastDPI = dpi
+	tm.mu.Unlock()
+
+	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(rad), uintptr(rad))
+	if rgn != 0 {
+		procSetWindowRgn.Call(th, rgn, 1)
+	}
+	const hwndTopmost = ^uintptr(0)
+	procSetWindowPos.Call(th, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
+	procInvalidateRect.Call(th, 0, 1)
+
+	ms := uintptr(4500)
+	if urgent {
+		ms = 6500
+	}
+	procSetTimer.Call(th, 1, ms, 0)
+}
+
+func toastWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	tm := globalTray
+	switch msg {
+	case wmPaint:
+		var ps paintStruct
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if hdc != 0 && tm != nil {
+			tm.paintCompactToast(hdc)
+		}
+		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		return 0
+	case wmLButtonUp:
+		procKillTimer.Call(hwnd, 1)
+		procShowWindow.Call(hwnd, 0)
+		if tm != nil && tm.onShow != nil {
+			go tm.onShow()
+		}
+		return 0
+	case wmRButtonUp:
+		procKillTimer.Call(hwnd, 1)
+		procShowWindow.Call(hwnd, 0)
+		return 0
+	case wmTimer:
+		procKillTimer.Call(hwnd, 1)
+		procShowWindow.Call(hwnd, 0)
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return r
+}
+
+func (tm *TrayManager) paintCompactToast(hdc uintptr) {
+	tm.mu.Lock()
+	title := tm.toastTitle
+	body := tm.toastBody
+	urgent := tm.toastUrgent
+	compact := tm.toastCompact || strings.TrimSpace(body) == ""
+	w, h := tm.toastW, tm.toastH
+	dpi := tm.toastDPI
+	theme := tm.theme
+	accent := tm.accent
+	hIcon := tm.hIconBig
+	if hIcon == 0 {
+		hIcon = tm.hIconSm
+	}
+	tm.mu.Unlock()
+	if dpi <= 0 {
+		dpi = 96
+	}
+	scale := float64(dpi) / 96.0
+
+	r1, g1, b1, _, _, _, isLight := themeTileRGB(theme)
+	ar, ag, ab := parseHexColor(accent)
+	if urgent {
+		ar, ag, ab = 239, 68, 68
+	}
+
+	// Background & border
+	bgCol := rgbColorRef(r1, g1, b1)
+	borderCol := rgbColorRef(r1+28, g1+32, b1+42)
+	titleCol := rgbColorRef(241, 245, 249)
+	bodyCol := rgbColorRef(156, 163, 175)
+	if isLight {
+		bgCol = rgbColorRef(255, 255, 255)
+		borderCol = rgbColorRef(216, 222, 232)
+		titleCol = rgbColorRef(17, 24, 39)
+		bodyCol = rgbColorRef(100, 116, 139)
+	}
+	accentCol := rgbColorRef(ar, ag, ab)
+
+	borderBrush, _, _ := procCreateSolidBrush.Call(borderCol)
+	fullRc := winRect{left: 0, top: 0, right: w, bottom: h}
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&fullRc)), borderBrush)
+	procDeleteObject.Call(borderBrush)
+
+	bgBrush, _, _ := procCreateSolidBrush.Call(bgCol)
+	innerRc := winRect{left: 1, top: 1, right: w - 1, bottom: h - 1}
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&innerRc)), bgBrush)
+	procDeleteObject.Call(bgBrush)
+
+	// Thin left accent bar
+	barW := int32(math.Max(3, math.Round(3*scale)))
+	accentBrush, _, _ := procCreateSolidBrush.Call(accentCol)
+	barRc := winRect{left: 0, top: 0, right: barW, bottom: h}
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&barRc)), accentBrush)
+	procDeleteObject.Call(accentBrush)
+
+	// App icon
+	iconSz := int32(math.Round(22 * scale))
+	if compact {
+		iconSz = int32(math.Round(18 * scale))
+	}
+	iconX := barW + int32(math.Round(9*scale))
+	iconY := (h - iconSz) / 2
+	if hIcon != 0 {
+		procDrawIconEx.Call(hdc, uintptr(iconX), uintptr(iconY), hIcon, uintptr(iconSz), uintptr(iconSz), 0, 0, diNormal)
+	}
+
+	procSetBkMode.Call(hdc, transparentBkMode)
+	face, _ := syscall.UTF16PtrFromString("Segoe UI")
+	textLeft := iconX + iconSz + int32(math.Round(9*scale))
+	textRight := w - int32(math.Round(10*scale))
+
+	createFont := func(pt float64, weight uintptr) uintptr {
+		lfH := -int32(math.Round(pt * float64(dpi) / 72.0))
+		f, _, _ := procCreateFontW.Call(
+			uintptr(lfH), 0, 0, 0, weight, 0, 0, 0,
+			1, 0, 0, cleartypeQuality, 0, uintptr(unsafe.Pointer(face)),
+		)
+		return f
+	}
+
+	if compact {
+		font := createFont(9.0, fwSemiBold)
+		oldFont, _, _ := procSelectObject.Call(hdc, font)
+		procSetTextColor.Call(hdc, titleCol)
+		label := title
+		if urgent {
+			label = title + "  ·  BUZZ!"
+		} else {
+			label = title + "  ·  New message"
+		}
+		if u16, err := syscall.UTF16FromString(label); err == nil && len(u16) > 1 {
+			rc := winRect{left: textLeft, top: 0, right: textRight, bottom: h}
+			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
+		}
+		procSelectObject.Call(hdc, oldFont)
+		procDeleteObject.Call(font)
+		return
+	}
+
+	titleFont := createFont(9.5, fwSemiBold)
+	oldFont, _, _ := procSelectObject.Call(hdc, titleFont)
+	procSetTextColor.Call(hdc, titleCol)
+	padTop := int32(math.Round(9 * scale))
+	midY := int32(math.Round(29 * scale))
+	if u16, err := syscall.UTF16FromString(title); err == nil && len(u16) > 1 {
+		rc := winRect{left: textLeft, top: padTop, right: textRight, bottom: midY}
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
+	}
+	procSelectObject.Call(hdc, oldFont)
+	procDeleteObject.Call(titleFont)
+
+	bodyFont := createFont(8.5, fwRegular)
+	oldFont, _, _ = procSelectObject.Call(hdc, bodyFont)
+	procSetTextColor.Call(hdc, bodyCol)
+	if u16, err := syscall.UTF16FromString(body); err == nil && len(u16) > 1 {
+		rc := winRect{left: textLeft, top: midY, right: textRight, bottom: h - int32(math.Round(8*scale))}
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
+	}
+	procSelectObject.Call(hdc, oldFont)
+	procDeleteObject.Call(bodyFont)
+}
+
 func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	tm := globalTray
+	if wmTaskbarCreated != 0 && msg == wmTaskbarCreated {
+		if tm != nil {
+			tm.addTrayIcon(hwnd)
+		}
+		return 0
+	}
 	switch msg {
 	case wmTrayCallback:
 		ev := uint32(lParam & 0xFFFF)
@@ -336,6 +664,30 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				tm.showContextMenu(hwnd)
 			}
 		}
+		return 0
+	case wmShowToast:
+		if tm != nil {
+			tm.showCompactToastOnThread()
+		}
+		return 0
+	case wmPowerBroadcast:
+		if wParam == pbtResumeAuto || wParam == pbtResumeSuspend {
+			if tm != nil && tm.onWake != nil {
+				go tm.onWake()
+			}
+		}
+		return 1
+	case wmClose:
+		if tm != nil {
+			tm.mu.Lock()
+			th := tm.toastHwnd
+			tm.toastHwnd = 0
+			tm.mu.Unlock()
+			if th != 0 {
+				procDestroyWindow.Call(th)
+			}
+		}
+		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
 		procPostQuitMessage.Call(0)
@@ -410,35 +762,25 @@ func (tm *TrayManager) showContextMenu(hwnd uintptr) {
 	}
 }
 
-func (tm *TrayManager) Notify(title, body string, urgent bool) {
+func (tm *TrayManager) Notify(title, body string, urgent, compact bool) {
 	if tm == nil {
 		return
 	}
 	<-tm.ready
 	tm.mu.Lock()
 	hwnd := tm.hwnd
-	hIcon := tm.hIconBig
 	closed := tm.closed
+	if !closed {
+		tm.toastTitle = title
+		tm.toastBody = body
+		tm.toastUrgent = urgent
+		tm.toastCompact = compact
+	}
 	tm.mu.Unlock()
 	if closed || hwnd == 0 {
 		return
 	}
-
-	flags := uint32(niifUser | niifLargeIcon)
-	if urgent {
-		flags = niifWarning | niifLargeIcon
-	}
-	nid := notifyIconDataW{
-		cbSize:       uint32(unsafe.Sizeof(notifyIconDataW{})),
-		hWnd:         hwnd,
-		uID:          1,
-		uFlags:       nifInfo,
-		dwInfoFlags:  flags,
-		hBalloonIcon: hIcon,
-	}
-	copyUTF16(nid.szInfoTitle[:], title)
-	copyUTF16(nid.szInfo[:], body)
-	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	procPostMessageW.Call(hwnd, wmShowToast, 0, 0)
 }
 
 func (tm *TrayManager) SetTooltip(tip string) {
@@ -485,7 +827,7 @@ func (tm *TrayManager) Close() {
 			uID:    1,
 		}
 		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
-		procPostMessageW.Call(hwnd, wmDestroy, 0, 0)
+		procPostMessageW.Call(hwnd, wmClose, 0, 0)
 	}
 	if hBig != 0 {
 		procDestroyIcon.Call(hBig)
@@ -834,11 +1176,19 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 	tm.mu.Lock()
 	if tm.closed || tm.hwnd == 0 {
 		tm.mu.Unlock()
+		if hBig != 0 {
+			procDestroyIcon.Call(hBig)
+		}
+		if hSm != 0 {
+			procDestroyIcon.Call(hSm)
+		}
 		return
 	}
 	oldBig, oldSm := tm.hIconBig, tm.hIconSm
 	tm.hIconBig = hBig
 	tm.hIconSm = hSm
+	tm.theme = theme
+	tm.accent = accentHex
 	hwnd = tm.hwnd
 	tm.mu.Unlock()
 
@@ -878,11 +1228,13 @@ func ApplyAppWindowIcon(windowTitle string) {
 }
 
 func FlashAppWindow(windowTitle string, urgent bool) {
-	titlePtr, err := syscall.UTF16PtrFromString(windowTitle)
-	if err != nil {
-		return
+	var exclude uintptr
+	if globalTray != nil {
+		globalTray.mu.Lock()
+		exclude = globalTray.hwnd
+		globalTray.mu.Unlock()
 	}
-	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr)))
+	hwnd := findMainAppHWND(windowTitle, exclude)
 	if hwnd == 0 {
 		return
 	}
@@ -901,11 +1253,13 @@ func FlashAppWindow(windowTitle string, urgent bool) {
 }
 
 func BringAppWindowToFront(windowTitle string) {
-	titlePtr, err := syscall.UTF16PtrFromString(windowTitle)
-	if err != nil {
-		return
+	var exclude uintptr
+	if globalTray != nil {
+		globalTray.mu.Lock()
+		exclude = globalTray.hwnd
+		globalTray.mu.Unlock()
 	}
-	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr)))
+	hwnd := findMainAppHWND(windowTitle, exclude)
 	if hwnd == 0 {
 		return
 	}

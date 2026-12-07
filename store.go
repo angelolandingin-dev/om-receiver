@@ -295,14 +295,12 @@ func copyFileShared(src, dst string) error {
 }
 
 func withDBSnapshot(srcPath, tag string, fn func(*sql.DB) error) error {
-	snapDir := filepath.Join(os.TempDir(), "om-receiver-snap")
-	if err := os.MkdirAll(snapDir, 0o755); err != nil {
+	snapDir, err := os.MkdirTemp("", "outpost-snap-"+tag+"-*")
+	if err != nil {
 		return err
 	}
+	defer os.RemoveAll(snapDir)
 	dstPath := filepath.Join(snapDir, tag+".db3")
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Remove(dstPath + suffix)
-	}
 	if err := copyFileShared(srcPath, dstPath); err != nil {
 		return err
 	}

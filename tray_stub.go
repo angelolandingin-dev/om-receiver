@@ -4,8 +4,10 @@ package main
 
 type TrayManager struct{}
 
-func StartTray(onShow func(), onStatus func(string), onQuit func()) *TrayManager { return nil }
-func (tm *TrayManager) Notify(title, body string, urgent bool)                    {}
+func StartTray(onShow func(), onStatus func(string), onQuit func(), onWake func()) *TrayManager {
+	return nil
+}
+func (tm *TrayManager) Notify(title, body string, urgent, compact bool) {}
 func (tm *TrayManager) SetTooltip(tip string)                                     {}
 func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string)       {}
 func (tm *TrayManager) Close()                                                    {}
