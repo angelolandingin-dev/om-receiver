@@ -1241,8 +1241,9 @@
           `<div class="dir-group-header"><span>${esc(role)}</span><span class="dir-group-count">${list.length}</span></div>`
         );
         for (const c of list) {
-          const key = "dm:" + c.displayName.toLowerCase();
+          const key = "dm:" + (c.displayName || "").trim().toLowerCase();
           const active = state.activeConvo === key ? "active" : "";
+          const unread = state.unreadByConvo.get(key) || 0;
           const [fg, bg] = hashColor(c.displayName);
           const sc = statusClass(c.status);
           chunks.push(`
@@ -1254,6 +1255,7 @@
               <div class="convo-main">
                 <div class="convo-top">
                   <span class="convo-title">${esc(c.displayName)}</span>
+                  ${unread > 0 ? `<span class="unread-badge">${unread}</span>` : ""}
                 </div>
                 <div class="convo-bottom">
                   <span class="convo-preview">${esc(c.personalMessage || normalizeStatusLabel(c.status) || "Offline")}</span>
@@ -3728,9 +3730,9 @@
       const atBottom = isNearBottom();
       renderSidebar();
 
-      if (state.activeConvo === key && state.tab !== "starred" && !state.search.trim()) {
+      if (state.activeConvo === key && state.tab !== "starred") {
         appendMessageToTimeline(msg);
-        if (atBottom) {
+        if (atBottom || msg.isOutgoing) {
           scrollToBottom(false);
         } else {
           state.pendingNewInView++;
