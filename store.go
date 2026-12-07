@@ -87,6 +87,7 @@ type Message struct {
 	IsHTML            bool   `json:"isHtml"`
 	IsFile            bool   `json:"isFile"`
 	IsVoiceCall       bool   `json:"isVoiceCall"`
+	IsBuzz            bool   `json:"isBuzz"`
 	IsDelivered       bool   `json:"isDelivered"`
 	IsServerDelivered bool   `json:"isServerDelivered"`
 	SeenDate          string `json:"seenDate"`

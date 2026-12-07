@@ -35,6 +35,7 @@ type StatusInfo struct {
 	Version      string `json:"version"`
 	RepoURL      string `json:"repoUrl"`
 	SelfName     string `json:"selfName"`
+	MyStatus     string `json:"myStatus"`
 	ServerAddr   string `json:"serverAddr"`
 }
 
@@ -108,8 +109,9 @@ func NewApp() *App {
 			Remember:      cfg.RememberLogin,
 		},
 		status: StatusInfo{
-			Version: AppVersion,
-			RepoURL: fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
+			Version:  AppVersion,
+			MyStatus: "Online",
+			RepoURL:  fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
 		},
 	}
 }
@@ -289,6 +291,9 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	a.status.Error = ""
 	a.status.LastSync = nowStr
 	a.status.SelfName = displayName
+	if a.status.MyStatus == "" {
+		a.status.MyStatus = "Online"
+	}
 	a.status.ServerAddr = fmt.Sprintf("%s:%d", host, port)
 	cfgCopy := a.config
 	authCopy := a.auth
@@ -737,6 +742,13 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		if err := client.SendPresence(presType, show, statusText); err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
+		a.mu.Lock()
+		a.status.MyStatus = req.StatusText
+		statusCopy := a.status
+		a.mu.Unlock()
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+		}
 		return SendResult{OK: true, Detail: "Status set to " + req.StatusText, Method: "xmpp"}, nil
 	}
 
@@ -787,6 +799,7 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 		MessageID:         msgID,
 		ReplyMessageID:    replyToID,
 		Message:           body,
+		IsBuzz:            strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
 		IsServerDelivered: true,
 	}
 	if isRoom {
@@ -948,6 +961,22 @@ func (a *App) GetImageDataURL(filePath string) (string, error) {
 		return "", err
 	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
+func (a *App) ShakeWindow() {
+	if a.ctx == nil {
+		return
+	}
+	go func() {
+		runtime.WindowUnminimise(a.ctx)
+		runtime.WindowShow(a.ctx)
+		x, y := runtime.WindowGetPosition(a.ctx)
+		offsets := []int{-12, 12, -10, 10, -7, 7, -4, 4, 0}
+		for _, dx := range offsets {
+			runtime.WindowSetPosition(a.ctx, x+dx, y)
+			time.Sleep(36 * time.Millisecond)
+		}
+	}()
 }
 
 func (a *App) MinimizeWindow() {

@@ -26,7 +26,59 @@
     ["#2dd4bf", "rgba(45,212,191,0.16)"],
   ];
 
-  const QUICK_EMOJIS = ["❤️", "😂", "👍", "😮", "😢", "🔥", "🙏", "🎉"];
+  const DEFAULT_QUICK_EMOJIS = ["❤️", "😂", "👍", "😮", "😢", "🔥", "🙏", "🎉"];
+
+  const EMOJI_CATALOG = {
+    Smileys: [
+      ["😀", "grin happy smile"], ["😁", "beam grin"], ["😂", "joy laugh tears"], ["🤣", "rofl laugh"],
+      ["😊", "blush smile"], ["😇", "angel innocent"], ["🙂", "smile"], ["😉", "wink"],
+      ["😍", "heart eyes love"], ["🥰", "love hearts"], ["😘", "kiss"], ["😋", "yum"],
+      ["😎", "cool sunglasses"], ["🤩", "star struck"], ["🥳", "party celebrate"], ["😏", "smirk"],
+      ["🤔", "think hmm"], ["🤨", "raised eyebrow"], ["😐", "neutral"], ["😑", "expressionless"],
+      ["🙄", "eye roll"], ["😬", "grimace awkward"], ["😮", "wow surprised"], ["😳", "flushed shocked"],
+      ["🥺", "pleading"], ["😢", "cry sad"], ["😭", "sob cry"], ["😤", "huff angry"],
+      ["😡", "angry mad"], ["🤯", "mind blown"], ["😴", "sleep tired"], ["🤮", "sick"],
+      ["🤡", "clown"], ["💀", "skull dead"], ["👻", "ghost"], ["🤖", "robot bot"],
+    ],
+    Gestures: [
+      ["👍", "thumbs up yes ok"], ["👎", "thumbs down no"], ["👏", "clap applause"], ["🙌", "raise hands hooray"],
+      ["🤝", "handshake deal"], ["🙏", "please thanks pray"], ["✌️", "peace victory"], ["🤞", "fingers crossed luck"],
+      ["👌", "ok perfect"], ["🤙", "call shaka"], ["💪", "strong muscle flex"], ["🫡", "salute sir"],
+      ["👋", "wave hello hi bye"], ["🫶", "heart hands love"], ["👀", "eyes looking watch"], ["🧠", "brain smart"],
+    ],
+    Hearts: [
+      ["❤️", "red heart love"], ["🧡", "orange heart"], ["💛", "yellow heart"], ["💚", "green heart"],
+      ["💙", "blue heart"], ["💜", "purple heart"], ["🖤", "black heart"], ["🤍", "white heart"],
+      ["💔", "broken heart"], ["❤️‍🔥", "heart fire"], ["💖", "sparkling heart"], ["💯", "100 perfect"],
+      ["✨", "sparkles"], ["⭐", "star"], ["🌟", "glowing star"], ["💥", "boom"],
+    ],
+    Work: [
+      ["🔥", "fire lit hot"], ["🎉", "party tada"], ["🚀", "rocket ship launch"], ["⚡", "zap buzz fast"],
+      ["✅", "check done yes"], ["❌", "cross no wrong"], ["⚠️", "warning alert"], ["📌", "pin"],
+      ["📎", "paperclip attach"], ["📁", "folder"], ["📝", "memo note"], ["💻", "laptop code"],
+      ["🐛", "bug"], ["🔧", "wrench fix"], ["☕", "coffee"], ["🍕", "pizza"],
+      ["🍺", "beer cheers"], ["🎯", "target bullseye"], ["🏆", "trophy win"], ["⏰", "alarm clock time"],
+    ],
+  };
+
+  function loadRecentEmojis() {
+    try {
+      const raw = localStorage.getItem("om_recent_emojis");
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed) && parsed.length) return parsed.slice(0, 24);
+    } catch (_) {}
+    return [...DEFAULT_QUICK_EMOJIS];
+  }
+
+  function rememberEmoji(emoji) {
+    if (!emoji) return;
+    const list = state.recentEmojis.filter((e) => e !== emoji);
+    list.unshift(emoji);
+    state.recentEmojis = list.slice(0, 24);
+    try {
+      localStorage.setItem("om_recent_emojis", JSON.stringify(state.recentEmojis));
+    } catch (_) {}
+  }
 
   const TAB_TITLES = {
     all: "Messages",
@@ -59,7 +111,7 @@
       autoCheckUpdates: true,
     },
     draftConfig: null,
-    status: { version: "0.4.0", repoUrl: "", selfName: "", serverAddr: "" },
+    status: { version: "0.4.2", repoUrl: "", selfName: "", myStatus: "Online", serverAddr: "" },
     profiles: [],
     update: null,
     tab: "all",
@@ -75,8 +127,16 @@
     paletteItems: [],
     paletteIndex: 0,
     reactPickerMsgKey: "",
+    emojiPanelMode: "", // "compose" or "react"
+    emojiPanelMsgKey: "",
+    emojiCategory: "Recent",
+    recentEmojis: [],
+    inspectorOpen: false,
+    typingTimer: null,
+    buzzBannerTimer: null,
     toastTimer: null,
   };
+  state.recentEmojis = loadRecentEmojis();
 
   function api() {
     return window.go && window.go.main && window.go.main.App;
@@ -293,22 +353,76 @@
     }
   }
 
-  function playChime() {
-    if (!state.config.soundEnabled) return;
+  function playMessageSound(force = false) {
+    if (!force && !state.config.soundEnabled) return;
     try {
       const ctx = new AudioContext();
       const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(587.33, now);
-      osc.frequency.exponentialRampToValueAtTime(880, now + 0.09);
-      gain.gain.setValueAtTime(0.05, now);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.25);
+      const playTone = (freq, start, dur, peak) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(peak, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0008, start + dur);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + dur + 0.02);
+      };
+      // Crisp two-tone desktop messenger chime (C6 -> G6)
+      playTone(1046.5, now, 0.16, 0.24);
+      playTone(1567.98, now + 0.085, 0.24, 0.26);
     } catch (_) {}
+  }
+
+  function playBuzzSound(force = false) {
+    if (!force && !state.config.soundEnabled) return;
+    try {
+      const ctx = new AudioContext();
+      const now = ctx.currentTime;
+      // Classic urgent double-burst buzzer
+      [0, 0.22].forEach((offset) => {
+        const osc = ctx.createOscillator();
+        const mod = ctx.createOscillator();
+        const modGain = ctx.createGain();
+        const gain = ctx.createGain();
+
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(195, now + offset);
+        mod.type = "square";
+        mod.frequency.setValueAtTime(28, now + offset);
+        modGain.gain.setValueAtTime(42, now + offset);
+
+        mod.connect(modGain).connect(osc.frequency);
+        gain.gain.setValueAtTime(0.001, now + offset);
+        gain.gain.linearRampToValueAtTime(0.32, now + offset + 0.015);
+        gain.gain.setValueAtTime(0.30, now + offset + 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.19);
+
+        osc.connect(gain).connect(ctx.destination);
+        mod.start(now + offset);
+        osc.start(now + offset);
+        mod.stop(now + offset + 0.2);
+        osc.stop(now + offset + 0.2);
+      });
+    } catch (_) {}
+  }
+
+  function triggerBuzzAlert(senderName, forceSound = false) {
+    playBuzzSound(forceSound);
+    api()?.ShakeWindow?.();
+
+    const shell = $("appShell");
+    shell.classList.remove("buzzing");
+    void shell.offsetWidth;
+    shell.classList.add("buzzing");
+    setTimeout(() => shell.classList.remove("buzzing"), 500);
+
+    $("buzzBannerText").textContent = `${senderName || "Someone"} buzzed you!`;
+    $("buzzBanner").classList.remove("hidden");
+    clearTimeout(state.buzzBannerTimer);
+    state.buzzBannerTimer = setTimeout(() => $("buzzBanner").classList.add("hidden"), 8000);
   }
 
   function applyAppearance(cfg) {
@@ -464,10 +578,17 @@
         ? "Disconnected"
         : "Connecting…";
 
-    $("versionBadge").textContent = "v" + (s.version || "0.4.0").replace(/^v/, "");
+    $("versionBadge").textContent = "v" + (s.version || "0.4.2").replace(/^v/, "");
     $("loadedMonthsLabel").textContent = state.loadedMonths.length
       ? `${state.loadedMonths.length}mo`
       : s.activeTable || "—";
+
+    const meName = s.selfName || state.auth.displayName || state.auth.username || "Me";
+    $("myAvatarInitials").textContent = initials(meName);
+    $("statusPopoverUser").textContent = `${meName} · ${normalizeStatusLabel(s.myStatus || "Online")}`;
+    const mySc = statusClass(s.myStatus || "Online");
+    $("myStatusDot").className = `avatar-presence ${mySc}`;
+    $("myStatusBtn").title = `${meName} (${normalizeStatusLabel(s.myStatus || "Online")}) — Click to change status`;
 
     const errBanner = $("errorBanner");
     if (s.error && !s.connected) {
@@ -619,7 +740,6 @@
     const presence = $("headerPresence");
     const presenceDot = $("headerPresenceDot");
     const pinBanner = $("pinBanner");
-    const membersBtn = $("membersBtn");
 
     if (!cur) {
       $("headerTitle").textContent = "Select a conversation";
@@ -629,7 +749,6 @@
       presence.classList.add("hidden");
       presenceDot.classList.add("hidden");
       pinBanner.classList.add("hidden");
-      membersBtn.classList.add("hidden");
       $("composerInput").placeholder = "Select a conversation to message…";
       return;
     }
@@ -666,12 +785,7 @@
       presenceDot.classList.add("hidden");
     }
 
-    if (cur.isRoom && cur.members.length > 0) {
-      $("membersCount").textContent = String(cur.members.length);
-      membersBtn.classList.remove("hidden");
-    } else {
-      membersBtn.classList.add("hidden");
-    }
+    $("buzzBtn").classList.toggle("hidden", cur.isRoom);
 
     if (cur.pinMessage) {
       $("pinBannerText").textContent = cur.pinMessage;
@@ -681,6 +795,91 @@
     }
 
     $("composerInput").placeholder = `Message ${cur.isRoom ? "#" : ""}${cur.title}…`;
+    if (state.inspectorOpen) renderInspector();
+  }
+
+  function renderInspector() {
+    const drawer = $("inspectorDrawer");
+    const shell = $("appShell");
+    const btn = $("inspectorToggleBtn");
+    drawer.classList.toggle("hidden", !state.inspectorOpen);
+    shell.classList.toggle("with-inspector", state.inspectorOpen);
+    btn.classList.toggle("active", state.inspectorOpen);
+    if (!state.inspectorOpen) return;
+
+    const cur = getActiveConversationObj();
+    if (!cur) {
+      $("inspectorBody").innerHTML = `<div class="sidebar-empty">Select a conversation to view details.</div>`;
+      return;
+    }
+
+    const [fg, bg] = hashColor(cur.title);
+    const statusLabel = !cur.isRoom ? normalizeStatusLabel(cur.status) : "";
+    const convoMsgs = state.messages.filter((m) => messageConvoKey(m) === cur.key);
+    const files = convoMsgs.filter((m) => m.filePath || m.isFile).slice(-10).reverse();
+    const starred = convoMsgs.filter((m) => m.isStarred).slice(-8).reverse();
+
+    let html = `
+      <div class="inspector-hero">
+        <div class="inspector-avatar" style="color:${fg};background:${bg};">
+          ${cur.isRoom ? ICONS.hash : esc(initials(cur.title))}
+        </div>
+        <div class="inspector-name">${esc(cur.title)}</div>
+        <div class="inspector-sub">${esc(cur.isRoom ? `${cur.members.length} members` : (cur.group || statusLabel || "Direct message"))}</div>
+      </div>`;
+
+    if (!cur.isRoom) {
+      const contact = state.contacts.find((c) => (c.displayName || "").toLowerCase() === cur.title.toLowerCase());
+      html += `<div class="inspector-section"><div class="inspector-section-title">Contact Info</div>`;
+      if (statusLabel) html += `<div class="inspector-kv"><small>Status</small><span>${esc(statusLabel)}</span></div>`;
+      if (contact?.email) html += `<div class="inspector-kv"><small>Email</small><span>${esc(contact.email)}</span></div>`;
+      if (contact?.personalMessage) html += `<div class="inspector-kv"><small>Personal Message</small><span>${esc(contact.personalMessage)}</span></div>`;
+      if (cur.chatKey) html += `<div class="inspector-kv"><small>XMPP JID</small><span>${esc(cur.chatKey)}</span></div>`;
+      html += `</div>`;
+    } else if (cur.members.length) {
+      html += `<div class="inspector-section"><div class="inspector-section-title">Members (${cur.members.length})</div>`;
+      html += cur.members
+        .map(
+          (m) => `
+          <div class="member-row">
+            <span>${esc(m.displayName || "User #" + m.serverUserId)}</span>
+            <span class="value-tag">${esc(m.role === "O" ? "Owner" : m.role === "M" ? "Member" : (m.role || "Member"))}</span>
+          </div>`
+        )
+        .join("");
+      html += `</div>`;
+    }
+
+    if (files.length) {
+      html += `<div class="inspector-section"><div class="inspector-section-title">Shared Files (${files.length})</div>`;
+      html += files
+        .map((f) => {
+          const fname = f.fileName || (f.filePath ? f.filePath.split(/[\\/]/).pop() : "File");
+          return `
+            <div class="inspector-file-row">
+              <span class="inspector-file-name" title="${esc(fname)}">${esc(fname)}</span>
+              ${f.filePath ? `<button class="attach-btn" data-insp-open="${esc(f.filePath)}">Open</button>` : ""}
+            </div>`;
+        })
+        .join("");
+      html += `</div>`;
+    }
+
+    if (starred.length) {
+      html += `<div class="inspector-section"><div class="inspector-section-title">Starred (${starred.length})</div>`;
+      html += starred
+        .map(
+          (s) => `
+          <div class="inspector-kv" style="cursor:pointer" data-insp-jump="${esc(`${s.table}:${s.logId}`)}">
+            <small>${esc(s.from)} · ${esc(formatShortStamp(s.date, s.time))}</small>
+            <span>${esc(cleanBody(s).slice(0, 90) || s.fileName || "Message")}</span>
+          </div>`
+        )
+        .join("");
+      html += `</div>`;
+    }
+
+    $("inspectorBody").innerHTML = html;
   }
 
   function getVisibleMessages() {
@@ -741,9 +940,11 @@
     let receiptHtml = "";
     if (m.isOutgoing) {
       if (m.seenDate || m.messageReadDate) {
-        receiptHtml = `<span class="receipt-tag" title="Seen ${esc(m.seenDate || m.messageReadDate)}">✓✓</span>`;
-      } else if (m.isDelivered || m.isServerDelivered) {
-        receiptHtml = `<span class="receipt-tag" title="Delivered">✓</span>`;
+        receiptHtml = `<span class="receipt-tag seen" title="Seen ${esc(m.seenDate || m.messageReadDate)}">✓✓</span>`;
+      } else if (m.isDelivered) {
+        receiptHtml = `<span class="receipt-tag" title="Delivered to recipient">✓✓</span>`;
+      } else if (m.isServerDelivered) {
+        receiptHtml = `<span class="receipt-tag" title="Sent to server">✓</span>`;
       }
     }
 
@@ -779,11 +980,14 @@
       subjectHtml = `<div class="msg-subject mail-subj">${ICONS.mail}<span>${esc(m.subject || "Mail")}</span></div>`;
     }
 
-    const bodyHtml = text
-      ? `<div class="msg-text">${linkifyEscaped(text)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
-      : m.isVoiceCall
-        ? `<div class="msg-text" style="color:var(--text-2);font-style:italic;">Voice call</div>`
-        : "";
+    const isBuzzMsg = m.isBuzz || text.toUpperCase() === "BUZZ!";
+    const bodyHtml = isBuzzMsg
+      ? `<div class="buzz-card"><span>⚡</span><span>BUZZ!</span></div>`
+      : text
+        ? `<div class="msg-text">${linkifyEscaped(text)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
+        : m.isVoiceCall
+          ? `<div class="msg-text" style="color:var(--text-2);font-style:italic;">Voice call</div>`
+          : "";
 
     let fileHtml = "";
     if (m.isFile || m.filePath) {
@@ -1064,19 +1268,78 @@
     $("reactPicker").classList.add("hidden");
   }
 
+  function closeEmojiPanel() {
+    state.emojiPanelMode = "";
+    state.emojiPanelMsgKey = "";
+    $("emojiPanel").classList.add("hidden");
+  }
+
+  function renderEmojiPanel() {
+    const q = ($("emojiSearchInput").value || "").trim().toLowerCase();
+    const cats = ["Recent", ...Object.keys(EMOJI_CATALOG)];
+    $("emojiCats").innerHTML = cats
+      .map(
+        (c) => `<button class="emoji-cat-btn ${state.emojiCategory === c && !q ? "active" : ""}" data-ecat="${esc(c)}">${esc(c)}</button>`
+      )
+      .join("");
+
+    let emojis = [];
+    if (q) {
+      const seen = new Set();
+      for (const list of Object.values(EMOJI_CATALOG)) {
+        for (const [em, tags] of list) {
+          if (!seen.has(em) && (tags.includes(q) || em.includes(q))) {
+            seen.add(em);
+            emojis.push(em);
+          }
+        }
+      }
+    } else if (state.emojiCategory === "Recent") {
+      emojis = state.recentEmojis.length ? state.recentEmojis : DEFAULT_QUICK_EMOJIS;
+    } else {
+      emojis = (EMOJI_CATALOG[state.emojiCategory] || []).map(([em]) => em);
+    }
+
+    $("emojiGrid").innerHTML = emojis.length
+      ? emojis.map((em) => `<button class="emoji-btn" data-emoji-pick="${esc(em)}">${em}</button>`).join("")
+      : `<div class="sidebar-empty" style="grid-column:1/-1;padding:18px 0;">No emotes match "${esc(q)}"</div>`;
+  }
+
+  function openEmojiPanel(mode, anchorEl, msgKey = "") {
+    closeReactPicker();
+    state.emojiPanelMode = mode;
+    state.emojiPanelMsgKey = msgKey;
+    $("emojiSearchInput").value = "";
+    renderEmojiPanel();
+    const panel = $("emojiPanel");
+    panel.classList.remove("hidden");
+
+    const rect = anchorEl.getBoundingClientRect();
+    const pw = 316;
+    const ph = panel.offsetHeight || 340;
+    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, rect.left));
+    const top = rect.top > ph + 16 ? rect.top - ph - 10 : Math.min(window.innerHeight - ph - 12, rect.bottom + 8);
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+    setTimeout(() => $("emojiSearchInput").focus(), 20);
+  }
+
   function openReactPicker(msgKey, anchorEl) {
+    closeEmojiPanel();
     const msg = state.messages.find((m) => `${m.table}:${m.logId}` === msgKey);
     if (!msg || !msg.messageId) return;
     state.reactPickerMsgKey = msgKey;
     const hasMyReact = parseReactions(msg.reactedUsers).some((r) => r.mine);
+    const quick = state.recentEmojis.slice(0, 7);
     const picker = $("reactPicker");
     picker.innerHTML =
-      QUICK_EMOJIS.map((em) => `<button data-pick-emoji="${esc(em)}" title="React ${esc(em)}">${em}</button>`).join("") +
+      quick.map((em) => `<button data-pick-emoji="${esc(em)}" title="React ${esc(em)}">${em}</button>`).join("") +
+      `<button data-open-full-emoji="1" title="More emotes…">+</button>` +
       (hasMyReact ? `<button class="react-clear-btn" data-pick-emoji="" title="Remove your reaction">✕</button>` : "");
     picker.classList.remove("hidden");
 
     const rect = anchorEl.getBoundingClientRect();
-    const pw = picker.offsetWidth || 260;
+    const pw = picker.offsetWidth || 290;
     const ph = picker.offsetHeight || 40;
     const left = Math.max(12, Math.min(window.innerWidth - pw - 12, rect.left - pw / 2 + rect.width / 2));
     const top = rect.top > ph + 16 ? rect.top - ph - 8 : rect.bottom + 8;
@@ -1114,6 +1377,7 @@
     }
 
     const prevRaw = msg.reactedUsers || "";
+    if (emoji) rememberEmoji(emoji);
     applyLocalReaction(msg, emoji);
     renderTimeline(false);
 
@@ -1274,8 +1538,6 @@
       opts.push(`<option value="${esc(p)}" ${sel}>${esc(p)}</option>`);
     }
     $("profileSelect").innerHTML = opts.join("");
-    $("profileCustomInput").value =
-      cfg.profileDir && !state.profiles.includes(cfg.profileDir) ? cfg.profileDir : "";
   }
 
   function openSettings() {
@@ -1369,11 +1631,38 @@
 
     const doLogout = async () => {
       closeSettings(true);
+      $("statusPopover").classList.add("hidden");
       const data = await api().Logout();
       hydrate(data, false);
     };
-    $("logoutBtn").onclick = doLogout;
+    $("popoverLogoutBtn").onclick = doLogout;
     $("settingsLogoutBtn").onclick = doLogout;
+
+    $("myStatusBtn").onclick = (e) => {
+      e.stopPropagation();
+      $("presetPopover").classList.add("hidden");
+      $("statusPopover").classList.toggle("hidden");
+    };
+
+    $("inspectorToggleBtn").onclick = () => {
+      state.inspectorOpen = !state.inspectorOpen;
+      renderInspector();
+    };
+    $("closeInspectorBtn").onclick = () => {
+      state.inspectorOpen = false;
+      renderInspector();
+    };
+    $("inspectorBody").onclick = (e) => {
+      const openF = e.target.closest("[data-insp-open]");
+      if (openF) {
+        api()?.OpenFile(openF.dataset.inspOpen).catch((err) => showToast(String(err), "error", 3500));
+        return;
+      }
+      const jmp = e.target.closest("[data-insp-jump]");
+      if (jmp) jumpToMessage("", jmp.dataset.inspJump);
+    };
+
+    $("closeBuzzBannerBtn").onclick = () => $("buzzBanner").classList.add("hidden");
 
     // Rail navigation
     $("railNav").onclick = (e) => {
@@ -1392,12 +1681,6 @@
       renderSidebar();
     };
 
-    $("refreshBtn").onclick = async () => {
-      const data = await api().RefreshNow();
-      hydrate(data, false);
-      showToast("Reloaded from OMLog.db3", "success", 1800);
-    };
-
     $("loadOlderBtn").onclick = async () => {
       const data = await api().LoadOlderMonth();
       hydrate(data, false);
@@ -1414,33 +1697,6 @@
       state.config.alwaysOnTop = !state.config.alwaysOnTop;
       applyAppearance(state.config);
       await api().SaveConfig(state.config);
-    };
-
-    $("styleQuickBtn").onclick = async () => {
-      state.config.chatStyle = state.config.chatStyle === "bubbles" ? "thread" : "bubbles";
-      applyAppearance(state.config);
-      await api().SaveConfig(state.config);
-    };
-
-    $("membersBtn").onclick = () => {
-      const cur = getActiveConversationObj();
-      if (!cur || !cur.isRoom) return;
-      $("membersModalTitle").textContent = `# ${cur.title}`;
-      $("membersModalSub").textContent = `${cur.members.length} members`;
-      $("membersModalBody").innerHTML = cur.members
-        .map(
-          (m) => `
-          <div class="member-row">
-            <span>${esc(m.displayName || "User #" + m.serverUserId)}</span>
-            <span class="value-tag">${esc(m.role || (m.isActive ? "Member" : "Inactive"))}</span>
-          </div>`
-        )
-        .join("");
-      $("membersBackdrop").classList.remove("hidden");
-    };
-    $("closeMembersBtn").onclick = () => $("membersBackdrop").classList.add("hidden");
-    $("membersBackdrop").onclick = (e) => {
-      if (e.target === $("membersBackdrop")) $("membersBackdrop").classList.add("hidden");
     };
 
     // Lightbox
@@ -1644,20 +1900,16 @@
       }
     });
 
-    $("buzzBtn").onclick = () => executeSend("buzz");
-    $("ackSendBtn").onclick = () => {
-      const text = $("composerInput").value.trim() || "Acknowledged";
-      executeSend("ack", text);
-    };
-
-    $("attachFileBtn").onclick = async () => {
-      try {
-        const picked = await api().PickFileToSend();
-        if (picked) await executeSend("file", "", picked);
-      } catch (err) {
-        showToast(String(err), "error", 4000);
+    $("emojiComposerBtn").onclick = (e) => {
+      e.stopPropagation();
+      if (!$("emojiPanel").classList.contains("hidden") && state.emojiPanelMode === "compose") {
+        closeEmojiPanel();
+      } else {
+        openEmojiPanel("compose", $("emojiComposerBtn"));
       }
     };
+
+    $("buzzBtn").onclick = () => executeSend("buzz");
 
     $("presetBtn").onclick = () => {
       const pop = $("presetPopover");
@@ -1705,11 +1957,6 @@
       }
     };
 
-    $("presenceMenuBtn").onclick = () => {
-      $("presetPopover").classList.add("hidden");
-      $("statusPopover").classList.toggle("hidden");
-    };
-
     $("statusPopover").onclick = (e) => {
       const btn = e.target.closest("[data-status-val]");
       if (!btn) return;
@@ -1718,6 +1965,13 @@
     };
 
     $("reactPicker").onclick = (e) => {
+      const moreBtn = e.target.closest("[data-open-full-emoji]");
+      if (moreBtn && state.reactPickerMsgKey) {
+        e.stopPropagation();
+        const key = state.reactPickerMsgKey;
+        openEmojiPanel("react", moreBtn, key);
+        return;
+      }
       const btn = e.target.closest("[data-pick-emoji]");
       if (!btn || !state.reactPickerMsgKey) return;
       const key = state.reactPickerMsgKey;
@@ -1726,9 +1980,43 @@
       sendReaction(key, emoji);
     };
 
+    $("emojiSearchInput").oninput = () => renderEmojiPanel();
+    $("emojiCats").onclick = (e) => {
+      const b = e.target.closest("[data-ecat]");
+      if (!b) return;
+      state.emojiCategory = b.dataset.ecat;
+      $("emojiSearchInput").value = "";
+      renderEmojiPanel();
+    };
+    $("emojiGrid").onclick = (e) => {
+      const b = e.target.closest("[data-emoji-pick]");
+      if (!b) return;
+      const em = b.dataset.emojiPick;
+      rememberEmoji(em);
+      if (state.emojiPanelMode === "react" && state.emojiPanelMsgKey) {
+        const key = state.emojiPanelMsgKey;
+        closeEmojiPanel();
+        sendReaction(key, em);
+      } else {
+        const inp = $("composerInput");
+        const start = inp.selectionStart ?? inp.value.length;
+        const end = inp.selectionEnd ?? inp.value.length;
+        inp.value = inp.value.slice(0, start) + em + inp.value.slice(end);
+        inp.focus();
+        inp.setSelectionRange(start + em.length, start + em.length);
+        closeEmojiPanel();
+      }
+    };
+
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#reactPicker") && !e.target.closest("[data-react-open]")) {
         closeReactPicker();
+      }
+      if (!e.target.closest("#emojiPanel") && !e.target.closest("#emojiComposerBtn") && !e.target.closest("[data-open-full-emoji]")) {
+        closeEmojiPanel();
+      }
+      if (!e.target.closest("#statusPopover") && !e.target.closest("#myStatusBtn")) {
+        $("statusPopover").classList.add("hidden");
       }
     });
 
@@ -1740,13 +2028,13 @@
         else closePalette();
       } else if (e.key === "Escape") {
         closeReactPicker();
+        closeEmojiPanel();
         $("presetPopover").classList.add("hidden");
         $("statusPopover").classList.add("hidden");
         if (!$("paletteBackdrop").classList.contains("hidden")) closePalette();
         if (!$("lightboxBackdrop").classList.contains("hidden")) $("lightboxBackdrop").classList.add("hidden");
         if (!$("settingsBackdrop").classList.contains("hidden")) closeSettings(true);
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
-        if (!$("membersBackdrop").classList.contains("hidden")) $("membersBackdrop").classList.add("hidden");
       }
     });
 
@@ -1797,17 +2085,12 @@
       applyAppearance(state.draftConfig);
     };
 
-    $("testSoundBtn").onclick = () => {
-      const prev = state.config.soundEnabled;
-      state.config.soundEnabled = true;
-      playChime();
-      state.config.soundEnabled = prev;
-    };
+    $("testSoundBtn").onclick = () => playMessageSound(true);
+    $("testBuzzBtn").onclick = () => triggerBuzzAlert("Test Buzz", true);
 
     $("saveSettingsBtn").onclick = async () => {
       if (!state.draftConfig) return;
-      const customPath = $("profileCustomInput").value.trim();
-      state.draftConfig.profileDir = customPath || $("profileSelect").value;
+      state.draftConfig.profileDir = $("profileSelect").value;
       state.draftConfig.alwaysOnTop = $("alwaysOnTopToggle").checked;
       state.draftConfig.showInlineImages = $("inlineImagesToggle").checked;
       state.draftConfig.soundEnabled = $("soundSettingToggle").checked;
@@ -1870,7 +2153,11 @@
       }
 
       if (!msg.isOutgoing) {
-        playChime();
+        if (msg.isBuzz || cleanBody(msg).toUpperCase() === "BUZZ!") {
+          triggerBuzzAlert(msg.from);
+        } else {
+          playMessageSound();
+        }
       }
 
       const atBottom = isNearBottom();
@@ -1927,6 +2214,22 @@
       if (ev.serverDelivered) msg.isServerDelivered = true;
       if (ev.displayed) msg.seenDate = new Date().toTimeString().slice(0, 5);
       renderTimeline(false);
+    });
+
+    window.runtime.EventsOn("om:typing", (ev) => {
+      if (!ev) return;
+      const cur = getActiveConversationObj();
+      if (!cur) return;
+      const matches = cur.chatKey && cur.chatKey.toLowerCase() === String(ev.fromJid || "").toLowerCase();
+      if (!matches) return;
+      if (ev.typing) {
+        $("typingText").textContent = `${cur.title} is typing…`;
+        $("typingBar").classList.remove("hidden");
+        clearTimeout(state.typingTimer);
+        state.typingTimer = setTimeout(() => $("typingBar").classList.add("hidden"), 5000);
+      } else {
+        $("typingBar").classList.add("hidden");
+      }
     });
 
     window.runtime.EventsOn("om:status", (status) => {

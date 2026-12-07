@@ -576,6 +576,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		Message:        body,
 		Subject:        rm.Subject,
 		Priority:       rm.Priority,
+		IsBuzz:         rm.Buzz == "1" || strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
 	}
 	if isRoom {
 		msg.GroupChatKey = bareFrom
