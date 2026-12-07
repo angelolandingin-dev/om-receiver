@@ -122,6 +122,7 @@
       alwaysOnTop: false,
       closeToTray: true,
       desktopNotifications: true,
+      notificationPreview: true,
       peopleOnlineOnly: true,
       soundEnabled: true,
       showInlineImages: true,
@@ -223,11 +224,27 @@
   }
 
   function pushPersistentNotif({ convoKey = "", sender = "Outpost", text = "", urgent = false }) {
-    if (state.config.desktopNotifications !== false || urgent) {
-      api()?.NotifyUser(urgent ? `⚡ BUZZ from ${sender}` : sender, text || (urgent ? "Sent you a Buzz!" : "New message"), urgent);
-    }
     if (!urgent && state.config.desktopNotifications === false) return;
-    if (!urgent && convoKey && state.activeConvo === convoKey && document.hasFocus()) return;
+
+    const showFull = state.config.notificationPreview !== false;
+    const isFocused = document.hasFocus() && !document.hidden;
+    const title = showFull
+      ? (urgent ? `⚡ BUZZ from ${sender}` : sender)
+      : (urgent ? "⚡ Outpost · Buzz" : "Outpost");
+    const body = showFull
+      ? (text || (urgent ? "Sent you an urgent Buzz!" : "New message"))
+      : (urgent ? "You have an urgent Buzz!" : "You have a new message");
+
+    // Smart non-redundant routing:
+    // - Background/minimized/tray: native Windows Action Center notification + taskbar flash ONLY
+    // - Focused on another chat (or urgent Buzz): persistent in-app card ONLY
+    // - Focused on the exact same chat (normal message): no toast needed
+    if (!isFocused) {
+      api()?.NotifyUser(title, body, urgent);
+      return;
+    }
+
+    if (!urgent && convoKey && state.activeConvo === convoKey) return;
 
     const stack = $("notifStack");
     if (!stack) return;
@@ -237,14 +254,14 @@
       stack.removeChild(stack.firstElementChild);
     }
 
-    const [fg, bg] = hashColor(sender);
+    const [fg, bg] = hashColor(showFull ? sender : "Outpost");
     const card = document.createElement("div");
     card.className = `notif-card${urgent ? " urgent" : ""}`;
     card.innerHTML = `
-      <div class="avatar" style="color:${fg};background:${bg};width:34px;height:34px;">${avatarInner(sender, false)}</div>
+      <div class="avatar" style="color:${fg};background:${bg};width:34px;height:34px;">${showFull ? avatarInner(sender, false) : "OP"}</div>
       <div class="notif-body">
-        <div class="notif-title">${urgent ? "⚡ BUZZ · " : ""}${esc(sender)}</div>
-        <div class="notif-text">${esc(text || (urgent ? "Sent you an urgent Buzz!" : "New message"))}</div>
+        <div class="notif-title">${esc(title)}</div>
+        <div class="notif-text">${esc(body)}</div>
       </div>
       <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
     `;
@@ -1341,8 +1358,10 @@
       const seenRaw = m.seenDate || m.messageReadDate || "";
       if (seenRaw) {
         receiptCls = "receipt-seen";
-        const seenTime = seenRaw.includes(" ") ? formatClock(seenRaw.split(" ").pop()) : formatClock(seenRaw);
-        statusSubHtml = `<div class="msg-status-sub seen" title="Seen ${esc(seenRaw)}"><span class="st-pill-dot"></span><span>Seen ${esc(seenTime || seenRaw)}</span></div>`;
+        const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
+        const isMidnightPlaceholder = /^00:00(:00)?$/.test(timePart.trim());
+        const seenLabel = isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
+        statusSubHtml = `<div class="msg-status-sub seen" title="Seen ${esc(seenRaw)}"><span class="st-pill-dot"></span><span>${esc(seenLabel)}</span></div>`;
       } else if (m.isDelivered) {
         receiptCls = "receipt-delivered";
         statusSubHtml = `<div class="msg-status-sub delivered" title="Delivered to recipient"><span class="st-pill-dot"></span><span>Delivered</span></div>`;
@@ -2021,6 +2040,7 @@
     $("use24HourToggle").checked = Boolean(cfg.use24Hour);
     $("customCssInput").value = cfg.customCss || "";
     $("desktopNotifToggle").checked = cfg.desktopNotifications !== false;
+    $("notifPreviewToggle").checked = cfg.notificationPreview !== false;
     $("closeToTrayToggle").checked = cfg.closeToTray !== false;
     $("inlineImagesToggle").checked = Boolean(cfg.showInlineImages);
     $("alwaysOnTopToggle").checked = Boolean(cfg.alwaysOnTop);
@@ -2999,6 +3019,7 @@
       state.draftConfig.use24Hour = $("use24HourToggle").checked;
       state.draftConfig.customCss = $("customCssInput").value;
       state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
+      state.draftConfig.notificationPreview = $("notifPreviewToggle").checked;
       state.draftConfig.closeToTray = $("closeToTrayToggle").checked;
       state.draftConfig.alwaysOnTop = $("alwaysOnTopToggle").checked;
       state.draftConfig.showInlineImages = $("inlineImagesToggle").checked;

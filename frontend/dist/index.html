@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.5.2</span>
+        <span class="login-ver" id="loginVersionBadge">v0.5.3</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -162,7 +162,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.5.2</span>
+          <span id="versionBadge">v0.5.3</span>
           <span class="dot-sep">·</span>
           <span id="loadedMonthsLabel">—</span>
         </button>
@@ -571,9 +571,17 @@
           <div class="setting-row">
             <div>
               <div class="setting-title">Desktop &amp; persistent alerts</div>
-              <div class="setting-desc">Show Windows Action Center toasts and persistent in-app cards on new messages</div>
+              <div class="setting-desc">Windows toasts when minimized/backgrounded; in-app cards when focused</div>
             </div>
             <label class="switch"><input type="checkbox" id="desktopNotifToggle" /><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Show message preview in alerts</div>
+              <div class="setting-desc">Off shows a minimal "You have a new message" alert instead of full text</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="notifPreviewToggle" /><span class="slider"></span></label>
           </div>
 
           <div class="setting-row">

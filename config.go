@@ -30,6 +30,7 @@ type AppConfig struct {
 	AlwaysOnTop          bool     `json:"alwaysOnTop"`
 	CloseToTray          bool     `json:"closeToTray"`
 	DesktopNotifications bool     `json:"desktopNotifications"`
+	NotificationPreview  bool     `json:"notificationPreview"`
 	PeopleOnlineOnly     bool     `json:"peopleOnlineOnly"`
 	SoundEnabled         bool     `json:"soundEnabled"`
 	ShowInlineImages bool     `json:"showInlineImages"`
@@ -65,6 +66,7 @@ func defaultConfig() AppConfig {
 		AlwaysOnTop:          false,
 		CloseToTray:          true,
 		DesktopNotifications: true,
+		NotificationPreview:  true,
 		PeopleOnlineOnly:     true,
 		SoundEnabled:         true,
 		ShowInlineImages: true,
