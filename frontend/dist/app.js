@@ -160,6 +160,8 @@
     emojiPanelMode: "", // "compose" or "react"
     emojiPanelMsgKey: "",
     emojiCategory: "Recent",
+    emojiCustomizing: false,
+    emojiCustomSlot: 0,
     recentEmojis: [],
     inspectorOpen: false,
     typingTimer: null,
@@ -1842,10 +1844,30 @@
   function closeEmojiPanel() {
     state.emojiPanelMode = "";
     state.emojiPanelMsgKey = "";
+    state.emojiCustomizing = false;
+    state.emojiCustomSlot = 0;
     $("emojiPanel").classList.add("hidden");
   }
 
+  function renderYourReactionsBar() {
+    const bar = $("emojiCustomBar");
+    if (!bar) return;
+    const slots = getQuickReactEmojis(7);
+    const editing = state.emojiCustomizing;
+    $("emojiCustomLabel").textContent = editing ? "Pick an emoji to replace slot" : "Your reactions";
+    $("emojiCustomToggleBtn").textContent = editing ? "Done" : "Customize";
+    $("emojiCustomToggleBtn").classList.toggle("active", editing);
+    $("emojiCustomResetBtn").classList.toggle("hidden", !editing);
+    $("emojiCustomSlots").innerHTML = slots
+      .map(
+        (em, idx) =>
+          `<button type="button" class="emoji-slot ${editing && state.emojiCustomSlot === idx ? "editing" : ""}" data-react-slot="${idx}" title="${editing ? "Click to select slot" : "React " + esc(em)}">${em}</button>`
+      )
+      .join("");
+  }
+
   function renderEmojiPanel() {
+    renderYourReactionsBar();
     const q = ($("emojiSearchInput").value || "").trim().toLowerCase();
     const cats = ["Recent", ...Object.keys(EMOJI_CATALOG)];
     $("emojiCats").innerHTML = cats
@@ -2180,7 +2202,6 @@
     $("msgWidthVal").textContent = (cfg.messageMaxWidth || 86) + "%";
     $("showAvatarsToggle").checked = cfg.showAvatars !== false;
     $("use24HourToggle").checked = Boolean(cfg.use24Hour);
-    $("quickEmojisInput").value = (Array.isArray(cfg.quickEmojis) && cfg.quickEmojis.length ? cfg.quickEmojis : DEFAULT_QUICK_EMOJIS.slice(0, 7)).join(" ");
     $("customCssInput").value = cfg.customCss || "";
     $("desktopNotifToggle").checked = cfg.desktopNotifications !== false;
     $("notifPreviewToggle").checked = cfg.notificationPreview !== false;
@@ -2813,6 +2834,47 @@
     };
 
     $("emojiPanel").onclick = (e) => e.stopPropagation();
+    $("emojiCustomToggleBtn").onclick = (e) => {
+      e.stopPropagation();
+      state.emojiCustomizing = !state.emojiCustomizing;
+      state.emojiCustomSlot = 0;
+      renderYourReactionsBar();
+    };
+    $("emojiCustomResetBtn").onclick = async (e) => {
+      e.stopPropagation();
+      state.config.quickEmojis = DEFAULT_QUICK_EMOJIS.slice(0, 7);
+      state.emojiCustomSlot = 0;
+      renderYourReactionsBar();
+      api()?.SaveConfig(state.config).catch(() => {});
+      showToast("Reactions reset to defaults", "success", 1600);
+    };
+    $("emojiCustomSlots").onclick = (e) => {
+      e.stopPropagation();
+      const btn = e.target.closest("[data-react-slot]");
+      if (!btn) return;
+      const idx = Number(btn.dataset.reactSlot);
+      if (state.emojiCustomizing) {
+        state.emojiCustomSlot = idx;
+        renderYourReactionsBar();
+        return;
+      }
+      const em = getQuickReactEmojis(7)[idx];
+      if (!em) return;
+      rememberEmoji(em);
+      if (state.emojiPanelMode === "react" && state.emojiPanelMsgKey) {
+        const key = state.emojiPanelMsgKey;
+        closeEmojiPanel();
+        sendReaction(key, em);
+      } else {
+        const inp = $("composerInput");
+        const start = inp.selectionStart ?? inp.value.length;
+        const end = inp.selectionEnd ?? inp.value.length;
+        inp.value = inp.value.slice(0, start) + em + inp.value.slice(end);
+        inp.focus();
+        inp.setSelectionRange(start + em.length, start + em.length);
+        closeEmojiPanel();
+      }
+    };
     $("emojiSearchInput").oninput = () => renderEmojiPanel();
     $("emojiCats").onclick = (e) => {
       e.stopPropagation();
@@ -2823,9 +2885,21 @@
       renderEmojiPanel();
     };
     $("emojiGrid").onclick = (e) => {
+      e.stopPropagation();
       const b = e.target.closest("[data-emoji-pick]");
       if (!b) return;
       const em = b.dataset.emojiPick;
+      if (state.emojiCustomizing) {
+        const list = [...getQuickReactEmojis(7)];
+        while (list.length < 7) list.push(DEFAULT_QUICK_EMOJIS[list.length] || "👍");
+        const slot = Math.max(0, Math.min(list.length - 1, state.emojiCustomSlot));
+        list[slot] = em;
+        state.config.quickEmojis = list;
+        state.emojiCustomSlot = (slot + 1) % list.length;
+        renderYourReactionsBar();
+        api()?.SaveConfig(state.config).catch(() => {});
+        return;
+      }
       rememberEmoji(em);
       if (state.emojiPanelMode === "react" && state.emojiPanelMsgKey) {
         const key = state.emojiPanelMsgKey;
@@ -3179,12 +3253,6 @@
       showToast("Appearance reset to defaults", "success", 1800);
     };
 
-    $("resetQuickEmojisBtn").onclick = () => {
-      const def = DEFAULT_QUICK_EMOJIS.slice(0, 7);
-      $("quickEmojisInput").value = def.join(" ");
-      if (state.draftConfig) state.draftConfig.quickEmojis = def;
-    };
-
     $("testSoundBtn").onclick = () => playMessageSound(true);
     $("testBuzzBtn").onclick = () => triggerBuzzAlert("Test Buzz", true);
 
@@ -3193,8 +3261,6 @@
       state.draftConfig.profileDir = $("profileSelect").value;
       state.draftConfig.showAvatars = $("showAvatarsToggle").checked;
       state.draftConfig.use24Hour = $("use24HourToggle").checked;
-      const parsedQuick = parseEmojiList($("quickEmojisInput").value);
-      state.draftConfig.quickEmojis = parsedQuick.length ? parsedQuick : DEFAULT_QUICK_EMOJIS.slice(0, 7);
       state.draftConfig.customCss = $("customCssInput").value;
       state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
       state.draftConfig.notificationPreview = $("notifPreviewToggle").checked;

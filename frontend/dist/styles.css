@@ -2944,6 +2944,79 @@ html[data-theme="light"] .md-body code.md-inline-code {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
+/* ================= INLINE EMOJI REACTION CUSTOMIZER ================= */
+.emoji-custom-bar {
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.emoji-custom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.emoji-custom-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.emoji-custom-btn {
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-1);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.emoji-custom-btn:hover {
+  border-color: var(--accent);
+}
+
+.emoji-custom-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.emoji-custom-slots {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.emoji-slot {
+  height: 36px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-size: 19px;
+  background: transparent;
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, transform 0.1s;
+}
+
+.emoji-slot:hover {
+  background: var(--bg-hover);
+  transform: scale(1.08);
+}
+
+.emoji-slot.editing {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-surface));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
 /* ================= UNIFIED CONTEXT MENU ================= */
 .ctx-menu {
   position: fixed;

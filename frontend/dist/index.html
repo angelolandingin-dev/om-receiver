@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.6.9</span>
+        <span class="login-ver" id="loginVersionBadge">v0.6.10</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -159,7 +159,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.6.9</span>
+          <span id="versionBadge">v0.6.10</span>
           <span class="dot-sep">·</span>
           <span id="loadedMonthsLabel">—</span>
         </button>
@@ -313,7 +313,17 @@
   <!-- Full Searchable Emoji / Custom Emote Picker -->
   <div class="emoji-panel hidden" id="emojiPanel">
     <div class="emoji-panel-head">
-      <input type="text" id="emojiSearchInput" placeholder="Search emotes…" autocomplete="off" />
+      <input type="text" id="emojiSearchInput" placeholder="Search emoji…" autocomplete="off" />
+    </div>
+    <div class="emoji-custom-bar" id="emojiCustomBar">
+      <div class="emoji-custom-head">
+        <span id="emojiCustomLabel">Your reactions</span>
+        <div class="emoji-custom-actions">
+          <button type="button" class="emoji-custom-btn hidden" id="emojiCustomResetBtn">Reset</button>
+          <button type="button" class="emoji-custom-btn" id="emojiCustomToggleBtn">Customize</button>
+        </div>
+      </div>
+      <div class="emoji-custom-slots" id="emojiCustomSlots"></div>
     </div>
     <div class="emoji-cats" id="emojiCats"></div>
     <div class="emoji-grid" id="emojiGrid"></div>
@@ -535,17 +545,6 @@
               <div class="setting-desc">Format timestamps as 14:30 instead of 2:30 PM</div>
             </div>
             <label class="switch"><input type="checkbox" id="use24HourToggle" /><span class="slider"></span></label>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Quick react emoji bar</div>
-              <div class="setting-desc">Customize the emojis shown in hover &amp; right-click reaction bars</div>
-            </div>
-            <div class="inline-actions">
-              <input type="text" id="quickEmojisInput" class="text-input" placeholder="❤️ 😂 👍 😮 😢 🔥 🙏" />
-              <button class="btn-ghost" id="resetQuickEmojisBtn">Reset</button>
-            </div>
           </div>
         </div>
 
