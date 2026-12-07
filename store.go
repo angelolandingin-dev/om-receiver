@@ -22,9 +22,13 @@ type Message struct {
 	Type           string `json:"type"`
 	From           string `json:"from"`
 	To             string `json:"to"`
+	PeerName       string `json:"peerName"`
+	PeerGroup      string `json:"peerGroup"`
+	IsOutgoing     bool   `json:"isOutgoing"`
 	Room           string `json:"room"`
 	GroupChatKey   string `json:"groupChatKey"`
 	MessageID      string `json:"messageId"`
+	ReplyMessageID string `json:"replyMessageId"`
 	Message        string `json:"message"`
 	Subject        string `json:"subject"`
 	IsChatroom     bool   `json:"isChatroom"`
@@ -169,7 +173,7 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 				COALESCE(user_id, 0),
 				COALESCE(server_user_id, 0),
 				COALESCE(display_name, ''),
-				COALESCE(group_name, '')
+				COALESCE(new_group_name, COALESCE(group_name, ''))
 			FROM om_user_master
 		`)
 		if err == nil {
@@ -221,18 +225,25 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 	return cache, err
 }
 
-func getLatestMonthTable(db *sql.DB) (string, error) {
-	var name string
-	err := db.QueryRow(`
+func listMonthTablesDesc(db *sql.DB) ([]string, error) {
+	rows, err := db.Query(`
 		SELECT name FROM sqlite_master
 		WHERE type='table' AND name GLOB 'M[0-9][0-9][0-9][0-9][0-9][0-9]'
 		ORDER BY name DESC
-		LIMIT 1
-	`).Scan(&name)
+	`)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return name, nil
+	defer rows.Close()
+
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil && isValidMonthTable(name) {
+			names = append(names, name)
+		}
+	}
+	return names, rows.Err()
 }
 
 func isValidMonthTable(name string) bool {
@@ -261,6 +272,7 @@ const selectMessageCols = `
 	CAST(COALESCE(from_name, '') AS TEXT),
 	CAST(COALESCE(to_name, '') AS TEXT),
 	CAST(COALESCE(message_id, '') AS TEXT),
+	CAST(COALESCE(reply_message_id, '') AS TEXT),
 	CAST(COALESCE(message, '') AS TEXT),
 	CAST(COALESCE(subject, '') AS TEXT),
 	CAST(COALESCE(groupchat_key, '') AS TEXT),
@@ -275,6 +287,25 @@ const selectMessageCols = `
 	CAST(COALESCE(file_path, '') AS TEXT),
 	CAST(COALESCE(priority, '') AS TEXT)
 `
+
+func detectOutgoing(m *Message) bool {
+	t := strings.ToUpper(strings.TrimSpace(m.Type))
+	switch t {
+	case "S", "O", "T", "OUT":
+		return true
+	case "R", "I", "F", "IN":
+		return false
+	}
+	// Fallback: in 1-on-1 DMs, if to_name matches the conversation peer and from_name does not,
+	// the message was sent by the local user.
+	if !m.IsChatroom && !m.IsGroupchat && m.PeerName != "" {
+		if strings.EqualFold(strings.TrimSpace(m.To), strings.TrimSpace(m.PeerName)) &&
+			!strings.EqualFold(strings.TrimSpace(m.From), strings.TrimSpace(m.PeerName)) {
+			return true
+		}
+	}
+	return false
+}
 
 func scanMessages(rows *sql.Rows, tableName string, meta *MetadataCache) ([]Message, error) {
 	var out []Message
@@ -292,6 +323,7 @@ func scanMessages(rows *sql.Rows, tableName string, meta *MetadataCache) ([]Mess
 			&m.From,
 			&m.To,
 			&m.MessageID,
+			&m.ReplyMessageID,
 			&m.Message,
 			&m.Subject,
 			&m.GroupChatKey,
@@ -319,11 +351,17 @@ func scanMessages(rows *sql.Rows, tableName string, meta *MetadataCache) ([]Mess
 		m.IsFile = toBool(isFile)
 
 		if meta != nil {
+			if u, ok := meta.UsersByID[m.UserID]; ok {
+				m.PeerName = strings.TrimSpace(u.DisplayName)
+				m.PeerGroup = strings.TrimSpace(u.GroupName)
+			}
 			if strings.TrimSpace(m.From) == "" {
-				if u, ok := meta.UsersByID[m.UserID]; ok && u.DisplayName != "" {
-					m.From = u.DisplayName
-				} else {
+				if m.PeerName != "" {
+					m.From = m.PeerName
+				} else if m.UserID > 0 {
 					m.From = fmt.Sprintf("User #%d", m.UserID)
+				} else {
+					m.From = "System"
 				}
 			}
 			if m.GroupChatKey != "" {
@@ -337,44 +375,69 @@ func scanMessages(rows *sql.Rows, tableName string, meta *MetadataCache) ([]Mess
 			m.From = fmt.Sprintf("User #%d", m.UserID)
 		}
 
+		m.IsOutgoing = detectOutgoing(&m)
+		if m.PeerName == "" && !m.IsChatroom && !m.IsGroupchat {
+			if m.IsOutgoing && strings.TrimSpace(m.To) != "" {
+				m.PeerName = strings.TrimSpace(m.To)
+			} else {
+				m.PeerName = strings.TrimSpace(m.From)
+			}
+		}
+
 		out = append(out, m)
 	}
 	return out, rows.Err()
 }
 
+func reverseMessages(list []Message) {
+	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+		list[i], list[j] = list[j], list[i]
+	}
+}
+
 func fetchInitialMessages(profileDir string, meta *MetadataCache, limit int) (string, []Message, error) {
 	logDB := filepath.Join(profileDir, "Log", "OMLog.db3")
-	var tableName string
+	var latestTable string
 	var messages []Message
 
 	err := withDBSnapshot(logDB, "log", func(db *sql.DB) error {
-		t, err := getLatestMonthTable(db)
+		tables, err := listMonthTablesDesc(db)
 		if err != nil {
 			return err
 		}
-		if !isValidMonthTable(t) {
-			return fmt.Errorf("unexpected table name: %s", t)
+		if len(tables) == 0 {
+			return fmt.Errorf("no monthly message tables found in OMLog.db3")
 		}
-		tableName = t
+		latestTable = tables[0]
 
-		query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY log_id DESC LIMIT ?`, selectMessageCols, tableName)
-		rows, err := db.Query(query, limit)
-		if err != nil {
-			return err
+		var collected []Message
+		remaining := limit
+		for _, tbl := range tables {
+			if remaining <= 0 {
+				break
+			}
+			query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY log_id DESC LIMIT ?`, selectMessageCols, tbl)
+			rows, qErr := db.Query(query, remaining)
+			if qErr != nil {
+				continue
+			}
+			chunk, sErr := scanMessages(rows, tbl, meta)
+			rows.Close()
+			if sErr != nil {
+				continue
+			}
+			collected = append(collected, chunk...)
+			remaining -= len(chunk)
+			// Usually 1 or 2 months is plenty for initial load
+			if len(collected) >= 200 {
+				break
+			}
 		}
-		defer rows.Close()
-
-		list, err := scanMessages(rows, tableName, meta)
-		if err != nil {
-			return err
-		}
-		for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
-			list[i], list[j] = list[j], list[i]
-		}
-		messages = list
+		reverseMessages(collected)
+		messages = collected
 		return nil
 	})
-	return tableName, messages, err
+	return latestTable, messages, err
 }
 
 func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *MetadataCache) (string, []Message, error) {
@@ -383,17 +446,17 @@ func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *Me
 	var messages []Message
 
 	err := withDBSnapshot(logDB, "log", func(db *sql.DB) error {
-		latest, err := getLatestMonthTable(db)
+		tables, err := listMonthTablesDesc(db)
 		if err != nil {
 			return err
 		}
-		if !isValidMonthTable(latest) {
-			return fmt.Errorf("unexpected table name: %s", latest)
+		if len(tables) == 0 {
+			return nil
 		}
-		activeTable = latest
+		activeTable = tables[0]
 
 		cursor := lastLogID
-		if latest != currentTable {
+		if activeTable != currentTable {
 			cursor = 0
 		}
 

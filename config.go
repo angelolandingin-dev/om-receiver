@@ -10,10 +10,12 @@ type AppConfig struct {
 	ProfileDir       string   `json:"profileDir"`
 	Theme            string   `json:"theme"`
 	Accent           string   `json:"accent"`
+	ChatStyle        string   `json:"chatStyle"`
 	Density          string   `json:"density"`
 	FontSize         int      `json:"fontSize"`
 	AlwaysOnTop      bool     `json:"alwaysOnTop"`
 	SoundEnabled     bool     `json:"soundEnabled"`
+	ShowInlineImages bool     `json:"showInlineImages"`
 	AlertTypes       []string `json:"alertTypes"`
 	AutoCheckUpdates bool     `json:"autoCheckUpdates"`
 }
@@ -21,12 +23,14 @@ type AppConfig struct {
 func defaultConfig() AppConfig {
 	return AppConfig{
 		ProfileDir:       "",
-		Theme:            "midnight",
-		Accent:           "#5b9cf6",
+		Theme:            "obsidian",
+		Accent:           "#638cff",
+		ChatStyle:        "bubbles",
 		Density:          "comfortable",
 		FontSize:         14,
 		AlwaysOnTop:      false,
 		SoundEnabled:     true,
+		ShowInlineImages: true,
 		AlertTypes:       []string{},
 		AutoCheckUpdates: true,
 	}
@@ -40,6 +44,15 @@ func configFilePath() string {
 	return filepath.Join(base, "om-receiver", "config.json")
 }
 
+func normalizeTheme(t string) string {
+	switch t {
+	case "obsidian", "warm", "midnight", "light":
+		return t
+	default:
+		return "obsidian"
+	}
+}
+
 func loadConfig() AppConfig {
 	cfg := defaultConfig()
 	data, err := os.ReadFile(configFilePath())
@@ -49,16 +62,17 @@ func loadConfig() AppConfig {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return defaultConfig()
 	}
-	if cfg.Theme == "" {
-		cfg.Theme = "midnight"
-	}
+	cfg.Theme = normalizeTheme(cfg.Theme)
 	if cfg.Accent == "" {
-		cfg.Accent = "#5b9cf6"
+		cfg.Accent = "#638cff"
 	}
-	if cfg.Density == "" {
+	if cfg.ChatStyle != "bubbles" && cfg.ChatStyle != "thread" {
+		cfg.ChatStyle = "bubbles"
+	}
+	if cfg.Density != "compact" && cfg.Density != "comfortable" {
 		cfg.Density = "comfortable"
 	}
-	if cfg.FontSize < 11 || cfg.FontSize > 22 {
+	if cfg.FontSize < 12 || cfg.FontSize > 18 {
 		cfg.FontSize = 14
 	}
 	if cfg.AlertTypes == nil {

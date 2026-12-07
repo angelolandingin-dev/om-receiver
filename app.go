@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -106,7 +108,7 @@ func (a *App) reloadAll() {
 	}
 
 	meta, _ := loadMetadataSnapshot(profileDir)
-	table, msgs, err := fetchInitialMessages(profileDir, meta, 200)
+	table, msgs, err := fetchInitialMessages(profileDir, meta, 500)
 
 	a.mu.Lock()
 	a.profileDir = profileDir
@@ -128,10 +130,12 @@ func (a *App) reloadAll() {
 
 	a.activeTbl = table
 	a.messages = msgs
-	if len(msgs) > 0 {
-		a.lastLogID = msgs[len(msgs)-1].LogID
-	} else {
-		a.lastLogID = 0
+	a.lastLogID = 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Table == table {
+			a.lastLogID = msgs[i].LogID
+			break
+		}
 	}
 	a.status = StatusInfo{
 		Connected:    true,
@@ -208,8 +212,8 @@ func (a *App) pollOnce() {
 	a.activeTbl = newTable
 	if len(newMsgs) > 0 {
 		a.messages = append(a.messages, newMsgs...)
-		if len(a.messages) > 500 {
-			a.messages = a.messages[len(a.messages)-500:]
+		if len(a.messages) > 800 {
+			a.messages = a.messages[len(a.messages)-800:]
 		}
 		a.lastLogID = newMsgs[len(newMsgs)-1].LogID
 	}
@@ -266,6 +270,8 @@ func (a *App) checkAndEmitUpdate() {
 	}
 }
 
+// --- Bound Methods Exposed to Frontend ---
+
 func (a *App) GetBootstrap() BootstrapData {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -294,7 +300,14 @@ func (a *App) RefreshNow() BootstrapData {
 }
 
 func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
-	if cfg.FontSize < 11 || cfg.FontSize > 22 {
+	cfg.Theme = normalizeTheme(cfg.Theme)
+	if cfg.ChatStyle != "bubbles" && cfg.ChatStyle != "thread" {
+		cfg.ChatStyle = "bubbles"
+	}
+	if cfg.Density != "compact" && cfg.Density != "comfortable" {
+		cfg.Density = "comfortable"
+	}
+	if cfg.FontSize < 12 || cfg.FontSize > 18 {
 		cfg.FontSize = 14
 	}
 	if cfg.AlertTypes == nil {
@@ -336,6 +349,17 @@ func (a *App) OpenExternalURL(url string) {
 	}
 }
 
+func (a *App) OpenFile(filePath string) error {
+	if filePath == "" {
+		return fmt.Errorf("empty file path")
+	}
+	clean := filepath.Clean(filePath)
+	if _, err := os.Stat(clean); err != nil {
+		return fmt.Errorf("file not found: %s", clean)
+	}
+	return exec.Command("rundll32", "url.dll,FileProtocolHandler", clean).Start()
+}
+
 func (a *App) OpenFileLocation(filePath string) error {
 	if filePath == "" {
 		return fmt.Errorf("empty file path")
@@ -349,6 +373,36 @@ func (a *App) OpenFileLocation(filePath string) error {
 		return exec.Command("explorer", dir).Start()
 	}
 	return fmt.Errorf("file not found on disk: %s", clean)
+}
+
+func (a *App) GetImageDataURL(filePath string) (string, error) {
+	if filePath == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	clean := filepath.Clean(filePath)
+	ext := strings.ToLower(filepath.Ext(clean))
+	var mime string
+	switch ext {
+	case ".png":
+		mime = "image/png"
+	case ".jpg", ".jpeg":
+		mime = "image/jpeg"
+	case ".gif":
+		mime = "image/gif"
+	case ".webp":
+		mime = "image/webp"
+	default:
+		return "", fmt.Errorf("not an image")
+	}
+	info, err := os.Stat(clean)
+	if err != nil || info.IsDir() || info.Size() > 8*1024*1024 {
+		return "", fmt.Errorf("image unavailable or too large")
+	}
+	data, err := os.ReadFile(clean)
+	if err != nil {
+		return "", err
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
 func (a *App) MinimizeWindow() {
