@@ -1028,12 +1028,8 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 	if client == nil || !connected {
 		return 0
 	}
-	targetType := "dm"
-	if isRoom {
-		targetType = "room"
-	}
-	toJID, ok := a.resolveTargetJID(targetKey, targetName, targetType)
-	if !ok {
+	toJID := a.resolveTargetJID(targetName, targetKey, isRoom)
+	if toJID == "" {
 		return 0
 	}
 	// Cap to most recent 25 IDs per batch to avoid flooding on old threads
