@@ -38,6 +38,7 @@ type AppConfig struct {
 	StarredKeys      []string `json:"starredKeys"`
 	PinnedConvos     []string `json:"pinnedConvos"`
 	MutedConvos      []string `json:"mutedConvos"`
+	QuickEmojis      []string `json:"quickEmojis"`
 	AutoCheckUpdates bool     `json:"autoCheckUpdates"`
 }
 
@@ -74,6 +75,7 @@ func defaultConfig() AppConfig {
 		StarredKeys:      []string{},
 		PinnedConvos:     []string{},
 		MutedConvos:      []string{},
+		QuickEmojis:      []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"},
 		AutoCheckUpdates: true,
 	}
 }
@@ -142,6 +144,9 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	if cfg.MutedConvos == nil {
 		cfg.MutedConvos = []string{}
+	}
+	if len(cfg.QuickEmojis) == 0 {
+		cfg.QuickEmojis = []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"}
 	}
 }
 

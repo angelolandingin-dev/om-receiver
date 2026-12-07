@@ -2577,9 +2577,23 @@ html[data-style="thread"] .msg-group:hover {
 
 /* ================= DELIVERED / SEEN BORDERS & SUBTEXT ================= */
 .brand-mark, .login-logo {
-  background: linear-gradient(135deg, #0b1222 0%, #162344 100%) !important;
-  border: 1px solid rgba(125, 211, 252, 0.22) !important;
-  box-shadow: 0 4px 14px rgba(11, 18, 34, 0.35);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, var(--bg-elevated)) 0%, var(--bg-surface) 100%) !important;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border)) !important;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 18%, rgba(0, 0, 0, 0.25));
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.brand-mark .logo-ring, .login-logo .logo-ring {
+  stroke: var(--accent);
+}
+
+.brand-mark .logo-dot, .login-logo .logo-dot {
+  fill: color-mix(in srgb, var(--accent) 72%, white);
+}
+
+html[data-theme="light"] .brand-mark .logo-dot,
+html[data-theme="light"] .login-logo .logo-dot {
+  fill: var(--accent);
 }
 
 .msg-group.outgoing .bubble.receipt-sending {

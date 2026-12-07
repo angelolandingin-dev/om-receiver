@@ -130,6 +130,7 @@
       starredKeys: [],
       pinnedConvos: [],
       mutedConvos: [],
+      quickEmojis: ["❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"],
       autoCheckUpdates: true,
     },
     draftConfig: null,
@@ -1588,8 +1589,8 @@
               <button class="mini-action" data-copy="${esc(text || m.fileName)}" title="Copy text">${ICONS.copy}</button>
             </div>
           </div>
-          ${statusSubHtml}
           ${reactionsHtml}
+          ${statusSubHtml}
         </div>
       </div>`;
 
@@ -1902,13 +1903,38 @@
     setTimeout(() => $("emojiSearchInput").focus(), 20);
   }
 
+  function parseEmojiList(raw) {
+    const str = String(raw || "").trim();
+    if (!str) return [];
+    const tokens = [];
+    if (typeof Intl !== "undefined" && Intl.Segmenter) {
+      const seg = new Intl.Segmenter("en", { granularity: "grapheme" });
+      for (const { segment } of seg.segment(str)) {
+        const s = segment.trim();
+        if (s && s !== "," && !tokens.includes(s)) tokens.push(s);
+      }
+    } else {
+      for (const s of str.split(/[\s,]+/).filter(Boolean)) {
+        if (!tokens.includes(s)) tokens.push(s);
+      }
+    }
+    return tokens.slice(0, 10);
+  }
+
+  function getQuickReactEmojis(limit = 7) {
+    const custom = Array.isArray(state.config.quickEmojis) && state.config.quickEmojis.length
+      ? state.config.quickEmojis
+      : DEFAULT_QUICK_EMOJIS;
+    return custom.slice(0, limit);
+  }
+
   function openReactPicker(msgKey, anchorEl) {
     closeEmojiPanel();
     const msg = state.messages.find((m) => `${m.table}:${m.logId}` === msgKey);
     if (!msg || !msg.messageId) return;
     state.reactPickerMsgKey = msgKey;
     const hasMyReact = parseReactions(msg.reactedUsers).some((r) => r.mine);
-    const quick = state.recentEmojis.slice(0, 7);
+    const quick = getQuickReactEmojis(7);
     const picker = $("reactPicker");
     picker.innerHTML =
       quick.map((em) => `<button data-pick-emoji="${esc(em)}" title="React ${esc(em)}">${em}</button>`).join("") +
@@ -2099,7 +2125,7 @@
     const menu = $("contextMenu");
     let html = "";
     if (reactStripMsgKey) {
-      const quick = state.recentEmojis.slice(0, 6);
+      const quick = getQuickReactEmojis(6);
       html += `<div class="ctx-react-strip">${quick
         .map((em) => `<button data-ctx-react="${esc(em)}" data-ctx-msg="${esc(reactStripMsgKey)}" title="React ${esc(em)}">${em}</button>`)
         .join("")}</div>`;
@@ -2154,6 +2180,7 @@
     $("msgWidthVal").textContent = (cfg.messageMaxWidth || 86) + "%";
     $("showAvatarsToggle").checked = cfg.showAvatars !== false;
     $("use24HourToggle").checked = Boolean(cfg.use24Hour);
+    $("quickEmojisInput").value = (Array.isArray(cfg.quickEmojis) && cfg.quickEmojis.length ? cfg.quickEmojis : DEFAULT_QUICK_EMOJIS.slice(0, 7)).join(" ");
     $("customCssInput").value = cfg.customCss || "";
     $("desktopNotifToggle").checked = cfg.desktopNotifications !== false;
     $("notifPreviewToggle").checked = cfg.notificationPreview !== false;
@@ -3152,6 +3179,12 @@
       showToast("Appearance reset to defaults", "success", 1800);
     };
 
+    $("resetQuickEmojisBtn").onclick = () => {
+      const def = DEFAULT_QUICK_EMOJIS.slice(0, 7);
+      $("quickEmojisInput").value = def.join(" ");
+      if (state.draftConfig) state.draftConfig.quickEmojis = def;
+    };
+
     $("testSoundBtn").onclick = () => playMessageSound(true);
     $("testBuzzBtn").onclick = () => triggerBuzzAlert("Test Buzz", true);
 
@@ -3160,6 +3193,8 @@
       state.draftConfig.profileDir = $("profileSelect").value;
       state.draftConfig.showAvatars = $("showAvatarsToggle").checked;
       state.draftConfig.use24Hour = $("use24HourToggle").checked;
+      const parsedQuick = parseEmojiList($("quickEmojisInput").value);
+      state.draftConfig.quickEmojis = parsedQuick.length ? parsedQuick : DEFAULT_QUICK_EMOJIS.slice(0, 7);
       state.draftConfig.customCss = $("customCssInput").value;
       state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
       state.draftConfig.notificationPreview = $("notifPreviewToggle").checked;
