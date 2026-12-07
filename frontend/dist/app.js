@@ -869,6 +869,15 @@
     await api()?.SaveConfig(state.config);
   }
 
+  function looksLikeRawGroupKey(s) {
+    const t = String(s || "").trim();
+    if (!t) return true;
+    if (t.includes("@conference.") || t.includes("@groupfile.")) return true;
+    if (!t.includes(" ") && t.length >= 16 && /^[a-z0-9._-]+$/i.test(t)) return true;
+    if (/^(a_|gc_|grp_|room_)[a-z0-9._-]{6,}$/i.test(t)) return true;
+    return false;
+  }
+
   function buildConversations() {
     const map = new Map();
     const contactByName = new Map();
@@ -880,6 +889,7 @@
       if (r.key) roomByKey.set("room:" + r.key, r);
       if (r.newKey) roomByKey.set("room:" + r.newKey, r);
     }
+    const selfLow = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
 
     for (let i = 0; i < state.messages.length; i++) {
       const m = state.messages[i];
@@ -900,17 +910,51 @@
           personalMessage: contact ? contact.personalMessage : "",
           pinMessage: room ? room.pinMessage : contact ? contact.pinMessage : "",
           members: room ? room.members || [] : [],
+          participants: new Set(),
           lastMsg: m,
           lastIndex: i,
           count: 0,
           starredCount: 0,
         };
+        if (room && Array.isArray(room.members)) {
+          for (const mem of room.members) {
+            const dn = (mem.displayName || "").trim();
+            if (dn && dn.toLowerCase() !== selfLow) entry.participants.add(dn);
+          }
+        }
         map.set(key, entry);
+      }
+      if (isRoom) {
+        const addNames = (raw) => {
+          if (!raw) return;
+          for (const part of String(raw).split(/[,;]+/)) {
+            const n = part.trim();
+            if (!n || n.toLowerCase() === selfLow || n.toLowerCase() === "system" || looksLikeRawGroupKey(n)) continue;
+            entry.participants.add(n);
+          }
+        };
+        addNames(m.from);
+        addNames(m.to);
+        addNames(m.ccName);
       }
       entry.lastMsg = m;
       entry.lastIndex = i;
       entry.count++;
       if (m.isStarred) entry.starredCount++;
+    }
+
+    // For unnamed ad-hoc groups whose title is a raw key, display participant names cleanly
+    for (const entry of map.values()) {
+      if (entry.isRoom && looksLikeRawGroupKey(entry.title)) {
+        const names = Array.from(entry.participants || []);
+        if (names.length > 0) {
+          entry.title = names.length <= 3
+            ? names.join(", ")
+            : `${names.slice(0, 3).join(", ")} +${names.length - 3}`;
+        } else {
+          entry.title = "Group Chat";
+        }
+      }
     }
 
     // Ensure active chatrooms appear even with 0 messages in loaded months
