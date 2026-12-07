@@ -67,7 +67,7 @@ func runHiddenPowerShell(script string, extraEnv []string) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	err = cmd.Run()
 	outStr := strings.TrimSpace(stdout.String())
 	if err != nil {
 		errStr := strings.TrimSpace(stderr.String())
