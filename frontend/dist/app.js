@@ -1321,7 +1321,7 @@
     return map;
   }
 
-  function renderMessageHTML(m, idx, prev, msgById) {
+  function renderMessageHTML(m, idx, prev, msgById, next = null) {
     const day = formatDayLabel(m.date);
     const prevDay = prev ? formatDayLabel(prev.date) : "";
     const curMin = parseMinutes(m.time);
@@ -1356,21 +1356,45 @@
     let statusSubHtml = "";
     if (m.isOutgoing) {
       const seenRaw = m.seenDate || m.messageReadDate || "";
+      const nextSameOutgoing =
+        next &&
+        next.isOutgoing &&
+        formatDayLabel(next.date) === day &&
+        parseMinutes(next.time) !== null &&
+        curMin !== null &&
+        Math.abs(parseMinutes(next.time) - curMin) <= 4;
+
       if (seenRaw) {
         receiptCls = "receipt-seen";
-        const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
-        const isMidnightPlaceholder = /^00:00(:00)?$/.test(timePart.trim());
-        const seenLabel = isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
-        statusSubHtml = `<div class="msg-status-sub seen" title="Seen ${esc(seenRaw)}"><span class="st-pill-dot"></span><span>${esc(seenLabel)}</span></div>`;
       } else if (m.isDelivered) {
         receiptCls = "receipt-delivered";
-        statusSubHtml = `<div class="msg-status-sub delivered" title="Delivered to recipient"><span class="st-pill-dot"></span><span>Delivered</span></div>`;
       } else if (m.isServerDelivered) {
         receiptCls = "receipt-sent";
-        statusSubHtml = `<div class="msg-status-sub" title="Sent to server"><span class="st-pill-dot"></span><span>Sent</span></div>`;
       } else {
         receiptCls = "receipt-sending";
-        statusSubHtml = `<div class="msg-status-sub"><span class="st-pill-dot"></span><span>Sending…</span></div>`;
+      }
+
+      // Only show the status subtext on the last message of an outgoing burst
+      if (!nextSameOutgoing) {
+        if (seenRaw) {
+          const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
+          const isMidnightPlaceholder = /^00:00(:00)?$/.test(timePart.trim());
+          const seenLabel = isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
+          let peerMiniAv = "";
+          if (!m.isChatroom && m.peerName) {
+            const [pfg, pbg] = hashColor(m.peerName);
+            peerMiniAv = `<span class="seen-mini-av" style="color:${pfg};background:${pbg};">${avatarInner(m.peerName, false)}</span>`;
+          } else {
+            peerMiniAv = `<span class="st-pill-dot"></span>`;
+          }
+          statusSubHtml = `<div class="msg-status-sub seen" title="Seen ${esc(seenRaw)}">${peerMiniAv}<span>${esc(seenLabel)}</span></div>`;
+        } else if (m.isDelivered) {
+          statusSubHtml = `<div class="msg-status-sub delivered" title="Delivered to recipient"><span>✓✓ Delivered</span></div>`;
+        } else if (m.isServerDelivered) {
+          statusSubHtml = `<div class="msg-status-sub" title="Sent to server"><span>✓ Sent</span></div>`;
+        } else {
+          statusSubHtml = `<div class="msg-status-sub"><span>Sending…</span></div>`;
+        }
       }
     }
 
@@ -1553,7 +1577,8 @@
     let html = '<div class="timeline-inner">';
     let prev = null;
     for (let i = 0; i < visible.length; i++) {
-      html += renderMessageHTML(visible[i], i, prev, msgById);
+      const next = i + 1 < visible.length ? visible[i + 1] : null;
+      html += renderMessageHTML(visible[i], i, prev, msgById, next);
       prev = visible[i];
     }
     html += "</div>";

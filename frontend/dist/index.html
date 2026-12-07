@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.5.6</span>
+        <span class="login-ver" id="loginVersionBadge">v0.5.7</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -31,9 +31,15 @@
       <form class="login-card" id="loginForm" autocomplete="off">
         <div class="login-header">
           <div class="login-logo">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-              <path d="M19 13.5a2.2 2.2 0 0 1-2.2 2.2H8.4L5 19V6.8A2.2 2.2 0 0 1 7.2 4.6h6.6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-              <circle cx="18.2" cy="5.8" r="2.6" fill="currentColor"/>
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+              <defs>
+                <linearGradient id="opGradLogin" x1="20" y1="4" x2="4" y2="20" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#38bdf8"/>
+                  <stop offset="100%" stop-color="#818cf8"/>
+                </linearGradient>
+              </defs>
+              <path d="M18.1 10.6A6.8 6.8 0 1 1 13.4 5.9" stroke="url(#opGradLogin)" stroke-width="2.7" stroke-linecap="round"/>
+              <circle cx="17.8" cy="6.2" r="2.6" fill="#7dd3fc"/>
             </svg>
           </div>
           <h1>Sign in to Outpost</h1>
@@ -89,9 +95,15 @@
     <nav class="rail" aria-label="Primary navigation">
       <div class="rail-brand" title="Outpost">
         <div class="brand-mark">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-            <path d="M19 13.5a2.2 2.2 0 0 1-2.2 2.2H8.4L5 19V6.8A2.2 2.2 0 0 1 7.2 4.6h6.6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-            <circle cx="18.2" cy="5.8" r="2.7" fill="currentColor"/>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <defs>
+              <linearGradient id="opGradRail" x1="20" y1="4" x2="4" y2="20" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38bdf8"/>
+                <stop offset="100%" stop-color="#818cf8"/>
+              </linearGradient>
+            </defs>
+            <path d="M18.1 10.6A6.8 6.8 0 1 1 13.4 5.9" stroke="url(#opGradRail)" stroke-width="2.8" stroke-linecap="round"/>
+            <circle cx="17.8" cy="6.2" r="2.7" fill="#7dd3fc"/>
           </svg>
         </div>
         <span class="live-dot" id="statusDot" title="Connecting…"></span>
@@ -162,7 +174,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.5.6</span>
+          <span id="versionBadge">v0.5.7</span>
           <span class="dot-sep">·</span>
           <span id="loadedMonthsLabel">—</span>
         </button>
