@@ -14,3 +14,4 @@ func FlashAppWindow(windowTitle string, urgent bool)                            
 func BringAppWindowToFront(windowTitle string)                                    {}
 func AcquireSingleInstance(windowTitle string, waitForUpdate bool) bool           { return true }
 func ReleaseSingleInstance()                                                      {}
+func InitWindowsAppIdentity()                                                     {}

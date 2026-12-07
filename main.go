@@ -16,7 +16,7 @@ var assets embed.FS
 
 // Build-time variables overridden via -ldflags in CI releases.
 var (
-	AppVersion = "0.6.13"
+	AppVersion = "0.6.14"
 	RepoOwner  = "angelolandingin-dev"
 	RepoName   = "outpost"
 )
@@ -35,6 +35,7 @@ func main() {
 	defer ReleaseSingleInstance()
 
 	cleanupOldBinary()
+	InitWindowsAppIdentity()
 
 	app := NewApp()
 

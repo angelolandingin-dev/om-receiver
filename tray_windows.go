@@ -10,6 +10,8 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -151,6 +153,7 @@ var (
 	procFindWindowW             = modUser32.NewProc("FindWindowW")
 	procEnumWindows             = modUser32.NewProc("EnumWindows")
 	procGetWindowThreadProcID   = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetWindowTextW          = modUser32.NewProc("GetWindowTextW")
 	procGetWindowLongPtrW       = modUser32.NewProc("GetWindowLongPtrW")
 	procSetClassLongPtrW        = modUser32.NewProc("SetClassLongPtrW")
 	procSetWindowPos            = modUser32.NewProc("SetWindowPos")
@@ -159,6 +162,8 @@ var (
 	procDestroyIcon             = modUser32.NewProc("DestroyIcon")
 	procLoadIconW               = modUser32.NewProc("LoadIconW")
 	procShellNotifyIconW        = modShell32.NewProc("Shell_NotifyIconW")
+	procSetCurrentProcessAUMID  = modShell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
+	procSHChangeNotify          = modShell32.NewProc("SHChangeNotify")
 	procGetModuleHandleW        = modKernel32.NewProc("GetModuleHandleW")
 	procGetCurrentProcessId     = modKernel32.NewProc("GetCurrentProcessId")
 	procCreateMutexW            = modKernel32.NewProc("CreateMutexW")
@@ -653,10 +658,91 @@ func createDynamicHIcon(desired int, theme, accentHex string) uintptr {
 	return createHIcon(desired)
 }
 
+// InitWindowsAppIdentity sets an explicit AppUserModelID before the window is created
+// so Windows 11 stops binding the running taskbar button to the static Start Menu .lnk icon
+// and honors live WM_SETICON / GCLP_HICON updates immediately.
+func InitWindowsAppIdentity() {
+	if p, err := syscall.UTF16PtrFromString("Outpost.Desktop.Client"); err == nil {
+		procSetCurrentProcessAUMID.Call(uintptr(unsafe.Pointer(p)))
+	}
+}
+
+func buildDynamicICO(theme, accentHex string) []byte {
+	sizes := []int{16, 32, 48, 128}
+	frames := make([][]byte, 0, len(sizes))
+	validSizes := make([]int, 0, len(sizes))
+	for _, sz := range sizes {
+		if b := renderDynamicIconPNG(sz, theme, accentHex); len(b) > 0 {
+			frames = append(frames, b)
+			validSizes = append(validSizes, sz)
+		}
+	}
+	if len(frames) == 0 {
+		return nil
+	}
+	count := len(frames)
+	var buf bytes.Buffer
+	// ICONDIR header (6 bytes)
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(0))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(count))
+	offset := uint32(6 + count*16)
+	for i, f := range frames {
+		dim := byte(validSizes[i])
+		if validSizes[i] >= 256 {
+			dim = 0
+		}
+		buf.WriteByte(dim)
+		buf.WriteByte(dim)
+		buf.WriteByte(0) // color count
+		buf.WriteByte(0) // reserved
+		_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+		_ = binary.Write(&buf, binary.LittleEndian, uint16(32))
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(len(f)))
+		_ = binary.Write(&buf, binary.LittleEndian, offset)
+		offset += uint32(len(f))
+	}
+	for _, f := range frames {
+		buf.Write(f)
+	}
+	return buf.Bytes()
+}
+
+// syncInstalledICO updates the installer's outpost.ico next to Outpost.exe so Start Menu /
+// Desktop .lnk shortcuts stay in sync with the active theme & accent.
+func syncInstalledICO(theme, accentHex string) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	icoPath := filepath.Join(filepath.Dir(exePath), "outpost.ico")
+	if _, err := os.Stat(icoPath); err != nil {
+		return
+	}
+	data := buildDynamicICO(theme, accentHex)
+	if len(data) == 0 {
+		return
+	}
+	tmpPath := icoPath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(tmpPath, icoPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if p, err := syscall.UTF16PtrFromString(icoPath); err == nil {
+		const shcneUpdateItem = 0x00002000
+		const shcnfPathW = 0x0005
+		procSHChangeNotify.Call(shcneUpdateItem, shcnfPathW, uintptr(unsafe.Pointer(p)), 0)
+	}
+}
+
 var (
 	enumWndMu      sync.Mutex
 	enumWndPID     uintptr
 	enumWndExclude uintptr
+	enumWndTitle   string
 	enumWndFound   uintptr
 )
 
@@ -667,9 +753,9 @@ var enumMainWndCB = syscall.NewCallback(func(hwnd uintptr, lParam uintptr) uintp
 	var pid uint32
 	procGetWindowThreadProcID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	if uintptr(pid) == enumWndPID {
-		// Match the real top-level app window (WS_CAPTION), skipping hidden WebView2/IME helper windows
-		style, _, _ := procGetWindowLongPtrW.Call(hwnd, ^uintptr(15)) // GWL_STYLE = -16
-		if style&wsCaption != 0 {
+		var buf [256]uint16
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if n > 0 && syscall.UTF16ToString(buf[:n]) == enumWndTitle {
 			enumWndFound = hwnd
 			return 0
 		}
@@ -682,6 +768,7 @@ func findMainAppHWND(windowTitle string, excludeHWND uintptr) uintptr {
 	enumWndMu.Lock()
 	enumWndPID = myPID
 	enumWndExclude = excludeHWND
+	enumWndTitle = windowTitle
 	enumWndFound = 0
 	procEnumWindows.Call(enumMainWndCB, 0)
 	found := enumWndFound
@@ -699,6 +786,7 @@ func findMainAppHWND(windowTitle string, excludeHWND uintptr) uintptr {
 func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 	hBig := createDynamicHIcon(48, theme, accentHex)
 	hSm := createDynamicHIcon(16, theme, accentHex)
+	go syncInstalledICO(theme, accentHex)
 
 	var trayHWND uintptr
 	if tm != nil {
