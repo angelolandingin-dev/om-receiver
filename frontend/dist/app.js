@@ -1793,6 +1793,15 @@
   }
 
   function openEmojiPanel(mode, anchorEl, msgKey = "") {
+    // Measure anchor BEFORE closing reactPicker/contextMenu (hidden elements return 0,0!)
+    const rect = anchorEl && anchorEl.getBoundingClientRect
+      ? anchorEl.getBoundingClientRect()
+      : { left: window.innerWidth / 2 - 158, top: window.innerHeight / 2 - 170, bottom: window.innerHeight / 2 };
+    const anchorValid = rect.width > 0 || rect.height > 0 || rect.left > 0 || rect.top > 0;
+    const baseLeft = anchorValid ? rect.left : (window.innerWidth / 2 - 158);
+    const baseTop = anchorValid ? rect.top : (window.innerHeight / 2 - 170);
+    const baseBottom = anchorValid ? rect.bottom : (baseTop + 28);
+
     closeReactPicker();
     state.emojiPanelMode = mode;
     state.emojiPanelMsgKey = msgKey;
@@ -1801,11 +1810,10 @@
     const panel = $("emojiPanel");
     panel.classList.remove("hidden");
 
-    const rect = anchorEl.getBoundingClientRect();
-    const pw = 316;
+    const pw = panel.offsetWidth || 316;
     const ph = panel.offsetHeight || 340;
-    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, rect.left));
-    const top = rect.top > ph + 16 ? rect.top - ph - 10 : Math.min(window.innerHeight - ph - 12, rect.bottom + 8);
+    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, baseLeft));
+    const top = baseTop > ph + 16 ? baseTop - ph - 10 : Math.min(window.innerHeight - ph - 12, baseBottom + 8);
     panel.style.left = `${left}px`;
     panel.style.top = `${top}px`;
     setTimeout(() => $("emojiSearchInput").focus(), 20);
@@ -2670,8 +2678,10 @@
       sendReaction(key, emoji);
     };
 
+    $("emojiPanel").onclick = (e) => e.stopPropagation();
     $("emojiSearchInput").oninput = () => renderEmojiPanel();
     $("emojiCats").onclick = (e) => {
+      e.stopPropagation();
       const b = e.target.closest("[data-ecat]");
       if (!b) return;
       state.emojiCategory = b.dataset.ecat;
@@ -2699,6 +2709,7 @@
     };
 
     $("contextMenu").onclick = (e) => {
+      e.stopPropagation();
       const rx = e.target.closest("[data-ctx-react]");
       if (rx) {
         const em = rx.dataset.ctxReact;
