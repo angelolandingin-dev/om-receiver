@@ -17,6 +17,7 @@ type AppConfig struct {
 	SoundEnabled     bool     `json:"soundEnabled"`
 	ShowInlineImages bool     `json:"showInlineImages"`
 	AlertTypes       []string `json:"alertTypes"`
+	StarredKeys      []string `json:"starredKeys"`
 	AutoCheckUpdates bool     `json:"autoCheckUpdates"`
 }
 
@@ -32,6 +33,7 @@ func defaultConfig() AppConfig {
 		SoundEnabled:     true,
 		ShowInlineImages: true,
 		AlertTypes:       []string{},
+		StarredKeys:      []string{},
 		AutoCheckUpdates: true,
 	}
 }
@@ -77,6 +79,9 @@ func loadConfig() AppConfig {
 	}
 	if cfg.AlertTypes == nil {
 		cfg.AlertTypes = []string{}
+	}
+	if cfg.StarredKeys == nil {
+		cfg.StarredKeys = []string{}
 	}
 	return cfg
 }

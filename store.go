@@ -24,8 +24,10 @@ type Contact struct {
 	PersonalMessage string `json:"personalMessage"`
 	Status          string `json:"status"`
 	IsActive        bool   `json:"isActive"`
+	IsHidden        bool   `json:"isHidden"`
 	PinMessage      string `json:"pinMessage"`
 	DraftMessage    string `json:"draftMessage"`
+	Rank            int    `json:"rank"`
 }
 
 type ChatroomMember struct {
@@ -36,15 +38,14 @@ type ChatroomMember struct {
 }
 
 type Chatroom struct {
-	ChatroomID  int64            `json:"chatroomId"`
-	Key         string           `json:"key"`
-	NewKey      string           `json:"newKey"`
-	Name        string           `json:"name"`
-	PinMessage  string           `json:"pinMessage"`
-	AdminOnly   bool             `json:"adminOnly"`
-	IsActive    bool             `json:"isActive"`
-	LastMsgDate string           `json:"lastMsgDate"`
-	Members     []ChatroomMember `json:"members"`
+	ChatroomID int64            `json:"chatroomId"`
+	Key        string           `json:"key"`
+	NewKey     string           `json:"newKey"`
+	Name       string           `json:"name"`
+	PinMessage string           `json:"pinMessage"`
+	AdminOnly  bool             `json:"adminOnly"`
+	IsActive   bool             `json:"isActive"`
+	Members    []ChatroomMember `json:"members"`
 }
 
 type PresetMessage struct {
@@ -52,12 +53,6 @@ type PresetMessage struct {
 	Text        string `json:"text"`
 	Shortcut    string `json:"shortcut"`
 	InstantSend bool   `json:"instantSend"`
-}
-
-type CustomStatus struct {
-	ID       int64  `json:"id"`
-	Status   string `json:"status"`
-	ReplyMsg string `json:"replyMsg"`
 }
 
 type Message struct {
@@ -69,6 +64,7 @@ type Message struct {
 	Type              string `json:"type"`
 	From              string `json:"from"`
 	To                string `json:"to"`
+	CCName            string `json:"ccName"`
 	PeerName          string `json:"peerName"`
 	PeerGroup         string `json:"peerGroup"`
 	PeerStatus        string `json:"peerStatus"`
@@ -80,7 +76,7 @@ type Message struct {
 	ReplyMessageID    string `json:"replyMessageId"`
 	Message           string `json:"message"`
 	Subject           string `json:"subject"`
-	CCName            string `json:"ccName"`
+	Priority          string `json:"priority"`
 	IsChatroom        bool   `json:"isChatroom"`
 	IsGroupchat       bool   `json:"isGroupchat"`
 	IsAnnouncement    bool   `json:"isAnnouncement"`
@@ -93,46 +89,47 @@ type Message struct {
 	IsDelivered       bool   `json:"isDelivered"`
 	IsServerDelivered bool   `json:"isServerDelivered"`
 	SeenDate          string `json:"seenDate"`
-	ReadDate          string `json:"readDate"`
+	MessageReadDate   string `json:"messageReadDate"`
 	ReadUsers         string `json:"readUsers"`
-	IsAck             bool   `json:"isAck"`
-	IsAcked           bool   `json:"isAcked"`
-	AckUsers          string `json:"ackUsers"`
+	IsAcknowledgement bool   `json:"isAcknowledgement"`
+	IsAcknowledged    bool   `json:"isAcknowledged"`
+	AcknowledgedUsers string `json:"acknowledgedUsers"`
 	ReactedUsers      string `json:"reactedUsers"`
-	IsPoll            bool   `json:"isPoll"`
+	IsMultipleAns     bool   `json:"isMultipleAns"`
 	VotedUsers        string `json:"votedUsers"`
 	FileName          string `json:"fileName"`
 	FilePath          string `json:"filePath"`
 	FileSize          string `json:"fileSize"`
 	FileDescription   string `json:"fileDescription"`
-	Priority          string `json:"priority"`
+	FilesAttached     string `json:"filesAttached"`
+	FilesAttachedPath string `json:"filesAttachedPath"`
 	IsStarred         bool   `json:"isStarred"`
 }
 
 type MetadataCache struct {
-	SelfName        string
-	Contacts        []Contact
-	Rooms           []Chatroom
-	Presets         []PresetMessage
-	CustomStatuses  []CustomStatus
-	UsersByLocalID  map[int64]Contact
-	UsersByServerID map[int64]Contact
-	UsersByName     map[string]Contact
-	RoomsByKey      map[string]Chatroom
-	StarredIDs      map[string]bool
+	Contacts         []Contact
+	Chatrooms        []Chatroom
+	Presets          []PresetMessage
+	UsersByServerID  map[int64]Contact
+	UsersByLocalID   map[int64]Contact
+	UsersByName      map[string]Contact
+	RoomsByKey       map[string]Chatroom
+	RoomCanonicalKey map[string]string
+	SelfName         string
+	StarredMsgIDs    map[string]bool
 }
 
 func newMetadataCache() *MetadataCache {
 	return &MetadataCache{
-		Contacts:        []Contact{},
-		Rooms:           []Chatroom{},
-		Presets:         []PresetMessage{},
-		CustomStatuses:  []CustomStatus{},
-		UsersByLocalID:  make(map[int64]Contact),
-		UsersByServerID: make(map[int64]Contact),
-		UsersByName:     make(map[string]Contact),
-		RoomsByKey:      make(map[string]Chatroom),
-		StarredIDs:      make(map[string]bool),
+		Contacts:         []Contact{},
+		Chatrooms:        []Chatroom{},
+		Presets:          []PresetMessage{},
+		UsersByServerID:  make(map[int64]Contact),
+		UsersByLocalID:   make(map[int64]Contact),
+		UsersByName:      make(map[string]Contact),
+		RoomsByKey:       make(map[string]Chatroom),
+		RoomCanonicalKey: make(map[string]string),
+		StarredMsgIDs:    make(map[string]bool),
 	}
 }
 
@@ -251,22 +248,23 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 	}
 
 	err := withDBSnapshot(mainDB, "main", func(db *sql.DB) error {
-		// 1. Contacts (keep Local UserID and ServerUserID in SEPARATE maps to avoid ID collisions)
+		// 1. Contacts (om_user_master)
 		rows, err := db.Query(`
 			SELECT
 				COALESCE(user_id, 0),
 				COALESCE(server_user_id, 0),
 				CAST(COALESCE(user_key, '') AS TEXT),
 				CAST(COALESCE(display_name, '') AS TEXT),
-				CAST(COALESCE(NULLIF(new_group_name, ''), COALESCE(group_name, '')) AS TEXT),
+				CAST(COALESCE(NULLIF(TRIM(new_group_name), ''), COALESCE(group_name, '')) AS TEXT),
 				CAST(COALESCE(email, '') AS TEXT),
 				CAST(COALESCE(phone, '') AS TEXT),
-				CAST(COALESCE(personal_message, '') AS TEXT),
+				CAST(COALESCE(NULLIF(TRIM(api_personal_message), ''), COALESCE(personal_message, '')) AS TEXT),
 				CAST(COALESCE(status, '') AS TEXT),
 				CAST(COALESCE(is_active, '1') AS TEXT),
+				CAST(COALESCE(is_hidden, '0') AS TEXT),
 				CAST(COALESCE(pin_message, '') AS TEXT),
 				CAST(COALESCE(draft_message, '') AS TEXT),
-				CAST(COALESCE(is_hidden, '0') AS TEXT)
+				COALESCE(rank, 0)
 			FROM om_user_master
 			ORDER BY LOWER(COALESCE(display_name, '')) ASC
 		`)
@@ -274,35 +272,45 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 			defer rows.Close()
 			for rows.Next() {
 				var c Contact
-				var isActiveStr, isHiddenStr string
+				var isAct, isHid string
 				if scanErr := rows.Scan(
-					&c.UserID, &c.ServerUserID, &c.UserKey, &c.DisplayName,
-					&c.GroupName, &c.Email, &c.Phone, &c.PersonalMessage,
-					&c.Status, &isActiveStr, &c.PinMessage, &c.DraftMessage, &isHiddenStr,
+					&c.UserID,
+					&c.ServerUserID,
+					&c.UserKey,
+					&c.DisplayName,
+					&c.GroupName,
+					&c.Email,
+					&c.Phone,
+					&c.PersonalMessage,
+					&c.Status,
+					&isAct,
+					&isHid,
+					&c.PinMessage,
+					&c.DraftMessage,
+					&c.Rank,
 				); scanErr == nil {
 					c.DisplayName = strings.TrimSpace(c.DisplayName)
 					c.GroupName = strings.TrimSpace(c.GroupName)
 					c.Status = strings.TrimSpace(c.Status)
-					c.IsActive = toBool(isActiveStr)
-					if toBool(isHiddenStr) {
-						continue
-					}
-					cache.Contacts = append(cache.Contacts, c)
-					if c.UserID > 0 {
-						cache.UsersByLocalID[c.UserID] = c
+					c.IsActive = toBool(isAct)
+					c.IsHidden = toBool(isHid)
+
+					if c.DisplayName != "" {
+						cache.Contacts = append(cache.Contacts, c)
+						cache.UsersByName[strings.ToLower(c.DisplayName)] = c
 					}
 					if c.ServerUserID > 0 {
 						cache.UsersByServerID[c.ServerUserID] = c
 					}
-					if c.DisplayName != "" {
-						cache.UsersByName[strings.ToLower(c.DisplayName)] = c
+					if c.UserID > 0 {
+						cache.UsersByLocalID[c.UserID] = c
 					}
 				}
 			}
 		}
 
-		// 2. Chatrooms & Members
-		membersByRoom := make(map[int64][]ChatroomMember)
+		// 2. Chatrooms + Members
+		membersByRoomID := make(map[int64][]ChatroomMember)
 		mRows, err := db.Query(`
 			SELECT
 				COALESCE(chatroom_id, 0),
@@ -317,57 +325,65 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 			for mRows.Next() {
 				var roomID int64
 				var m ChatroomMember
-				var activeStr string
-				if scanErr := mRows.Scan(&roomID, &m.ServerUserID, &m.DisplayName, &m.Role, &activeStr); scanErr == nil {
-					m.IsActive = toBool(activeStr)
+				var isAct string
+				if sErr := mRows.Scan(&roomID, &m.ServerUserID, &m.DisplayName, &m.Role, &isAct); sErr == nil {
+					m.IsActive = toBool(isAct)
 					if strings.TrimSpace(m.DisplayName) == "" {
 						if c, ok := cache.UsersByServerID[m.ServerUserID]; ok {
 							m.DisplayName = c.DisplayName
 						}
 					}
-					membersByRoom[roomID] = append(membersByRoom[roomID], m)
+					membersByRoomID[roomID] = append(membersByRoomID[roomID], m)
 				}
 			}
 		}
 
-		rRows, err := db.Query(`
+		roomRows, err := db.Query(`
 			SELECT
 				COALESCE(chatroom_id, 0),
 				CAST(COALESCE(chatroom_key, '') AS TEXT),
 				CAST(COALESCE(chatroom_new_key, '') AS TEXT),
-				CAST(COALESCE(NULLIF(chatroom_new_name, ''), COALESCE(chatroom_name, '')) AS TEXT),
+				CAST(COALESCE(chatroom_name, '') AS TEXT),
+				CAST(COALESCE(chatroom_new_name, '') AS TEXT),
 				CAST(COALESCE(pin_message, '') AS TEXT),
 				CAST(COALESCE(admin_only_chat, '0') AS TEXT),
-				CAST(COALESCE(is_active, '1') AS TEXT),
-				CAST(COALESCE(last_message_date, '') AS TEXT)
+				CAST(COALESCE(is_active, '1') AS TEXT)
 			FROM om_chatroom
-			ORDER BY LOWER(COALESCE(NULLIF(chatroom_new_name, ''), COALESCE(chatroom_name, ''))) ASC
 		`)
 		if err == nil {
-			defer rRows.Close()
-			for rRows.Next() {
+			defer roomRows.Close()
+			for roomRows.Next() {
 				var r Chatroom
-				var adminStr, activeStr string
-				if scanErr := rRows.Scan(
-					&r.ChatroomID, &r.Key, &r.NewKey, &r.Name,
-					&r.PinMessage, &adminStr, &activeStr, &r.LastMsgDate,
-				); scanErr == nil {
-					r.Name = strings.TrimSpace(r.Name)
+				var oldName, newName, adminOnly, isAct string
+				if sErr := roomRows.Scan(
+					&r.ChatroomID, &r.Key, &r.NewKey, &oldName, &newName, &r.PinMessage, &adminOnly, &isAct,
+				); sErr == nil {
+					r.Name = strings.TrimSpace(newName)
+					if r.Name == "" {
+						r.Name = strings.TrimSpace(oldName)
+					}
 					if r.Name == "" {
 						r.Name = r.Key
 					}
-					r.AdminOnly = toBool(adminStr)
-					r.IsActive = toBool(activeStr)
-					r.Members = membersByRoom[r.ChatroomID]
+					r.AdminOnly = toBool(adminOnly)
+					r.IsActive = toBool(isAct)
+					r.Members = membersByRoomID[r.ChatroomID]
 					if r.Members == nil {
 						r.Members = []ChatroomMember{}
 					}
-					cache.Rooms = append(cache.Rooms, r)
+
+					canonical := r.Key
+					if canonical == "" {
+						canonical = r.NewKey
+					}
+					cache.Chatrooms = append(cache.Chatrooms, r)
 					if r.Key != "" {
 						cache.RoomsByKey[r.Key] = r
+						cache.RoomCanonicalKey[r.Key] = canonical
 					}
 					if r.NewKey != "" {
 						cache.RoomsByKey[r.NewKey] = r
+						cache.RoomCanonicalKey[r.NewKey] = canonical
 					}
 				}
 			}
@@ -375,7 +391,11 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 
 		// 3. Preset messages
 		pRows, err := db.Query(`
-			SELECT COALESCE(presetmsg_id, 0), CAST(COALESCE(presetmsg, '') AS TEXT), CAST(COALESCE(shortcut, '') AS TEXT), CAST(COALESCE(instantsend, '0') AS TEXT)
+			SELECT
+				COALESCE(presetmsg_id, 0),
+				CAST(COALESCE(presetmsg, '') AS TEXT),
+				CAST(COALESCE(shortcut, '') AS TEXT),
+				CAST(COALESCE(instantsend, '0') AS TEXT)
 			FROM om_preset_message
 		`)
 		if err == nil {
@@ -383,36 +403,34 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 			for pRows.Next() {
 				var p PresetMessage
 				var inst string
-				if pRows.Scan(&p.ID, &p.Text, &p.Shortcut, &inst) == nil && strings.TrimSpace(p.Text) != "" {
+				if sErr := pRows.Scan(&p.ID, &p.Text, &p.Shortcut, &inst); sErr == nil {
 					p.InstantSend = toBool(inst)
-					cache.Presets = append(cache.Presets, p)
+					if strings.TrimSpace(p.Text) != "" {
+						cache.Presets = append(cache.Presets, p)
+					}
 				}
 			}
 		}
 
-		// 4. Custom statuses
-		csRows, err := db.Query(`SELECT COALESCE(cusstatus_id, 0), CAST(COALESCE(status, '') AS TEXT), CAST(COALESCE(replymsg, '') AS TEXT) FROM om_custom_status`)
-		if err == nil {
-			defer csRows.Close()
-			for csRows.Next() {
-				var cs CustomStatus
-				if csRows.Scan(&cs.ID, &cs.Status, &cs.ReplyMsg) == nil && strings.TrimSpace(cs.Status) != "" {
-					cache.CustomStatuses = append(cache.CustomStatuses, cs)
-				}
-			}
-		}
-
-		// 5. Try to find local user display name from om_settings
-		sRows, err := db.Query(`SELECT CAST(COALESCE(type, '') AS TEXT), CAST(COALESCE(value, '') AS TEXT) FROM om_settings`)
+		// 4. Try to detect logged-in user's own display name from om_settings
+		sRows, err := db.Query(`
+			SELECT LOWER(CAST(COALESCE(type, '') AS TEXT)), CAST(COALESCE(value, '') AS TEXT)
+			FROM om_settings
+		`)
 		if err == nil {
 			defer sRows.Close()
 			for sRows.Next() {
 				var k, v string
-				if sRows.Scan(&k, &v) == nil {
-					kl := strings.ToLower(strings.TrimSpace(k))
+				if sErr := sRows.Scan(&k, &v); sErr == nil {
 					v = strings.TrimSpace(v)
-					if v != "" && (kl == "display_name" || kl == "displayname" || kl == "username" || kl == "user_name" || kl == "myname") {
-						if cache.SelfName == "" || kl == "display_name" || kl == "displayname" {
+					if v == "" {
+						continue
+					}
+					switch k {
+					case "display_name", "displayname", "user_display_name", "my_display_name", "self_display_name":
+						cache.SelfName = v
+					case "username", "user_name", "login_user":
+						if cache.SelfName == "" {
 							cache.SelfName = v
 						}
 					}
@@ -422,27 +440,23 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 
 		return nil
 	})
-
-	// Also load starred message IDs from OMLog.db3 if present
-	logDB := filepath.Join(profileDir, "Log", "OMLog.db3")
-	if _, statErr := os.Stat(logDB); statErr == nil {
-		_ = withDBSnapshot(logDB, "starred", func(db *sql.DB) error {
-			rows, qErr := db.Query(`SELECT CAST(COALESCE(message_id, '') AS TEXT) FROM om_starred_messages`)
-			if qErr != nil {
-				return qErr
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var mid string
-				if rows.Scan(&mid) == nil && mid != "" {
-					cache.StarredIDs[mid] = true
-				}
-			}
-			return nil
-		})
-	}
-
 	return cache, err
+}
+
+func loadStarredMsgIDs(db *sql.DB) map[string]bool {
+	starred := make(map[string]bool)
+	rows, err := db.Query(`SELECT CAST(COALESCE(message_id, '') AS TEXT) FROM om_starred_messages`)
+	if err != nil {
+		return starred
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil && strings.TrimSpace(id) != "" {
+			starred[strings.TrimSpace(id)] = true
+		}
+	}
+	return starred
 }
 
 func listMonthTablesDesc(db *sql.DB) ([]string, error) {
@@ -482,11 +496,12 @@ const selectMessageCols = `
 	CAST(COALESCE(type, '') AS TEXT),
 	CAST(COALESCE(from_name, '') AS TEXT),
 	CAST(COALESCE(to_name, '') AS TEXT),
+	CAST(COALESCE(ccname, '') AS TEXT),
 	CAST(COALESCE(message_id, '') AS TEXT),
 	CAST(COALESCE(reply_message_id, '') AS TEXT),
 	CAST(COALESCE(message, '') AS TEXT),
 	CAST(COALESCE(subject, '') AS TEXT),
-	CAST(COALESCE(ccname, '') AS TEXT),
+	CAST(COALESCE(priority, '') AS TEXT),
 	CAST(COALESCE(groupchat_key, '') AS TEXT),
 	CAST(COALESCE(is_chatroom, '0') AS TEXT),
 	CAST(COALESCE(is_groupchat, '0') AS TEXT),
@@ -512,12 +527,13 @@ const selectMessageCols = `
 	CAST(COALESCE(file_path, '') AS TEXT),
 	CAST(COALESCE(file_size, '') AS TEXT),
 	CAST(COALESCE(file_description, '') AS TEXT),
-	CAST(COALESCE(priority, '') AS TEXT)
+	CAST(COALESCE(filesattached, '') AS TEXT),
+	CAST(COALESCE(files_attached_path, '') AS TEXT)
 `
 
-func inferSelfName(msgs []Message, meta *MetadataCache) string {
-	if meta != nil && strings.TrimSpace(meta.SelfName) != "" {
-		return strings.TrimSpace(meta.SelfName)
+func inferSelfNameFromMessages(msgs []Message, fallback string) string {
+	if strings.TrimSpace(fallback) != "" {
+		return strings.TrimSpace(fallback)
 	}
 	counts := make(map[string]int)
 	for _, m := range msgs {
@@ -525,16 +541,13 @@ func inferSelfName(msgs []Message, meta *MetadataCache) string {
 			continue
 		}
 		t := strings.ToUpper(strings.TrimSpace(m.Type))
-		from := strings.TrimSpace(m.From)
-		to := strings.TrimSpace(m.To)
-		switch t {
-		case "S", "O", "T", "OUT":
-			if from != "" {
-				counts[from] += 2
-			}
-		case "R", "I", "F", "IN":
-			if to != "" {
-				counts[to]++
+		if (t == "S" || t == "O" || t == "T") && strings.TrimSpace(m.From) != "" {
+			counts[strings.TrimSpace(m.From)] += 2
+		}
+		if (t == "R" || t == "I" || t == "F") && strings.TrimSpace(m.To) != "" {
+			// Single recipient in DM
+			if !strings.Contains(m.To, ",") && !strings.Contains(m.To, ";") {
+				counts[strings.TrimSpace(m.To)]++
 			}
 		}
 	}
@@ -549,186 +562,129 @@ func inferSelfName(msgs []Message, meta *MetadataCache) string {
 	return bestName
 }
 
-// resolveMessages fixes DM owner attribution by prioritizing actual message names
-// (from_name / to_name) and checking ServerUserID vs LocalUserID separately so
-// contacts never collide across ID namespaces.
-func resolveMessages(msgs []Message, meta *MetadataCache, localStarred map[string]bool) {
-	selfName := inferSelfName(msgs, meta)
+func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
+	m.From = strings.TrimSpace(m.From)
+	m.To = strings.TrimSpace(m.To)
 
-	// Detect whether MYYYYMM.user_id corresponds to om_user_master.server_user_id or om_user_master.user_id.
-	serverMatches := 0
-	localMatches := 0
-	if meta != nil {
-		for _, m := range msgs {
-			if m.IsChatroom || m.IsGroupchat || m.UserID <= 0 {
-				continue
-			}
-			f := strings.TrimSpace(m.From)
-			t := strings.TrimSpace(m.To)
-			if c, ok := meta.UsersByServerID[m.UserID]; ok {
-				if strings.EqualFold(c.DisplayName, f) || strings.EqualFold(c.DisplayName, t) {
-					serverMatches++
-				}
-			}
-			if c, ok := meta.UsersByLocalID[m.UserID]; ok {
-				if strings.EqualFold(c.DisplayName, f) || strings.EqualFold(c.DisplayName, t) {
-					localMatches++
-				}
-			}
-		}
-	}
-	preferLocalID := localMatches > serverMatches
-
-	lookupContactByID := func(uid int64) (Contact, bool) {
-		if meta == nil || uid <= 0 {
-			return Contact{}, false
-		}
-		if preferLocalID {
-			if c, ok := meta.UsersByLocalID[uid]; ok {
-				return c, true
-			}
-			if c, ok := meta.UsersByServerID[uid]; ok {
-				return c, true
-			}
-			return Contact{}, false
-		}
-		if c, ok := meta.UsersByServerID[uid]; ok {
-			return c, true
-		}
-		if c, ok := meta.UsersByLocalID[uid]; ok {
-			return c, true
-		}
-		return Contact{}, false
-	}
-
-	for i := range msgs {
-		m := &msgs[i]
-		m.From = strings.TrimSpace(m.From)
-		m.To = strings.TrimSpace(m.To)
-
-		// 1. Determine outgoing vs incoming accurately
-		t := strings.ToUpper(strings.TrimSpace(m.Type))
-		switch t {
-		case "S", "O", "T", "OUT":
+	// 1. Determine outgoing vs incoming accurately
+	t := strings.ToUpper(strings.TrimSpace(m.Type))
+	switch t {
+	case "S", "O", "T", "OUT":
+		m.IsOutgoing = true
+	case "R", "I", "F", "IN":
+		m.IsOutgoing = false
+	default:
+		if selfName != "" && strings.EqualFold(m.From, selfName) {
 			m.IsOutgoing = true
-		case "R", "I", "F", "IN":
+		} else if selfName != "" && strings.EqualFold(m.To, selfName) {
 			m.IsOutgoing = false
-		default:
-			if selfName != "" {
-				if strings.EqualFold(m.From, selfName) && !strings.EqualFold(m.To, selfName) {
-					m.IsOutgoing = true
-				} else if strings.EqualFold(m.To, selfName) && !strings.EqualFold(m.From, selfName) {
-					m.IsOutgoing = false
-				}
-			}
-		}
-
-		// 2. Resolve Rooms / Group Chats vs Direct Messages
-		if m.IsChatroom || m.IsGroupchat || m.GroupChatKey != "" {
-			if meta != nil && m.GroupChatKey != "" {
-				if room, ok := meta.RoomsByKey[m.GroupChatKey]; ok && room.Name != "" {
-					m.Room = room.Name
-				}
-			}
-			if m.Room == "" {
-				if m.GroupChatKey != "" {
-					m.Room = m.GroupChatKey
-				} else if m.To != "" {
-					m.Room = m.To
-				} else {
-					m.Room = "Group Chat"
-				}
-			}
-			if m.From == "" {
-				if c, ok := lookupContactByID(m.UserID); ok && c.DisplayName != "" {
-					m.From = c.DisplayName
-				} else if m.IsOutgoing && selfName != "" {
-					m.From = selfName
-				} else {
-					m.From = "Member"
-				}
-			}
-			keyPart := m.GroupChatKey
-			if keyPart == "" {
-				keyPart = strings.ToLower(m.Room)
-			}
-			m.ConvoKey = "room:" + keyPart
-		} else {
-			// Direct Message: ALWAYS trust explicit from_name / to_name over user_id lookup!
-			var peer string
-			if m.IsOutgoing {
-				if m.To != "" && !strings.EqualFold(m.To, selfName) {
-					peer = m.To
-				}
-			} else {
-				if m.From != "" && !strings.EqualFold(m.From, selfName) {
-					peer = m.From
-				}
-			}
-
-			// Fallback to verified ID map only when name column is missing
-			var matchedContact Contact
-			hasContact := false
-			if peer != "" && meta != nil {
-				if c, ok := meta.UsersByName[strings.ToLower(peer)]; ok {
-					matchedContact = c
-					hasContact = true
-				}
-			}
-			if peer == "" {
-				if c, ok := lookupContactByID(m.UserID); ok && c.DisplayName != "" {
-					peer = c.DisplayName
-					matchedContact = c
-					hasContact = true
-				} else if m.From != "" {
-					peer = m.From
-				} else if m.To != "" {
-					peer = m.To
-				} else if m.UserID > 0 {
-					peer = fmt.Sprintf("User #%d", m.UserID)
-				} else {
-					peer = "System"
-				}
-			}
-
-			m.PeerName = peer
-			if hasContact {
-				m.PeerGroup = matchedContact.GroupName
-				m.PeerStatus = matchedContact.Status
-			}
-
-			if m.From == "" {
-				if m.IsOutgoing {
-					if selfName != "" {
-						m.From = selfName
-					} else {
-						m.From = "You"
-					}
-				} else {
-					m.From = m.PeerName
-				}
-			}
-			m.ConvoKey = "dm:" + strings.ToLower(m.PeerName)
-		}
-
-		// 3. Starred status (merge DB starred + local app starred)
-		starKey := m.MessageID
-		if starKey == "" {
-			starKey = fmt.Sprintf("%s:%d", m.Table, m.LogID)
-		}
-		if (meta != nil && meta.StarredIDs[m.MessageID]) || (localStarred != nil && localStarred[starKey]) {
-			m.IsStarred = true
 		}
 	}
+
+	// 2. Room / Group chat identity
+	if m.IsChatroom || m.IsGroupchat || strings.TrimSpace(m.GroupChatKey) != "" {
+		gk := strings.TrimSpace(m.GroupChatKey)
+		if meta != nil && gk != "" {
+			if r, ok := meta.RoomsByKey[gk]; ok {
+				m.Room = r.Name
+			} else {
+				m.Room = gk
+			}
+			if canon, ok := meta.RoomCanonicalKey[gk]; ok && canon != "" {
+				m.ConvoKey = "room:" + canon
+			} else {
+				m.ConvoKey = "room:" + gk
+			}
+		} else {
+			if m.Room == "" {
+				m.Room = gk
+			}
+			m.ConvoKey = "room:" + gk
+		}
+		if m.From == "" && meta != nil {
+			if c, ok := meta.UsersByServerID[m.UserID]; ok && c.DisplayName != "" {
+				m.From = c.DisplayName
+			} else if c, ok := meta.UsersByLocalID[m.UserID]; ok && c.DisplayName != "" {
+				m.From = c.DisplayName
+			}
+		}
+		if m.From == "" {
+			m.From = "System"
+		}
+		return
+	}
+
+	// 3. Direct Message identity — NEVER mix local user_id with server_user_id!
+	// Ground truth for DM peer name is the message row's From (when incoming) or To (when outgoing).
+	peer := ""
+	if !m.IsOutgoing && m.From != "" {
+		peer = m.From
+	} else if m.IsOutgoing && m.To != "" {
+		// If multi-recipient broadcast, keep first or full label
+		peer = m.To
+	}
+
+	var matchedContact *Contact
+	if meta != nil {
+		if peer != "" {
+			if c, ok := meta.UsersByName[strings.ToLower(peer)]; ok {
+				copyC := c
+				matchedContact = &copyC
+			}
+		}
+		if matchedContact == nil && m.UserID > 0 {
+			// Check server_user_id first, verify against from/to when possible
+			cSrv, okSrv := meta.UsersByServerID[m.UserID]
+			cLoc, okLoc := meta.UsersByLocalID[m.UserID]
+			if okSrv && (peer == "" || strings.EqualFold(cSrv.DisplayName, peer)) {
+				copyC := cSrv
+				matchedContact = &copyC
+			} else if okLoc && (peer == "" || strings.EqualFold(cLoc.DisplayName, peer)) {
+				copyC := cLoc
+				matchedContact = &copyC
+			} else if peer == "" && okSrv {
+				copyC := cSrv
+				matchedContact = &copyC
+			} else if peer == "" && okLoc {
+				copyC := cLoc
+				matchedContact = &copyC
+			}
+		}
+	}
+
+	if peer == "" && matchedContact != nil {
+		peer = matchedContact.DisplayName
+	}
+	if peer == "" {
+		if m.UserID > 0 {
+			peer = fmt.Sprintf("User #%d", m.UserID)
+		} else {
+			peer = "System"
+		}
+	}
+
+	m.PeerName = peer
+	if matchedContact != nil {
+		m.PeerGroup = matchedContact.GroupName
+		m.PeerStatus = matchedContact.Status
+	}
+	if m.From == "" {
+		if m.IsOutgoing && selfName != "" {
+			m.From = selfName
+		} else {
+			m.From = peer
+		}
+	}
+	m.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(peer))
 }
 
-func scanMessages(rows *sql.Rows, tableName string) ([]Message, error) {
+func scanMessagesRaw(rows *sql.Rows, tableName string, starredIDs map[string]bool) ([]Message, error) {
 	var out []Message
 	for rows.Next() {
 		var (
-			m Message
-			isChat, isGroup, isAnn, isMail, isEdit, isUnread, isHTML, isFile,
-			isVoice, isDeliv, isSrvDeliv, isAck, isAcked, isPoll string
+			m                                                                  Message
+			isChat, isGroup, isAnn, isMail, isEdit, isUnread, isHTML, isFile   string
+			isVoice, isDel, isSrvDel, isAckReq, isAcked, isMultiAns            string
 		)
 		err := rows.Scan(
 			&m.LogID,
@@ -738,11 +694,12 @@ func scanMessages(rows *sql.Rows, tableName string) ([]Message, error) {
 			&m.Type,
 			&m.From,
 			&m.To,
+			&m.CCName,
 			&m.MessageID,
 			&m.ReplyMessageID,
 			&m.Message,
 			&m.Subject,
-			&m.CCName,
+			&m.Priority,
 			&m.GroupChatKey,
 			&isChat,
 			&isGroup,
@@ -753,22 +710,23 @@ func scanMessages(rows *sql.Rows, tableName string) ([]Message, error) {
 			&isHTML,
 			&isFile,
 			&isVoice,
-			&isDeliv,
-			&isSrvDeliv,
+			&isDel,
+			&isSrvDel,
 			&m.SeenDate,
-			&m.ReadDate,
+			&m.MessageReadDate,
 			&m.ReadUsers,
-			&isAck,
+			&isAckReq,
 			&isAcked,
-			&m.AckUsers,
+			&m.AcknowledgedUsers,
 			&m.ReactedUsers,
-			&isPoll,
+			&isMultiAns,
 			&m.VotedUsers,
 			&m.FileName,
 			&m.FilePath,
 			&m.FileSize,
 			&m.FileDescription,
-			&m.Priority,
+			&m.FilesAttached,
+			&m.FilesAttachedPath,
 		)
 		if err != nil {
 			return nil, err
@@ -783,11 +741,15 @@ func scanMessages(rows *sql.Rows, tableName string) ([]Message, error) {
 		m.IsHTML = toBool(isHTML)
 		m.IsFile = toBool(isFile)
 		m.IsVoiceCall = toBool(isVoice)
-		m.IsDelivered = toBool(isDeliv)
-		m.IsServerDelivered = toBool(isSrvDeliv)
-		m.IsAck = toBool(isAck)
-		m.IsAcked = toBool(isAcked)
-		m.IsPoll = toBool(isPoll)
+		m.IsDelivered = toBool(isDel)
+		m.IsServerDelivered = toBool(isSrvDel)
+		m.IsAcknowledgement = toBool(isAckReq)
+		m.IsAcknowledged = toBool(isAcked)
+		m.IsMultipleAns = toBool(isMultiAns)
+		if starredIDs != nil && m.MessageID != "" && starredIDs[m.MessageID] {
+			m.IsStarred = true
+		}
+
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -799,10 +761,10 @@ func reverseMessages(list []Message) {
 	}
 }
 
-func fetchInitialMessages(profileDir string, meta *MetadataCache, localStarred map[string]bool, limit int) (string, []string, []Message, error) {
+func fetchMonthsMessages(profileDir string, meta *MetadataCache, monthCount int) ([]string, []string, []Message, error) {
 	logDB := filepath.Join(profileDir, "Log", "OMLog.db3")
-	var latestTable string
 	var allTables []string
+	var loadedTables []string
 	var messages []Message
 
 	err := withDBSnapshot(logDB, "log", func(db *sql.DB) error {
@@ -814,60 +776,56 @@ func fetchInitialMessages(profileDir string, meta *MetadataCache, localStarred m
 			return fmt.Errorf("no monthly message tables found in OMLog.db3")
 		}
 		allTables = tables
-		latestTable = tables[0]
 
-		var collected []Message
-		remaining := limit
-		for _, tbl := range tables {
-			if remaining <= 0 {
-				break
-			}
-			query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY log_id DESC LIMIT ?`, selectMessageCols, tbl)
-			rows, qErr := db.Query(query, remaining)
+		starredIDs := loadStarredMsgIDs(db)
+		if meta != nil {
+			meta.StarredMsgIDs = starredIDs
+		}
+
+		if monthCount < 1 {
+			monthCount = 2
+		}
+		if monthCount > len(tables) {
+			monthCount = len(tables)
+		}
+
+		// Load oldest -> newest among the selected recent months
+		selected := make([]string, monthCount)
+		copy(selected, tables[:monthCount])
+		loadedTables = append([]string{}, selected...)
+
+		for i := len(selected) - 1; i >= 0; i-- {
+			tbl := selected[i]
+			query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY log_id ASC`, selectMessageCols, tbl)
+			rows, qErr := db.Query(query)
 			if qErr != nil {
 				continue
 			}
-			chunk, sErr := scanMessages(rows, tbl)
+			chunk, sErr := scanMessagesRaw(rows, tbl, starredIDs)
 			rows.Close()
 			if sErr != nil {
 				continue
 			}
-			collected = append(collected, chunk...)
-			remaining -= len(chunk)
+			messages = append(messages, chunk...)
 		}
-		reverseMessages(collected)
-		resolveMessages(collected, meta, localStarred)
-		messages = collected
+
+		fallbackSelf := ""
+		if meta != nil {
+			fallbackSelf = meta.SelfName
+		}
+		selfName := inferSelfNameFromMessages(messages, fallbackSelf)
+		if meta != nil && selfName != "" {
+			meta.SelfName = selfName
+		}
+		for i := range messages {
+			resolveMessageIdentity(&messages[i], meta, selfName)
+		}
 		return nil
 	})
-	return latestTable, allTables, messages, err
+	return allTables, loadedTables, messages, err
 }
 
-func fetchMonthTable(profileDir, tableName string, meta *MetadataCache, localStarred map[string]bool) ([]Message, error) {
-	if !isValidMonthTable(tableName) {
-		return nil, fmt.Errorf("invalid month table: %s", tableName)
-	}
-	logDB := filepath.Join(profileDir, "Log", "OMLog.db3")
-	var messages []Message
-	err := withDBSnapshot(logDB, "archive", func(db *sql.DB) error {
-		query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY log_id ASC`, selectMessageCols, tableName)
-		rows, err := db.Query(query)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		list, err := scanMessages(rows, tableName)
-		if err != nil {
-			return err
-		}
-		resolveMessages(list, meta, localStarred)
-		messages = list
-		return nil
-	})
-	return messages, err
-}
-
-func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *MetadataCache, localStarred map[string]bool) (string, []Message, error) {
+func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *MetadataCache) (string, []Message, error) {
 	logDB := filepath.Join(profileDir, "Log", "OMLog.db3")
 	var activeTable string
 	var messages []Message
@@ -887,6 +845,11 @@ func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *Me
 			cursor = 0
 		}
 
+		var starredIDs map[string]bool
+		if meta != nil {
+			starredIDs = meta.StarredMsgIDs
+		}
+
 		query := fmt.Sprintf(`SELECT %s FROM "%s" WHERE log_id > ? ORDER BY log_id ASC`, selectMessageCols, activeTable)
 		rows, err := db.Query(query, cursor)
 		if err != nil {
@@ -894,11 +857,17 @@ func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *Me
 		}
 		defer rows.Close()
 
-		list, err := scanMessages(rows, activeTable)
+		list, err := scanMessagesRaw(rows, activeTable, starredIDs)
 		if err != nil {
 			return err
 		}
-		resolveMessages(list, meta, localStarred)
+		selfName := ""
+		if meta != nil {
+			selfName = meta.SelfName
+		}
+		for i := range list {
+			resolveMessageIdentity(&list[i], meta, selfName)
+		}
 		messages = list
 		return nil
 	})
