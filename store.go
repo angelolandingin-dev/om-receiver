@@ -191,31 +191,44 @@ func loadAvatarDataURL(photoKey string, serverUserID int64) string {
 }
 
 func listProfileDirs() []string {
-	appData := os.Getenv("APPDATA")
-	if appData == "" {
-		if d, err := os.UserConfigDir(); err == nil {
-			appData = d
-		}
+	var roots []string
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		roots = append(roots, filepath.Join(appData, "Output Messenger"))
+	} else if d, err := os.UserConfigDir(); err == nil && d != "" {
+		roots = append(roots, filepath.Join(d, "Output Messenger"))
 	}
-	root := filepath.Join(appData, "Output Messenger")
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		roots = append(roots, filepath.Join(localApp, "Output Messenger"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		roots = append(roots, filepath.Join(home, "Documents", "Output Messenger"))
 	}
 
 	type candidate struct {
 		dir     string
 		modTime int64
 	}
+	seenDirs := make(map[string]bool)
 	var found []candidate
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
 			continue
 		}
-		dir := filepath.Join(root, entry.Name())
-		logDB := filepath.Join(dir, "Log", "OMLog.db3")
-		if info, err := os.Stat(logDB); err == nil && !info.IsDir() {
-			found = append(found, candidate{dir: dir, modTime: info.ModTime().UnixNano()})
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			dir := filepath.Join(root, entry.Name())
+			lowDir := strings.ToLower(dir)
+			if seenDirs[lowDir] {
+				continue
+			}
+			logDB := filepath.Join(dir, "Log", "OMLog.db3")
+			if info, err := os.Stat(logDB); err == nil && !info.IsDir() {
+				seenDirs[lowDir] = true
+				found = append(found, candidate{dir: dir, modTime: info.ModTime().UnixNano()})
+			}
 		}
 	}
 	sort.Slice(found, func(i, j int) bool {
@@ -563,6 +576,80 @@ func isValidMonthTable(name string) bool {
 	return err == nil
 }
 
+func buildSelectMessageCols(db *sql.DB, tableName string) string {
+	have := make(map[string]bool)
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, tableName))
+	if err == nil {
+		for rows.Next() {
+			var cid int
+			var name, ctype string
+			var notnull, pk int
+			var dflt sql.NullString
+			if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil {
+				have[strings.ToLower(strings.TrimSpace(name))] = true
+			}
+		}
+		rows.Close()
+	}
+	if len(have) == 0 {
+		return selectMessageCols
+	}
+	intCol := func(c string) string {
+		if have[c] {
+			return fmt.Sprintf("COALESCE(%s, 0)", c)
+		}
+		return "0"
+	}
+	txtCol := func(c, def string) string {
+		if have[c] {
+			return fmt.Sprintf("CAST(COALESCE(%s, '%s') AS TEXT)", c, def)
+		}
+		return fmt.Sprintf("'%s'", def)
+	}
+	return strings.Join([]string{
+		intCol("log_id"),
+		txtCol("created_date", ""),
+		txtCol("created_time", ""),
+		intCol("user_id"),
+		txtCol("type", ""),
+		txtCol("from_name", ""),
+		txtCol("to_name", ""),
+		txtCol("ccname", ""),
+		txtCol("message_id", ""),
+		txtCol("reply_message_id", ""),
+		txtCol("message", ""),
+		txtCol("subject", ""),
+		txtCol("priority", ""),
+		txtCol("groupchat_key", ""),
+		txtCol("is_chatroom", "0"),
+		txtCol("is_groupchat", "0"),
+		txtCol("is_announcement", "0"),
+		txtCol("is_mail", "0"),
+		txtCol("is_edit", "0"),
+		txtCol("is_unread", "0"),
+		txtCol("is_html", "0"),
+		txtCol("is_file", "0"),
+		txtCol("is_voicecall", "0"),
+		txtCol("is_delivered", "0"),
+		txtCol("is_server_delivered", "0"),
+		txtCol("seen_date", ""),
+		txtCol("message_read_date", ""),
+		txtCol("readusers", ""),
+		txtCol("is_acknowledgement", "0"),
+		txtCol("is_acknowledged", "0"),
+		txtCol("acknowledged_users", ""),
+		txtCol("reacted_users", ""),
+		txtCol("is_multiple_ans", "0"),
+		txtCol("voted_users", ""),
+		txtCol("file_name", ""),
+		txtCol("file_path", ""),
+		txtCol("file_size", ""),
+		txtCol("file_description", ""),
+		txtCol("filesattached", ""),
+		txtCol("files_attached_path", ""),
+	}, ",\n\t")
+}
+
 const selectMessageCols = `
 	COALESCE(log_id, 0),
 	CAST(COALESCE(created_date, '') AS TEXT),
@@ -875,7 +962,8 @@ func fetchMonthsMessages(profileDir string, meta *MetadataCache, monthCount int)
 
 		for i := len(selected) - 1; i >= 0; i-- {
 			tbl := selected[i]
-			query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY log_id ASC`, selectMessageCols, tbl)
+			colsSQL := buildSelectMessageCols(db, tbl)
+			query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY log_id ASC`, colsSQL, tbl)
 			rows, qErr := db.Query(query)
 			if qErr != nil {
 				continue
@@ -929,7 +1017,8 @@ func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *Me
 			starredIDs = meta.StarredMsgIDs
 		}
 
-		query := fmt.Sprintf(`SELECT %s FROM "%s" WHERE log_id > ? ORDER BY log_id ASC`, selectMessageCols, activeTable)
+		colsSQL := buildSelectMessageCols(db, activeTable)
+		query := fmt.Sprintf(`SELECT %s FROM "%s" WHERE log_id > ? ORDER BY log_id ASC`, colsSQL, activeTable)
 		rows, err := db.Query(query, cursor)
 		if err != nil {
 			return err

@@ -86,6 +86,19 @@ type XMPPClient struct {
 	streamHost  string
 	streamPort  int
 	streamSSL   bool
+
+	incomingMu    sync.Mutex
+	incomingFiles map[string]pendingIncomingFile
+}
+
+type pendingIncomingFile struct {
+	SID         string
+	FromJID     string
+	FileName    string
+	Size        int64
+	MessageID   string
+	IsRoom      bool
+	ChatroomKey string
 }
 
 func xmlEscape(s string) string {
@@ -158,8 +171,9 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 		port:      port,
 		username:  user,
 		selfName:  user,
-		cb:        cb,
-		iqWaiters: make(map[string]chan rawIQ),
+		cb:            cb,
+		iqWaiters:     make(map[string]chan rawIQ),
+		incomingFiles: make(map[string]pendingIncomingFile),
 	}
 
 	if err := c.handshake(user, creds.Password); err != nil {
@@ -334,8 +348,24 @@ type rawIQ struct {
 	Offline  string    `xml:"offline,attr"`
 	Bind     *rawBind  `xml:"bind"`
 	Query    *rawQuery `xml:"query"`
+	SI       *rawSI    `xml:"si"`
 	Ping     *struct{} `xml:"ping"`
 	InnerXML string    `xml:",innerxml"`
+}
+
+type rawSI struct {
+	ID          string     `xml:"id,attr"`
+	Profile     string     `xml:"profile,attr"`
+	MessageID   string     `xml:"messageid,attr"`
+	Chatroom    string     `xml:"chatroom,attr"`
+	ChatroomKey string     `xml:"chatroomkey,attr"`
+	File        *rawSIFile `xml:"file"`
+}
+
+type rawSIFile struct {
+	Name    string `xml:"name,attr"`
+	OrgName string `xml:"orgname,attr"`
+	Size    int64  `xml:"size,attr"`
 }
 
 type rawBind struct {
@@ -345,6 +375,7 @@ type rawBind struct {
 type rawQuery struct {
 	XMLName        xml.Name           `xml:"query"`
 	XMLNS          string             `xml:"xmlns,attr"`
+	SID            string             `xml:"sid,attr"`
 	Items          []rawRosterItem    `xml:"item"`
 	Features       []rawDiscoFeature  `xml:"feature"`
 	StreamHosts    []rawStreamHost    `xml:"streamhost"`
@@ -463,6 +494,48 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			ch <- iq
 			return
 		}
+	}
+	if iq.Type == "set" && iq.SI != nil && iq.SI.File != nil && iq.ID != "" {
+		sid := strings.TrimSpace(iq.SI.ID)
+		fname := strings.TrimSpace(iq.SI.File.OrgName)
+		if fname == "" {
+			fname = strings.TrimSpace(iq.SI.File.Name)
+		}
+		if fname == "" {
+			fname = "attachment.bin"
+		}
+		fname = filepath.Base(fname)
+		c.incomingMu.Lock()
+		if c.incomingFiles == nil {
+			c.incomingFiles = make(map[string]pendingIncomingFile)
+		}
+		c.incomingFiles[sid] = pendingIncomingFile{
+			SID:         sid,
+			FromJID:     iq.From,
+			FileName:    fname,
+			Size:        iq.SI.File.Size,
+			MessageID:   strings.TrimSpace(iq.SI.MessageID),
+			IsRoom:      iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference."),
+			ChatroomKey: strings.TrimSpace(iq.SI.ChatroomKey),
+		}
+		c.incomingMu.Unlock()
+
+		// Accept XEP-0096 SI file transfer with SOCKS5 bytestreams
+		accept := fmt.Sprintf(
+			`<iq type='result' id='%s' to='%s' from='%s'>`+
+				`<si xmlns='http://jabber.org/protocol/si'>`+
+				`<feature xmlns='http://jabber.org/protocol/feature-neg'>`+
+				`<x xmlns='jabber:x:data' type='submit'>`+
+				`<field var='stream-method'><value>http://jabber.org/protocol/bytestreams</value></field>`+
+				`</x></feature></si></iq>`,
+			xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID),
+		)
+		_ = c.sendRaw(accept)
+		return
+	}
+	if iq.Type == "set" && iq.Query != nil && iq.Query.XMLNS == "http://jabber.org/protocol/bytestreams" && len(iq.Query.StreamHosts) > 0 && iq.ID != "" {
+		go c.receiveBytestreamFile(iq)
+		return
 	}
 	if iq.Type == "get" && iq.ID != "" {
 		// Reply cleanly to server pings/disco queries so session stays alive
@@ -713,9 +786,10 @@ func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom bool) (stri
 	if replyMsgID != "" {
 		extra += fmt.Sprintf(` reply_message_id='%s'`, xmlEscape(replyMsgID))
 	}
+	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	stanza := fmt.Sprintf(
-		`<message id='%s' to='%s' from='%s' type='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/></x></message>`,
-		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(body),
+		`<message id='%s' to='%s' from='%s' type='%s' dt='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/></x></message>`,
+		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), msgType, xmlEscape(dt), extra, xmlEscape(body),
 	)
 	return msgID, c.sendRaw(stanza)
 }
@@ -1064,6 +1138,169 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 	}
 
 	return msgID, nil
+}
+
+func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
+	sid := strings.TrimSpace(iq.Query.SID)
+	c.incomingMu.Lock()
+	pending, ok := c.incomingFiles[sid]
+	delete(c.incomingFiles, sid)
+	c.incomingMu.Unlock()
+	if !ok {
+		pending = pendingIncomingFile{
+			SID:      sid,
+			FromJID:  iq.From,
+			FileName: "received_" + generateHexID(3) + ".bin",
+		}
+	}
+
+	var sock net.Conn
+	var usedJID string
+	for _, sh := range iq.Query.StreamHosts {
+		host := strings.TrimSpace(sh.Host)
+		if host == "" || host == "0.0.0.0" || host == "127.0.0.1" {
+			host = c.host
+		}
+		port := sh.Port
+		if port <= 0 {
+			continue
+		}
+		useSSL := sh.SSL != "" || sh.SSL2 != ""
+		dial := func(h string) (net.Conn, error) {
+			a := net.JoinHostPort(h, strconv.Itoa(port))
+			if useSSL {
+				return tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", a, &tls.Config{InsecureSkipVerify: true})
+			}
+			return net.DialTimeout("tcp", a, 10*time.Second)
+		}
+		conn, err := dial(host)
+		if err != nil && host != c.host && c.host != "" {
+			conn, err = dial(c.host)
+		}
+		if err != nil {
+			continue
+		}
+		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+		// SOCKS5 greeting
+		if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+			conn.Close()
+			continue
+		}
+		gr := make([]byte, 2)
+		if _, err := io.ReadFull(conn, gr); err != nil || gr[0] != 0x05 || gr[1] != 0x00 {
+			conn.Close()
+			continue
+		}
+		// SOCKS5 CONNECT: SHA1(sid + initiatorJID + targetJID)
+		sum := sha1.Sum([]byte(sid + iq.From + c.myJID))
+		dstHash := hex.EncodeToString(sum[:])
+		req := make([]byte, 0, 7+len(dstHash))
+		req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(dstHash)))
+		req = append(req, []byte(dstHash)...)
+		req = append(req, 0x00, 0x00)
+		if _, err := conn.Write(req); err != nil {
+			conn.Close()
+			continue
+		}
+		hdr := make([]byte, 4)
+		if _, err := io.ReadFull(conn, hdr); err != nil || hdr[0] != 0x05 || hdr[1] != 0x00 {
+			conn.Close()
+			continue
+		}
+		switch hdr[3] {
+		case 0x01:
+			_, _ = io.ReadFull(conn, make([]byte, 6))
+		case 0x03:
+			lb := make([]byte, 1)
+			if _, err := io.ReadFull(conn, lb); err == nil {
+				_, _ = io.ReadFull(conn, make([]byte, int(lb[0])+2))
+			}
+		case 0x04:
+			_, _ = io.ReadFull(conn, make([]byte, 18))
+		}
+		sock = conn
+		usedJID = sh.JID
+		break
+	}
+
+	if sock == nil {
+		_ = c.sendRaw(fmt.Sprintf(
+			`<iq type='error' id='%s' to='%s' from='%s'><error type='cancel'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>`,
+			xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID),
+		))
+		return
+	}
+	defer sock.Close()
+
+	// Notify initiator that we connected to the streamhost
+	_ = c.sendRaw(fmt.Sprintf(
+		`<iq type='result' id='%s' to='%s' from='%s'><query xmlns='http://jabber.org/protocol/bytestreams'><streamhost-used jid='%s'/></query></iq>`,
+		xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(usedJID),
+	))
+
+	// Save incoming file into ~/Downloads/Outpost
+	home, _ := os.UserHomeDir()
+	dlDir := filepath.Join(home, "Downloads", "Outpost")
+	if home == "" {
+		dlDir = filepath.Join(os.TempDir(), "Outpost-Downloads")
+	}
+	_ = os.MkdirAll(dlDir, 0o755)
+
+	outPath := filepath.Join(dlDir, pending.FileName)
+	if _, err := os.Stat(outPath); err == nil {
+		ext := filepath.Ext(pending.FileName)
+		stem := strings.TrimSuffix(pending.FileName, ext)
+		outPath = filepath.Join(dlDir, fmt.Sprintf("%s_%d%s", stem, time.Now().Unix(), ext))
+	}
+
+	f, err := os.Create(outPath)
+	if err != nil {
+		return
+	}
+	_ = sock.SetDeadline(time.Now().Add(5 * time.Minute))
+	var reader io.Reader = sock
+	if pending.Size > 0 {
+		reader = io.LimitReader(sock, pending.Size)
+	}
+	written, _ := io.Copy(f, reader)
+	_ = f.Close()
+
+	now := time.Now()
+	bareFrom := bareJID(pending.FromJID)
+	srvID, _ := strconv.ParseInt(jidLocalPart(bareFrom), 10, 64)
+	msgID := pending.MessageID
+	if msgID == "" {
+		msgID = generateMessageID()
+	}
+	msg := Message{
+		Table:      "M" + now.Format("200601"),
+		LogID:      now.UnixNano(),
+		Date:       now.Format("2006-01-02"),
+		Time:       now.Format("15:04:05"),
+		UserID:     srvID,
+		Type:       "R",
+		From:       jidLocalPart(bareFrom),
+		To:         c.selfName,
+		ChatKey:    bareFrom,
+		IsChatroom: pending.IsRoom,
+		IsFile:     true,
+		FileName:   filepath.Base(outPath),
+		FilePath:   outPath,
+		FileSize:   formatByteSize(written),
+		MessageID:  msgID,
+	}
+	if pending.IsRoom {
+		rk := pending.ChatroomKey
+		if rk == "" {
+			rk = bareFrom
+		}
+		msg.ChatKey = rk
+		msg.GroupChatKey = rk
+		msg.ConvoKey = "room:" + rk
+	}
+	if c.cb.OnMessage != nil {
+		c.cb.OnMessage(msg)
+	}
 }
 
 func (c *XMPPClient) SendPresence(presenceType, show, statusText string) error {
