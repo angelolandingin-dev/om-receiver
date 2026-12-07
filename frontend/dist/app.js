@@ -118,15 +118,41 @@
     return clean.slice(0, 2).toUpperCase();
   }
 
-  function cleanBody(m) {
-    const raw = m.message || "";
+  function stripHtmlText(raw, isHtml = false) {
     if (!raw) return "";
-    if (!m.isHtml && !/<[a-z][\s\S]*>/i.test(raw)) return raw.trim();
-    const withBreaks = raw
+    const s = String(raw);
+    if (!isHtml && !/<[a-z][\s\S]*>/i.test(s)) return s.trim();
+    const withBreaks = s
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(p|div|li)>/gi, "\n");
     const doc = new DOMParser().parseFromString(withBreaks, "text/html");
-    return (doc.body.textContent || raw).replace(/\n{3,}/g, "\n\n").trim();
+    return (doc.body.textContent || s).replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  function parseMessageEnvelope(m) {
+    const raw = (m && m.message) ? String(m.message).trim() : "";
+    if (raw.startsWith("{") && raw.includes('"UsersMessages"')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.UsersMessages)) {
+          const q = parsed.UsersMessages[0] || null;
+          const quote = q
+            ? {
+                from: q.Displayname || q.CreatedName || "Message",
+                text: stripHtmlText(q.Message || "", Boolean(q.IsHtml)) || (q.IsFile === "1" ? "Attachment" : ""),
+                date: q.Date || "",
+              }
+            : null;
+          const body = stripHtmlText(parsed.Message || "", Boolean(m.isHtml));
+          return { body, quote };
+        }
+      } catch (_) {}
+    }
+    return { body: stripHtmlText(raw, Boolean(m && m.isHtml)), quote: null };
+  }
+
+  function cleanBody(m) {
+    return parseMessageEnvelope(m).body;
   }
 
   function linkifyEscaped(text) {
@@ -654,7 +680,7 @@
     const isFresh = state.freshIds.has(freshKey);
     const [fg, bg] = hashColor(m.from);
     const clock = formatClock(m.time);
-    const text = cleanBody(m);
+    const { body: text, quote: embeddedQuote } = parseMessageEnvelope(m);
 
     const groupCls = [
       "msg-group",
@@ -684,17 +710,21 @@
           ${receiptHtml}
         </div>`;
 
-    // Fixed: replyMessageId (matches Go json:"replyMessageId")
+    // Reply quote block: prefer loaded original message (for jump), fallback to embedded UsersMessages JSON quote
     let replyHtml = "";
-    if (m.replyMessageId) {
-      const orig = msgById.get(m.replyMessageId);
-      if (orig) {
-        replyHtml = `
-          <div class="reply-quote" data-jump-msg="${esc(m.replyMessageId)}" title="Jump to replied message">
-            <strong>${esc(orig.from)}</strong>
-            <span>${esc(cleanBody(orig).slice(0, 120) || orig.fileName || "Attachment")}</span>
-          </div>`;
-      }
+    const orig = m.replyMessageId ? msgById.get(m.replyMessageId) : null;
+    if (orig) {
+      replyHtml = `
+        <div class="reply-quote" data-jump-msg="${esc(m.replyMessageId)}" title="Jump to replied message">
+          <strong>${esc(orig.from)}</strong>
+          <span>${esc(cleanBody(orig).slice(0, 120) || orig.fileName || "Attachment")}</span>
+        </div>`;
+    } else if (embeddedQuote) {
+      replyHtml = `
+        <div class="reply-quote" ${m.replyMessageId ? `data-jump-msg="${esc(m.replyMessageId)}"` : ""}>
+          <strong>${esc(embeddedQuote.from)}</strong>
+          <span>${esc((embeddedQuote.text || "Attachment").slice(0, 120))}</span>
+        </div>`;
     }
 
     let subjectHtml = "";
