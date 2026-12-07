@@ -115,6 +115,7 @@ func runHiddenPowerShell(script string, extraEnv []string) (string, error) {
 }
 
 const psWin32Helper = `
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
 
 Add-Type @"
@@ -205,6 +206,70 @@ public class Win32Bridge {
             return true;
         }, IntPtr.Zero);
         return result;
+    }
+
+    public static string HexEncodeEmoji(string emoji) {
+        if (string.IsNullOrEmpty(emoji)) return "";
+        string clean = emoji.Replace("\uFE0F", "");
+        var sb = new StringBuilder();
+        foreach (char ch in clean) {
+            sb.Append("\\u");
+            sb.Append(((int)ch).ToString("X4"));
+        }
+        return sb.ToString();
+    }
+
+    public static string TryInvokeReact(IntPtr ieHwnd, string chatKey, string msgId, string emoji, string msgDate) {
+        try {
+            uint msg = RegisterWindowMessage("WM_HTML_GETOBJECT");
+            UIntPtr lRes;
+            IntPtr sent = SendMessageTimeout(ieHwnd, msg, IntPtr.Zero, IntPtr.Zero, 2, 2000, out lRes);
+            if (sent == IntPtr.Zero || lRes == UIntPtr.Zero) return "no-object";
+
+            Guid iidDoc2 = new Guid("332C4425-26CB-11D0-B483-00C04FD90119");
+            object docObj = null;
+            int hr = ObjectFromLresult(lRes, ref iidDoc2, IntPtr.Zero, out docObj);
+            if (hr != 0 || docObj == null) return "oleacc-hr:" + hr;
+
+            object winObj = docObj.GetType().InvokeMember("parentWindow", BindingFlags.GetProperty, null, docObj, null);
+            if (winObj == null) return "no-parentWindow";
+
+            object extObj = winObj.GetType().InvokeMember("external", BindingFlags.GetProperty, null, winObj, null);
+            if (extObj == null) return "no-external";
+
+            string resolvedKey = chatKey;
+            string resolvedTm = msgDate;
+            string resolvedOtr = "0";
+
+            // If the message element c_<msgId> is in the live _webChat DOM, read exact cb_<key>, tm, and otr attributes
+            try {
+                object par = docObj.GetType().InvokeMember("getElementById", BindingFlags.InvokeMethod, null, docObj, new object[] { "c_" + msgId });
+                if (par != null) {
+                    object tmVal = par.GetType().InvokeMember("getAttribute", BindingFlags.InvokeMethod, null, par, new object[] { "tm" });
+                    if (tmVal != null && !string.IsNullOrEmpty(tmVal.ToString())) resolvedTm = tmVal.ToString();
+                    object otrVal = par.GetType().InvokeMember("getAttribute", BindingFlags.InvokeMethod, null, par, new object[] { "otr" });
+                    if (otrVal != null && !string.IsNullOrEmpty(otrVal.ToString())) resolvedOtr = otrVal.ToString();
+                    object cur = par;
+                    for (int depth = 0; depth < 12 && cur != null; depth++) {
+                        object idObj = cur.GetType().InvokeMember("id", BindingFlags.GetProperty, null, cur, null);
+                        string idStr = idObj != null ? idObj.ToString() : "";
+                        if (idStr.StartsWith("cb_") && idStr.Length > 3) {
+                            resolvedKey = idStr.Substring(3);
+                            break;
+                        }
+                        cur = cur.GetType().InvokeMember("parentElement", BindingFlags.GetProperty, null, cur, null);
+                    }
+                }
+            } catch {}
+
+            string encodedEmoji = HexEncodeEmoji(emoji);
+            extObj.GetType().InvokeMember("SendReactMessage", BindingFlags.InvokeMethod, null, extObj, new object[] {
+                resolvedKey, msgId, encodedEmoji, resolvedTm, resolvedOtr
+            });
+            return "OK";
+        } catch (Exception ex) {
+            return "err:" + (ex.InnerException != null ? ex.InnerException.Message : ex.Message);
+        }
     }
 
     public static string TryInvokeWebExternal(IntPtr ieHwnd, string methodName, object[] args) {
@@ -411,7 +476,23 @@ if ($procs.Count -eq 0) {
 $pids = @($procs | ForEach-Object { $_.Id })
 $topWins = [Win32Bridge]::FindTopWindows($pids)
 
-$res = Invoke-OMWebExternal $topWins "SendReactMessage" @($chatKey, $msgId, $emoji, $msgDate, "0")
+$res = @{ ok = $false; window = ""; detail = "no Internet Explorer_Server found" }
+$errs = @()
+foreach ($w in $topWins) {
+    $ies = [Win32Bridge]::FindIEControls($w.Hwnd)
+    foreach ($ie in $ies) {
+        $st = [Win32Bridge]::TryInvokeReact($ie, $chatKey, $msgId, $emoji, $msgDate)
+        if ($st -eq "OK") {
+            $res = @{ ok = $true; window = $w.Title; detail = "OK" }
+            break
+        }
+        $errs += $st
+    }
+    if ($res.ok) { break }
+}
+if (-not $res.ok -and $errs.Count -gt 0) {
+    $res.detail = ($errs | Select-Object -Unique) -join "; "
+}
 if ($res.ok) {
     $action = if ($emoji) { "Reacted $emoji" } else { "Removed reaction" }
     @{ ok = $true; detail = $action; window = $res.window; method = "web-external" } | ConvertTo-Json -Compress
