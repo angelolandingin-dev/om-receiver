@@ -1014,21 +1014,28 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 	sid := "ft_" + generateHexID(8)
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 
+	extraIQ := ""
 	extraSI := ""
 	if isRoom {
-		extraSI = fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(toJID))
+		extraIQ = fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(toJID))
+		extraSI = extraIQ
 	}
 
-	// 1. XEP-0096 SI File Transfer offer
+	// Precompute XEP-0065 transfer hash so official Output Messenger indexes the transfer cleanly
+	initHashSum := sha1.Sum([]byte(sid + c.myJID + toJID))
+	initHash := hex.EncodeToString(initHashSum[:])
+
+	// 1. XEP-0096 SI File Transfer offer (OM reads hash/messageid/dt/indx on <iq> itself)
 	siID := "si_" + generateHexID(4)
 	siStanza := fmt.Sprintf(
-		`<iq id='%s' type='set' to='%s' from='%s'>`+
+		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' messageid='%s' dt='%s' indx='1'%s>`+
 			`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer' messageid='%s' dt='%s'%s>`+
 			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'><range/></file>`+
 			`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
 			`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
 			`</x></feature></si></iq>`,
 		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID),
+		xmlEscape(initHash), xmlEscape(msgID), xmlEscape(dt), extraIQ,
 		xmlEscape(sid), xmlEscape(msgID), xmlEscape(dt), extraSI,
 		xmlEscape(fileName), xmlEscape(fileName), fileSize,
 	)
