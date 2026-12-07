@@ -990,24 +990,7 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 		_, _ = io.ReadFull(sock, make([]byte, 18))
 	}
 
-	// 4. Activate Bytestream on StreamHost proxy
-	actID := "act_" + generateHexID(4)
-	actStanza := fmt.Sprintf(
-		`<iq id='%s' type='set' to='%s' from='%s'>`+
-			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'>`+
-			`<activate>%s</activate></query></iq>`,
-		xmlEscape(actID), xmlEscape(streamerJID), xmlEscape(c.myJID),
-		xmlEscape(sid), xmlEscape(targetJID),
-	)
-	actResp, err := c.sendIQAndWait(actID, actStanza, 15*time.Second)
-	if err != nil {
-		return "", fmt.Errorf("bytestream activation failed: %w", err)
-	}
-	if actResp.Type == "error" {
-		return "", errors.New("streamhost proxy rejected activation")
-	}
-
-	// 5. Stream file bytes
+	// 4. Stream file bytes immediately after SOCKS5 connect (OM server does not use XEP-0065 <activate> IQ)
 	f, err := os.Open(filePath)
 	if err != nil {
 		return "", err
