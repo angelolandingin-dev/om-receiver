@@ -452,9 +452,41 @@
     const out = [];
     let i = 0;
 
-    const isTableSep = (ln) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(ln);
-    const splitTableRow = (ln) =>
-      ln.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+    const isTableSep = (ln) => /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?\s*$/.test(ln);
+    const splitTableRow = (ln) => {
+      let s = ln.trim();
+      if (s.startsWith("|")) s = s.slice(1);
+      if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+      const cells = [];
+      let cur = "";
+      let inCode = false;
+      for (let k = 0; k < s.length; k++) {
+        const ch = s[k];
+        if (ch === "\\" && k + 1 < s.length && s[k + 1] === "|") {
+          cur += "|";
+          k++;
+          continue;
+        }
+        if (ch === "`") inCode = !inCode;
+        if (ch === "|" && !inCode) {
+          cells.push(cur.trim());
+          cur = "";
+          continue;
+        }
+        cur += ch;
+      }
+      cells.push(cur.trim());
+      return cells;
+    };
+    const parseTableAligns = (ln) =>
+      splitTableRow(ln).map((c) => {
+        const left = c.startsWith(":");
+        const right = c.endsWith(":");
+        if (left && right) return "center";
+        if (right) return "right";
+        if (left) return "left";
+        return "";
+      });
 
     while (i < lines.length) {
       const line = lines[i];
@@ -491,15 +523,17 @@
       // GFM Table
       if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const headers = splitTableRow(line);
+        const aligns = parseTableAligns(lines[i + 1]);
         i += 2;
         const rows = [];
         while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
           rows.push(splitTableRow(lines[i]));
           i++;
         }
-        const th = headers.map((h) => `<th>${renderInlineMd(h)}</th>`).join("");
+        const alignAttr = (ci) => (aligns[ci] ? ` style="text-align:${aligns[ci]}"` : "");
+        const th = headers.map((h, ci) => `<th${alignAttr(ci)}>${renderInlineMd(h)}</th>`).join("");
         const tb = rows
-          .map((r) => `<tr>${headers.map((_, ci) => `<td>${renderInlineMd(r[ci] || "")}</td>`).join("")}</tr>`)
+          .map((r) => `<tr>${headers.map((_, ci) => `<td${alignAttr(ci)}>${renderInlineMd(r[ci] || "")}</td>`).join("")}</tr>`)
           .join("");
         out.push(`<div class="md-table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`);
         continue;
