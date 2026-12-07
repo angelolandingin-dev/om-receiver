@@ -7,6 +7,11 @@ import (
 )
 
 type AppConfig struct {
+	ServerHost       string   `json:"serverHost"`
+	ServerPort       int      `json:"serverPort"`
+	Username         string   `json:"username"`
+	SavedPassword    string   `json:"savedPassword"`
+	RememberLogin    bool     `json:"rememberLogin"`
 	ProfileDir       string   `json:"profileDir"`
 	Theme            string   `json:"theme"`
 	Accent           string   `json:"accent"`
@@ -23,6 +28,11 @@ type AppConfig struct {
 
 func defaultConfig() AppConfig {
 	return AppConfig{
+		ServerHost:       "",
+		ServerPort:       14121,
+		Username:         "",
+		SavedPassword:    "",
+		RememberLogin:    true,
 		ProfileDir:       "",
 		Theme:            "obsidian",
 		Accent:           "#638cff",
@@ -65,6 +75,9 @@ func loadConfig() AppConfig {
 		return defaultConfig()
 	}
 	cfg.Theme = normalizeTheme(cfg.Theme)
+	if cfg.ServerPort <= 0 {
+		cfg.ServerPort = 14121
+	}
 	if cfg.Accent == "" {
 		cfg.Accent = "#638cff"
 	}

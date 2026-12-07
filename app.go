@@ -6,12 +6,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+type AuthState struct {
+	Authenticated bool   `json:"authenticated"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	Username      string `json:"username"`
+	MyJID         string `json:"myJid"`
+	DisplayName   string `json:"displayName"`
+	Remember      bool   `json:"remember"`
+	Error         string `json:"error"`
+}
 
 type StatusInfo struct {
 	Connected    bool   `json:"connected"`
@@ -23,9 +35,11 @@ type StatusInfo struct {
 	Version      string `json:"version"`
 	RepoURL      string `json:"repoUrl"`
 	SelfName     string `json:"selfName"`
+	ServerAddr   string `json:"serverAddr"`
 }
 
 type BootstrapData struct {
+	Auth            AuthState       `json:"auth"`
 	Status          StatusInfo      `json:"status"`
 	Config          AppConfig       `json:"config"`
 	Messages        []Message       `json:"messages"`
@@ -43,11 +57,10 @@ type App struct {
 	mu              sync.RWMutex
 	stopCh          chan struct{}
 	config          AppConfig
+	auth            AuthState
+	xmpp            *XMPPClient
 	profileDir      string
 	meta            *MetadataCache
-	activeTbl       string
-	lastLogID       int64
-	lastFP          string
 	monthsToLoad    int
 	availableMonths []string
 	loadedMonths    []string
@@ -56,12 +69,44 @@ type App struct {
 	lastUpdate      *UpdateInfo
 }
 
+func detectLastServerHost() string {
+	appData := os.Getenv("APPDATA")
+	if appData == "" {
+		if d, err := os.UserConfigDir(); err == nil {
+			appData = d
+		}
+	}
+	logPath := filepath.Join(appData, "Output Messenger", "OutputMessenger.log")
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		return ""
+	}
+	re := regexp.MustCompile(`(\d{1,3}(?:\.\d{1,3}){3}):14121`)
+	matches := re.FindAllStringSubmatch(string(data), -1)
+	if len(matches) > 0 {
+		return matches[len(matches)-1][1]
+	}
+	return ""
+}
+
 func NewApp() *App {
 	cfg := loadConfig()
+	if cfg.ServerHost == "" {
+		if detected := detectLastServerHost(); detected != "" {
+			cfg.ServerHost = detected
+		}
+	}
 	return &App{
 		config:       cfg,
 		meta:         newMetadataCache(),
 		monthsToLoad: 2,
+		auth: AuthState{
+			Authenticated: false,
+			Host:          cfg.ServerHost,
+			Port:          cfg.ServerPort,
+			Username:      cfg.Username,
+			Remember:      cfg.RememberLogin,
+		},
 		status: StatusInfo{
 			Version: AppVersion,
 			RepoURL: fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
@@ -77,13 +122,27 @@ func (a *App) startup(ctx context.Context) {
 		runtime.WindowSetAlwaysOnTop(ctx, true)
 	}
 
-	a.reloadAll()
+	// Load local history cache (read-only) so UI has metadata ready
+	a.loadLocalHistory()
 
-	go a.watchLoop()
+	// Attempt automatic sign-in if saved credentials exist
+	if a.config.RememberLogin && a.config.ServerHost != "" && a.config.Username != "" && a.config.SavedPassword != "" {
+		go func() {
+			_, _ = a.Login(a.config.ServerHost, a.config.ServerPort, a.config.Username, a.config.SavedPassword, true)
+		}()
+	}
+
 	go a.updateLoop()
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.mu.Lock()
+	client := a.xmpp
+	a.xmpp = nil
+	a.mu.Unlock()
+	if client != nil {
+		client.Close()
+	}
 	if a.stopCh != nil {
 		select {
 		case <-a.stopCh:
@@ -109,179 +168,410 @@ func (a *App) applyLocalStars(msgs []Message) {
 	}
 }
 
-func (a *App) reloadAll() {
-	a.mu.Lock()
+func (a *App) loadLocalHistory() {
+	a.mu.RLock()
 	preferred := a.config.ProfileDir
 	monthCount := a.monthsToLoad
-	a.mu.Unlock()
+	a.mu.RUnlock()
 
 	profileDir := resolveProfileDir(preferred)
-	nowStr := time.Now().Format("15:04:05")
-
 	if profileDir == "" {
-		a.mu.Lock()
-		a.profileDir = ""
-		a.status = StatusInfo{
-			Connected:  false,
-			ProfileDir: "",
-			LastSync:   nowStr,
-			Error:      "Output Messenger profile not found in %APPDATA%\\Output Messenger",
-			Version:    AppVersion,
-			RepoURL:    fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
-		}
-		a.mu.Unlock()
 		return
 	}
 
 	meta, _ := loadMetadataSnapshot(profileDir)
 	allMonths, loadedMonths, msgs, err := fetchMonthsMessages(profileDir, meta, monthCount)
+	if err != nil {
+		return
+	}
 
 	a.mu.Lock()
 	a.profileDir = profileDir
 	a.meta = meta
-	a.lastFP = fileFingerprint(profileDir)
-
-	if err != nil {
-		a.status = StatusInfo{
-			Connected:  false,
-			ProfileDir: profileDir,
-			LastSync:   nowStr,
-			Error:      err.Error(),
-			Version:    AppVersion,
-			RepoURL:    fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
-		}
-		a.mu.Unlock()
-		return
-	}
-
 	a.applyLocalStars(msgs)
-
-	table := ""
-	if len(allMonths) > 0 {
-		table = allMonths[0]
-	}
-	a.activeTbl = table
 	a.availableMonths = allMonths
 	a.loadedMonths = loadedMonths
 	a.messages = msgs
-	a.lastLogID = 0
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Table == table {
-			a.lastLogID = msgs[i].LogID
-			break
+	if meta.SelfName != "" {
+		a.status.SelfName = meta.SelfName
+		if a.auth.DisplayName == "" {
+			a.auth.DisplayName = meta.SelfName
 		}
 	}
-	a.status = StatusInfo{
-		Connected:    true,
-		ProfileDir:   profileDir,
-		ActiveTable:  table,
-		MessageCount: len(msgs),
-		LastSync:     nowStr,
-		Version:      AppVersion,
-		RepoURL:      fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
-		SelfName:     meta.SelfName,
+	a.status.ProfileDir = profileDir
+	if len(allMonths) > 0 {
+		a.status.ActiveTable = allMonths[0]
 	}
-	statusCopy := a.status
+	a.status.MessageCount = len(msgs)
 	a.mu.Unlock()
-
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
-	}
 }
 
-func (a *App) watchLoop() {
-	pollTicker := time.NewTicker(900 * time.Millisecond)
-	metaTicker := time.NewTicker(20 * time.Second)
-	defer pollTicker.Stop()
-	defer metaTicker.Stop()
-
-	for {
-		select {
-		case <-a.stopCh:
-			return
-		case <-metaTicker.C:
-			a.mu.RLock()
-			dir := a.profileDir
-			prevSelf := ""
-			if a.meta != nil {
-				prevSelf = a.meta.SelfName
-			}
-			a.mu.RUnlock()
-			if dir != "" {
-				if meta, err := loadMetadataSnapshot(dir); err == nil {
-					if meta.SelfName == "" {
-						meta.SelfName = prevSelf
-					}
-					a.mu.Lock()
-					if a.meta != nil {
-						meta.StarredMsgIDs = a.meta.StarredMsgIDs
-					}
-					a.meta = meta
-					contactsCopy := append([]Contact{}, meta.Contacts...)
-					roomsCopy := append([]Chatroom{}, meta.Chatrooms...)
-					a.mu.Unlock()
-					if a.ctx != nil {
-						runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
-							"contacts":  contactsCopy,
-							"chatrooms": roomsCopy,
-						})
-					}
-				}
-			}
-		case <-pollTicker.C:
-			a.pollOnce()
-		}
-	}
-}
-
-func (a *App) pollOnce() {
-	a.mu.RLock()
-	dir := a.profileDir
-	prevFP := a.lastFP
-	table := a.activeTbl
-	lastID := a.lastLogID
-	meta := a.meta
-	connected := a.status.Connected
-	a.mu.RUnlock()
-
-	if dir == "" || !connected {
-		a.reloadAll()
-		return
+func (a *App) Login(host string, port int, username, password string, remember bool) (BootstrapData, error) {
+	host = strings.TrimSpace(host)
+	username = strings.TrimSpace(username)
+	if port <= 0 {
+		port = 14121
 	}
 
-	fp := fileFingerprint(dir)
-	if fp == "" || fp == prevFP {
-		return
+	// Close any existing XMPP session first
+	a.mu.Lock()
+	old := a.xmpp
+	a.xmpp = nil
+	a.mu.Unlock()
+	if old != nil {
+		old.Close()
 	}
 
-	newTable, newMsgs, err := fetchNewMessages(dir, table, lastID, meta)
+	client, err := DialAndLoginXMPP(XMPPCredentials{
+		Host:     host,
+		Port:     port,
+		Username: username,
+		Password: password,
+	}, XMPPCallbacks{
+		OnRoster:       a.handleXMPPRoster,
+		OnMessage:      a.handleXMPPMessage,
+		OnReaction:     a.handleXMPPReaction,
+		OnPresence:     a.handleXMPPPresence,
+		OnTyping:       a.handleXMPPTyping,
+		OnReceipt:      a.handleXMPPReceipt,
+		OnDisconnected: a.handleXMPPDisconnect,
+	})
 	if err != nil {
-		return
+		a.mu.Lock()
+		a.auth = AuthState{
+			Authenticated: false,
+			Host:          host,
+			Port:          port,
+			Username:      username,
+			Remember:      remember,
+			Error:         err.Error(),
+		}
+		a.status.Connected = false
+		a.status.Error = err.Error()
+		authCopy := a.auth
+		statusCopy := a.status
+		a.mu.Unlock()
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "om:auth", authCopy)
+			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+		}
+		return a.GetBootstrap(), err
 	}
 
 	nowStr := time.Now().Format("15:04:05")
 	a.mu.Lock()
-	a.lastFP = fp
-	a.activeTbl = newTable
-	if len(newMsgs) > 0 {
-		a.applyLocalStars(newMsgs)
-		a.messages = append(a.messages, newMsgs...)
-		a.lastLogID = newMsgs[len(newMsgs)-1].LogID
+	a.xmpp = client
+	a.config.ServerHost = host
+	a.config.ServerPort = port
+	a.config.Username = username
+	a.config.RememberLogin = remember
+	if remember {
+		a.config.SavedPassword = password
+	} else {
+		a.config.SavedPassword = ""
+	}
+	displayName := username
+	if a.meta != nil && a.meta.SelfName != "" {
+		displayName = a.meta.SelfName
+	}
+	client.selfName = displayName
+
+	a.auth = AuthState{
+		Authenticated: true,
+		Host:          host,
+		Port:          port,
+		Username:      username,
+		MyJID:         client.myJID,
+		DisplayName:   displayName,
+		Remember:      remember,
 	}
 	a.status.Connected = true
-	a.status.ActiveTable = newTable
-	a.status.MessageCount = len(a.messages)
-	a.status.LastSync = nowStr
 	a.status.Error = ""
+	a.status.LastSync = nowStr
+	a.status.SelfName = displayName
+	a.status.ServerAddr = fmt.Sprintf("%s:%d", host, port)
+	cfgCopy := a.config
+	authCopy := a.auth
+	statusCopy := a.status
+	a.mu.Unlock()
+
+	_ = saveConfigFile(cfgCopy)
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:auth", authCopy)
+		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+	}
+
+	return a.GetBootstrap(), nil
+}
+
+func (a *App) Logout() BootstrapData {
+	a.mu.Lock()
+	client := a.xmpp
+	a.xmpp = nil
+	a.config.SavedPassword = ""
+	a.config.RememberLogin = false
+	a.auth.Authenticated = false
+	a.auth.MyJID = ""
+	a.auth.Error = ""
+	a.status.Connected = false
+	a.status.Error = ""
+	cfgCopy := a.config
+	authCopy := a.auth
+	statusCopy := a.status
+	a.mu.Unlock()
+
+	if client != nil {
+		client.Close()
+	}
+	_ = saveConfigFile(cfgCopy)
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:auth", authCopy)
+		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+	}
+	return a.GetBootstrap()
+}
+
+func (a *App) handleXMPPRoster(items []Contact) {
+	a.mu.Lock()
+	if a.meta == nil {
+		a.meta = newMetadataCache()
+	}
+	for _, c := range items {
+		if existing, ok := a.meta.UsersByServerID[c.ServerUserID]; ok && c.ServerUserID > 0 {
+			if c.DisplayName == "" {
+				c.DisplayName = existing.DisplayName
+			}
+			if c.GroupName == "" {
+				c.GroupName = existing.GroupName
+			}
+		}
+		if c.ServerUserID > 0 {
+			a.meta.UsersByServerID[c.ServerUserID] = c
+		}
+		if c.DisplayName != "" {
+			a.meta.UsersByName[strings.ToLower(c.DisplayName)] = c
+		}
+	}
+	// Rebuild Contacts slice cleanly
+	seen := make(map[string]bool)
+	merged := make([]Contact, 0, len(a.meta.Contacts)+len(items))
+	for _, c := range items {
+		k := strings.ToLower(c.DisplayName)
+		if k != "" && !seen[k] {
+			seen[k] = true
+			merged = append(merged, c)
+		}
+	}
+	for _, c := range a.meta.Contacts {
+		k := strings.ToLower(c.DisplayName)
+		if k != "" && !seen[k] {
+			seen[k] = true
+			merged = append(merged, c)
+		}
+	}
+	a.meta.Contacts = merged
+	contactsCopy := append([]Contact{}, a.meta.Contacts...)
+	roomsCopy := append([]Chatroom{}, a.meta.Chatrooms...)
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+}
+
+func (a *App) handleXMPPMessage(msg Message) {
+	a.mu.Lock()
+	if a.meta != nil {
+		if !msg.IsChatroom {
+			if c, ok := a.meta.UsersByServerID[msg.UserID]; ok && c.DisplayName != "" {
+				msg.From = c.DisplayName
+				msg.PeerName = c.DisplayName
+				msg.PeerGroup = c.GroupName
+				msg.PeerStatus = c.Status
+				if msg.ChatKey == "" {
+					msg.ChatKey = c.UserKey
+				}
+			}
+		}
+		resolveMessageIdentity(&msg, a.meta, a.status.SelfName)
+	}
+	a.messages = append(a.messages, msg)
+	a.status.MessageCount = len(a.messages)
+	a.status.LastSync = time.Now().Format("15:04:05")
 	statusCopy := a.status
 	a.mu.Unlock()
 
 	if a.ctx != nil {
-		for _, m := range newMsgs {
-			runtime.EventsEmit(a.ctx, "om:message", m)
-		}
+		runtime.EventsEmit(a.ctx, "om:message", msg)
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 	}
+}
+
+func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
+	a.mu.Lock()
+	reactor := jidLocalPart(ev.FromJID)
+	if a.meta != nil {
+		for _, c := range a.meta.Contacts {
+			if strings.EqualFold(c.UserKey, bareJID(ev.FromJID)) || fmt.Sprintf("%d", c.ServerUserID) == reactor {
+				reactor = c.DisplayName
+				break
+			}
+		}
+	}
+	nowTS := time.Now().Format("2006-01-02 15:04:05")
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if a.messages[i].MessageID == ev.MessageID {
+			entries := strings.Split(a.messages[i].ReactedUsers, ";")
+			kept := make([]string, 0, len(entries)+1)
+			for _, e := range entries {
+				e = strings.TrimSpace(e)
+				if e == "" {
+					continue
+				}
+				parts := strings.Split(e, "||")
+				if len(parts) >= 2 && strings.EqualFold(strings.TrimSpace(parts[0]), reactor) {
+					continue
+				}
+				kept = append(kept, e)
+			}
+			if ev.Emoji != "" {
+				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, ev.Emoji, nowTS))
+			}
+			a.messages[i].ReactedUsers = strings.Join(kept, ";")
+			break
+		}
+	}
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:reaction", map[string]any{
+			"messageId": ev.MessageID,
+			"reactor":   reactor,
+			"emoji":     ev.Emoji,
+		})
+	}
+}
+
+func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
+	a.mu.Lock()
+	changed := false
+	if a.meta != nil {
+		for i := range a.meta.Contacts {
+			c := &a.meta.Contacts[i]
+			if strings.EqualFold(strings.TrimSpace(c.UserKey), ev.FromJID) ||
+				fmt.Sprintf("%d@a", c.ServerUserID) == strings.ToLower(ev.FromJID) {
+				c.Status = ev.Status
+				if ev.StatusText != "" {
+					c.PersonalMessage = ev.StatusText
+				}
+				changed = true
+			}
+		}
+	}
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if changed && a.meta != nil {
+		contactsCopy = append([]Contact{}, a.meta.Contacts...)
+		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+	}
+	a.mu.Unlock()
+
+	if changed && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+}
+
+func (a *App) handleXMPPTyping(ev XMPPTypingEvent) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:typing", map[string]any{
+			"fromJid": ev.FromJID,
+			"isRoom":  ev.IsRoom,
+			"typing":  ev.Typing,
+		})
+	}
+}
+
+func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
+	a.mu.Lock()
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if a.messages[i].MessageID == ev.MessageID {
+			if ev.Delivered {
+				a.messages[i].IsDelivered = true
+			}
+			if ev.ServerDelivered {
+				a.messages[i].IsServerDelivered = true
+			}
+			if ev.Displayed {
+				a.messages[i].SeenDate = time.Now().Format("15:04")
+			}
+			break
+		}
+	}
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:receipt", map[string]any{
+			"messageId":       ev.MessageID,
+			"delivered":       ev.Delivered,
+			"serverDelivered": ev.ServerDelivered,
+			"displayed":       ev.Displayed,
+		})
+	}
+}
+
+func (a *App) handleXMPPDisconnect(err error) {
+	a.mu.Lock()
+	if a.xmpp == nil {
+		a.mu.Unlock()
+		return
+	}
+	a.xmpp = nil
+	a.status.Connected = false
+	if err != nil {
+		a.status.Error = "Disconnected: " + err.Error()
+	} else {
+		a.status.Error = "Disconnected from server"
+	}
+	statusCopy := a.status
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+	}
+}
+
+func (a *App) resolveTargetJID(targetName, targetKey string, isRoom bool) string {
+	k := strings.TrimSpace(targetKey)
+	if isRoom {
+		return k
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.meta != nil && targetName != "" {
+		if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok {
+			if c.ServerUserID > 0 {
+				return fmt.Sprintf("%d@a", c.ServerUserID)
+			}
+			if strings.TrimSpace(c.UserKey) != "" {
+				return strings.TrimSpace(c.UserKey)
+			}
+		}
+	}
+	if k != "" {
+		if !strings.Contains(k, "@") {
+			return k + "@a"
+		}
+		return k
+	}
+	return ""
 }
 
 func (a *App) updateLoop() {
@@ -290,7 +580,6 @@ func (a *App) updateLoop() {
 		return
 	case <-time.After(2 * time.Second):
 	}
-
 	a.checkAndEmitUpdate()
 
 	ticker := time.NewTicker(15 * time.Minute)
@@ -315,7 +604,6 @@ func (a *App) checkAndEmitUpdate() {
 	a.mu.Lock()
 	a.lastUpdate = &info
 	a.mu.Unlock()
-
 	if a.ctx != nil && info.HasUpdate {
 		runtime.EventsEmit(a.ctx, "update:available", info)
 	}
@@ -345,9 +633,14 @@ func (a *App) GetBootstrap() BootstrapData {
 		upd = &u
 	}
 
+	// Never send saved password back to frontend JS
+	safeCfg := a.config
+	safeCfg.SavedPassword = ""
+
 	return BootstrapData{
+		Auth:            a.auth,
 		Status:          a.status,
-		Config:          a.config,
+		Config:          safeCfg,
 		Messages:        msgs,
 		Contacts:        contacts,
 		Chatrooms:       chatrooms,
@@ -360,7 +653,7 @@ func (a *App) GetBootstrap() BootstrapData {
 }
 
 func (a *App) RefreshNow() BootstrapData {
-	a.reloadAll()
+	a.loadLocalHistory()
 	return a.GetBootstrap()
 }
 
@@ -370,7 +663,7 @@ func (a *App) LoadOlderMonth() BootstrapData {
 		a.monthsToLoad++
 	}
 	a.mu.Unlock()
-	a.reloadAll()
+	a.loadLocalHistory()
 	return a.GetBootstrap()
 }
 
@@ -404,25 +697,124 @@ func (a *App) ToggleStar(table string, logID int64) ([]string, error) {
 }
 
 func (a *App) SendMessage(req SendRequest) (SendResult, error) {
-	res, err := sendViaOutputMessenger(req)
-	if err == nil {
-		go func() {
-			time.Sleep(450 * time.Millisecond)
-			a.pollOnce()
-		}()
+	a.mu.RLock()
+	client := a.xmpp
+	selfName := a.status.SelfName
+	a.mu.RUnlock()
+
+	if client == nil {
+		return SendResult{OK: false, Detail: "Not signed in to Output Messenger server"}, fmt.Errorf("not signed in")
 	}
-	return res, err
+
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "chat"
+	}
+
+	if mode == "status" {
+		show := ""
+		switch strings.ToLower(req.StatusText) {
+		case "away":
+			show = "away"
+		case "busy", "in a meeting", "do not disturb":
+			show = "dnd"
+		}
+		if err := client.SendPresence(show, req.StatusText); err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+		return SendResult{OK: true, Detail: "Status updated", Method: "xmpp"}, nil
+	}
+
+	isRoom := req.TargetType == "room"
+	toJID := a.resolveTargetJID(req.TargetName, req.TargetKey, isRoom)
+	if toJID == "" {
+		return SendResult{OK: false, Detail: "Could not resolve recipient JID"}, fmt.Errorf("unknown recipient JID")
+	}
+
+	if mode == "buzz" {
+		if isRoom {
+			return SendResult{OK: false, Detail: "Buzz is only supported in Direct Messages"}, fmt.Errorf("buzz is DM-only")
+		}
+		msgID, err := client.SendBuzz(toJID)
+		if err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+		a.recordOutgoing(toJID, req.TargetName, "BUZZ!", msgID, "", false, selfName)
+		return SendResult{OK: true, Detail: "Sent Buzz", Method: "xmpp"}, nil
+	}
+
+	if mode == "file" {
+		return SendResult{OK: false, Detail: "Standalone file transfer is coming next (text, buzz, reactions, and status are live)"}, fmt.Errorf("standalone file transfer not yet implemented")
+	}
+
+	msgID, err := client.SendChat(toJID, req.Message, req.ReplyToID, isRoom)
+	if err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	a.recordOutgoing(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName)
+	return SendResult{OK: true, Detail: "Sent", Method: "xmpp"}, nil
+}
+
+func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, isRoom bool, selfName string) {
+	now := time.Now()
+	msg := Message{
+		Table:             "M" + now.Format("200601"),
+		LogID:             now.UnixNano(),
+		Date:              now.Format("2006-01-02"),
+		Time:              now.Format("15:04:05"),
+		Type:              "S",
+		From:              selfName,
+		To:                targetName,
+		PeerName:          targetName,
+		ChatKey:           toJID,
+		IsOutgoing:        true,
+		IsChatroom:        isRoom,
+		MessageID:         msgID,
+		ReplyMessageID:    replyToID,
+		Message:           body,
+		IsServerDelivered: true,
+	}
+	if isRoom {
+		msg.Room = targetName
+		msg.GroupChatKey = toJID
+		msg.ConvoKey = "room:" + toJID
+	} else {
+		msg.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(targetName))
+	}
+
+	a.mu.Lock()
+	a.messages = append(a.messages, msg)
+	a.status.MessageCount = len(a.messages)
+	a.status.LastSync = now.Format("15:04:05")
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:message", msg)
+	}
 }
 
 func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
-	return reactViaOutputMessenger(req)
-}
-
-func (a *App) OpenInOutputMessenger(targetName string) (SendResult, error) {
-	return sendViaOutputMessenger(SendRequest{
-		TargetName: targetName,
-		Mode:       "open",
-	})
+	a.mu.RLock()
+	client := a.xmpp
+	a.mu.RUnlock()
+	if client == nil {
+		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
+	}
+	toJID := strings.TrimSpace(req.ChatKey)
+	if toJID == "" {
+		return SendResult{OK: false, Detail: "Missing recipient chat key"}, fmt.Errorf("missing chat key")
+	}
+	if !req.IsRoom && !strings.Contains(toJID, "@") {
+		toJID += "@a"
+	}
+	if err := client.SendReaction(toJID, req.MessageID, req.Emoji, req.Table, req.IsRoom); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	detail := "Removed reaction"
+	if req.Emoji != "" {
+		detail = "Reacted " + req.Emoji
+	}
+	return SendResult{OK: true, Detail: detail, Method: "xmpp"}, nil
 }
 
 func (a *App) PickFileToSend() (string, error) {
@@ -430,12 +822,8 @@ func (a *App) PickFileToSend() (string, error) {
 		return "", fmt.Errorf("window not ready")
 	}
 	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select file to send via Output Messenger",
+		Title: "Select file to send",
 	})
-}
-
-func (a *App) DiagnoseBridge() (BridgeDiagnostics, error) {
-	return diagnoseOutputMessengerBridge()
 }
 
 func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
@@ -452,13 +840,17 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	if cfg.AlertTypes == nil {
 		cfg.AlertTypes = []string{}
 	}
-	if cfg.StarredKeys == nil {
-		a.mu.RLock()
-		cfg.StarredKeys = append([]string{}, a.config.StarredKeys...)
-		a.mu.RUnlock()
-	}
 
 	a.mu.Lock()
+	// Preserve stored auth fields not edited in Appearance settings
+	cfg.ServerHost = a.config.ServerHost
+	cfg.ServerPort = a.config.ServerPort
+	cfg.Username = a.config.Username
+	cfg.SavedPassword = a.config.SavedPassword
+	cfg.RememberLogin = a.config.RememberLogin
+	if cfg.StarredKeys == nil {
+		cfg.StarredKeys = append([]string{}, a.config.StarredKeys...)
+	}
 	profileChanged := cfg.ProfileDir != a.config.ProfileDir
 	a.config = cfg
 	a.mu.Unlock()
@@ -470,9 +862,11 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 		return cfg, err
 	}
 	if profileChanged {
-		a.reloadAll()
+		a.loadLocalHistory()
 	}
-	return cfg, nil
+	safe := cfg
+	safe.SavedPassword = ""
+	return safe, nil
 }
 
 func (a *App) CheckForUpdates() UpdateInfo {

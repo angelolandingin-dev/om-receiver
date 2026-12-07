@@ -37,6 +37,7 @@
   };
 
   const state = {
+    auth: { authenticated: false, host: "", port: 14121, username: "", myJid: "", displayName: "", remember: true, error: "" },
     messages: [],
     contacts: [],
     chatrooms: [],
@@ -58,7 +59,7 @@
       autoCheckUpdates: true,
     },
     draftConfig: null,
-    status: { version: "0.3.3", repoUrl: "", selfName: "" },
+    status: { version: "0.4.0", repoUrl: "", selfName: "", serverAddr: "" },
     profiles: [],
     update: null,
     tab: "all",
@@ -404,6 +405,37 @@
     return null;
   }
 
+  function renderAuthView() {
+    const a = state.auth || {};
+    const loggedIn = Boolean(a.authenticated);
+    $("loginScreen").classList.toggle("hidden", loggedIn);
+    $("appShell").classList.toggle("hidden", !loggedIn);
+
+    const ver = "v" + ((state.status && state.status.version) || "0.4.0").replace(/^v/, "");
+    $("loginVersionBadge").textContent = ver;
+
+    if (!loggedIn) {
+      if (a.host && !$("loginHost").value) $("loginHost").value = a.host;
+      if (a.port && !$("loginPort").value) $("loginPort").value = String(a.port);
+      if (a.username && !$("loginUser").value) $("loginUser").value = a.username;
+      $("loginRemember").checked = a.remember !== false;
+      if (a.error) {
+        $("loginError").textContent = a.error;
+        $("loginError").classList.remove("hidden");
+      } else {
+        $("loginError").classList.add("hidden");
+      }
+      setTimeout(() => {
+        if (!$("loginHost").value) $("loginHost").focus();
+        else if (!$("loginUser").value) $("loginUser").focus();
+        else $("loginPass").focus();
+      }, 30);
+    } else {
+      $("settingsAccountTitle").textContent = a.displayName || a.username || "Signed in";
+      $("settingsAccountSub").textContent = `${a.myJid || a.username} · ${a.host}:${a.port || 14121}`;
+    }
+  }
+
   function renderStatus() {
     const s = state.status || {};
     const dot = $("statusDot");
@@ -411,12 +443,12 @@
     dot.title = s.connected ? `Connected · ${s.activeTable || ""}` : s.error || "Disconnected";
 
     $("statusSub").textContent = s.connected
-      ? `Synced ${s.lastSync || ""}`
+      ? `${s.serverAddr || "Connected"}`
       : s.error
         ? "Disconnected"
         : "Connecting…";
 
-    $("versionBadge").textContent = "v" + (s.version || "0.3.3").replace(/^v/, "");
+    $("versionBadge").textContent = "v" + (s.version || "0.4.0").replace(/^v/, "");
     $("loadedMonthsLabel").textContent = state.loadedMonths.length
       ? `${state.loadedMonths.length}mo`
       : s.activeTable || "—";
@@ -572,7 +604,6 @@
     const presenceDot = $("headerPresenceDot");
     const pinBanner = $("pinBanner");
     const membersBtn = $("membersBtn");
-    const openOmBtn = $("openOmBtn");
 
     if (!cur) {
       $("headerTitle").textContent = "Select a conversation";
@@ -583,7 +614,6 @@
       presenceDot.classList.add("hidden");
       pinBanner.classList.add("hidden");
       membersBtn.classList.add("hidden");
-      openOmBtn.classList.add("hidden");
       $("composerInput").placeholder = "Select a conversation to message…";
       return;
     }
@@ -625,8 +655,6 @@
     } else {
       membersBtn.classList.add("hidden");
     }
-
-    openOmBtn.classList.remove("hidden");
 
     if (cur.pinMessage) {
       $("pinBannerText").textContent = cur.pinMessage;
@@ -986,13 +1014,9 @@
     }
     if (mode === "chat" && !text) return;
 
-    if (state.replyTo && mode === "chat") {
-      const snippet = cleanBody(state.replyTo).slice(0, 80);
-      text = `> ${state.replyTo.from}: ${snippet}\n${text}`;
-    }
+    const replyToId = state.replyTo ? (state.replyTo.messageId || "") : "";
 
     $("sendBtn").disabled = true;
-    showToast("Sending via Output Messenger…", "", 0);
 
     try {
       const res = await api().SendMessage({
@@ -1000,6 +1024,7 @@
         targetKey: cur ? (cur.chatKey || "") : "",
         targetType: cur && cur.isRoom ? "room" : "dm",
         message: text,
+        replyToId,
         mode,
         filePath,
         statusText,
@@ -1007,7 +1032,9 @@
       $("composerInput").value = "";
       $("composerInput").style.height = "auto";
       setReplyTarget(null);
-      showToast(res.detail || "Sent", "success", 2200);
+      if (mode !== "chat") {
+        showToast(res.detail || "Sent", "success", 2000);
+      }
     } catch (err) {
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 5000);
     } finally {
@@ -1079,6 +1106,8 @@
         messageId: msg.messageId,
         emoji,
         date: normalizeDateStr(msg.date),
+        table: msg.table || "",
+        isRoom: Boolean(msg.isChatroom || msg.isGroupchat),
       });
       showToast(res.detail || (emoji ? `Reacted ${emoji}` : "Removed reaction"), "success", 1800);
     } catch (err) {
@@ -1283,6 +1312,51 @@
     $("minBtn").onclick = () => api()?.MinimizeWindow();
     $("maxBtn").onclick = () => api()?.ToggleMaximizeWindow();
     $("closeBtn").onclick = () => api()?.CloseApp();
+    $("loginMinBtn").onclick = () => api()?.MinimizeWindow();
+    $("loginMaxBtn").onclick = () => api()?.ToggleMaximizeWindow();
+    $("loginCloseBtn").onclick = () => api()?.CloseApp();
+
+    $("togglePassBtn").onclick = () => {
+      const inp = $("loginPass");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      $("togglePassBtn").textContent = show ? "Hide" : "Show";
+    };
+
+    $("loginForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const host = $("loginHost").value.trim();
+      const port = Number($("loginPort").value) || 14121;
+      const user = $("loginUser").value.trim();
+      const pass = $("loginPass").value;
+      const remember = $("loginRemember").checked;
+
+      $("loginError").classList.add("hidden");
+      $("loginSubmitBtn").disabled = true;
+      $("loginSpinner").classList.remove("hidden");
+      $("loginSubmitLabel").textContent = "Connecting…";
+
+      try {
+        const data = await api().Login(host, port, user, pass, remember);
+        $("loginPass").value = "";
+        hydrate(data, true);
+      } catch (err) {
+        $("loginError").textContent = String(err).replace(/^Error:\s*/i, "");
+        $("loginError").classList.remove("hidden");
+      } finally {
+        $("loginSubmitBtn").disabled = false;
+        $("loginSpinner").classList.add("hidden");
+        $("loginSubmitLabel").textContent = "Sign In";
+      }
+    };
+
+    const doLogout = async () => {
+      closeSettings(true);
+      const data = await api().Logout();
+      hydrate(data, false);
+    };
+    $("logoutBtn").onclick = doLogout;
+    $("settingsLogoutBtn").onclick = doLogout;
 
     // Rail navigation
     $("railNav").onclick = (e) => {
@@ -1329,17 +1403,6 @@
       state.config.chatStyle = state.config.chatStyle === "bubbles" ? "thread" : "bubbles";
       applyAppearance(state.config);
       await api().SaveConfig(state.config);
-    };
-
-    $("openOmBtn").onclick = async () => {
-      const cur = getActiveConversationObj();
-      if (!cur) return;
-      try {
-        const res = await api().OpenInOutputMessenger(cur.title);
-        showToast(res.detail || "Focused Output Messenger", "success", 2200);
-      } catch (err) {
-        showToast(String(err), "error", 4000);
-      }
     };
 
     $("membersBtn").onclick = () => {
@@ -1671,16 +1734,6 @@
     });
 
     // Settings controls
-    $("diagBridgeBtn").onclick = async () => {
-      $("diagOutput").textContent = "Inspecting OutputMessenger.exe controls…";
-      try {
-        const diag = await api().DiagnoseBridge();
-        $("diagOutput").textContent = `${diag.details} (PID ${diag.pid})\n${(diag.windows || []).join("\n")}`;
-      } catch (err) {
-        $("diagOutput").textContent = String(err);
-      }
-    };
-
     $("themePicker").onclick = (e) => {
       const btn = e.target.closest(".theme-card");
       if (!btn || !state.draftConfig) return;
@@ -1754,6 +1807,7 @@
 
   function hydrate(data, forceScrollBottom = true) {
     if (!data) return;
+    if (data.auth) state.auth = data.auth;
     state.status = data.status || state.status;
     state.config = { ...state.config, ...(data.config || {}) };
     state.messages = data.messages || [];
@@ -1774,6 +1828,7 @@
     }
 
     applyAppearance(state.config);
+    renderAuthView();
     renderAll(forceScrollBottom);
   }
 
@@ -1822,6 +1877,39 @@
       if (dir.chatrooms) state.chatrooms = dir.chatrooms;
       renderSidebar();
       renderHeader();
+    });
+
+    window.runtime.EventsOn("om:auth", (auth) => {
+      if (!auth) return;
+      state.auth = auth;
+      renderAuthView();
+    });
+
+    window.runtime.EventsOn("om:reaction", (ev) => {
+      if (!ev || !ev.messageId) return;
+      const msg = state.messages.find((m) => m.messageId === ev.messageId);
+      if (!msg) return;
+      const reactor = (ev.reactor || "").trim();
+      const entries = String(msg.reactedUsers || "")
+        .split(";")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .filter((e) => (e.split("||")[0] || "").trim().toLowerCase() !== reactor.toLowerCase());
+      if (ev.emoji) {
+        entries.push(`${reactor}||${ev.emoji}||${new Date().toISOString().slice(0, 19).replace("T", " ")}`);
+      }
+      msg.reactedUsers = entries.join(";");
+      renderTimeline(false);
+    });
+
+    window.runtime.EventsOn("om:receipt", (ev) => {
+      if (!ev || !ev.messageId) return;
+      const msg = state.messages.find((m) => m.messageId === ev.messageId);
+      if (!msg) return;
+      if (ev.delivered) msg.isDelivered = true;
+      if (ev.serverDelivered) msg.isServerDelivered = true;
+      if (ev.displayed) msg.seenDate = new Date().toTimeString().slice(0, 5);
+      renderTimeline(false);
     });
 
     window.runtime.EventsOn("om:status", (status) => {
