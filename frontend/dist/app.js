@@ -2813,7 +2813,8 @@
 
       const msgExpand = e.target.closest("[data-msg-expand]");
       if (msgExpand) {
-        const m = findMessageByKey(msgExpand.dataset.msgExpand);
+        const key = msgExpand.dataset.msgExpand;
+        const m = state.messages.find((x) => `${x.table}:${x.logId}` === key);
         if (m) {
           openMdPreviewModal("", `${m.from || "Message"} · ${formatClock(m.time)}`, cleanBody(m));
         }
