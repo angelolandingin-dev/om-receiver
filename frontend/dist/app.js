@@ -145,6 +145,10 @@
     readSentIds: new Set(),
     freshIds: new Set(),
     imageCache: new Map(),
+    mdCache: new Map(),
+    pendingAttach: null,
+    mdModalRaw: "",
+    mdModalPath: "",
     pendingNewInView: 0,
     lightboxPath: "",
     paletteItems: [],
@@ -318,6 +322,204 @@
       /\b(https?:\/\/[^\s<]+)/gi,
       '<a href="$1" data-ext-url="$1">$1</a>'
     );
+  }
+
+  function isMarkdownPath(p) {
+    return /\.(md|markdown|mdown|mkd)$/i.test(String(p || ""));
+  }
+
+  function renderInlineMd(raw) {
+    const codeTokens = [];
+    let s = String(raw || "").replace(/`([^`\n]+)`/g, (_, code) => {
+      const idx = codeTokens.length;
+      codeTokens.push(`<code class="md-inline-code">${esc(code)}</code>`);
+      return `\u0000CODE${idx}\u0000`;
+    });
+    s = esc(s);
+    // Markdown links [label](https://...)
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, '<a href="$2" data-ext-url="$2">$1</a>');
+    // Bare URLs not already inside href="..." or >...</a>
+    s = s.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/gi, '$1<a href="$2" data-ext-url="$2">$2</a>');
+    // Bold + Italic, Bold, Italic, Strikethrough
+    s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>");
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    // Restore inline code tokens
+    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+    return s;
+  }
+
+  function renderMarkdown(raw) {
+    const text = String(raw || "").replace(/\r\n/g, "\n");
+    if (!text.trim()) return "";
+
+    // Extract fenced code blocks first
+    const blocks = [];
+    const placeholderText = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = blocks.length;
+      const cleanCode = code.replace(/\n$/, "");
+      const langLabel = lang ? esc(lang) : "code";
+      blocks.push(
+        `<div class="md-code-block"><div class="md-code-head"><span>${langLabel}</span><button type="button" class="md-code-copy" data-copy-code="${esc(cleanCode)}">Copy</button></div><pre><code>${esc(cleanCode)}</code></pre></div>`
+      );
+      return `\n\u0000BLOCK${idx}\u0000\n`;
+    });
+
+    const lines = placeholderText.split("\n");
+    const out = [];
+    let i = 0;
+
+    const isTableSep = (ln) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(ln);
+    const splitTableRow = (ln) =>
+      ln.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      const blkMatch = trimmed.match(/^\u0000BLOCK(\d+)\u0000$/);
+      if (blkMatch) {
+        out.push(blocks[Number(blkMatch[1])] || "");
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+        out.push("<hr />");
+        i++;
+        continue;
+      }
+
+      // Headings
+      const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
+      if (hMatch) {
+        const lvl = hMatch[1].length;
+        out.push(`<h${lvl}>${renderInlineMd(hMatch[2].trim())}</h${lvl}>`);
+        i++;
+        continue;
+      }
+
+      // GFM Table
+      if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        const headers = splitTableRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+          rows.push(splitTableRow(lines[i]));
+          i++;
+        }
+        const th = headers.map((h) => `<th>${renderInlineMd(h)}</th>`).join("");
+        const tb = rows
+          .map((r) => `<tr>${headers.map((_, ci) => `<td>${renderInlineMd(r[ci] || "")}</td>`).join("")}</tr>`)
+          .join("");
+        out.push(`<div class="md-table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`);
+        continue;
+      }
+
+      // Blockquote
+      if (/^\s*>\s?/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+          i++;
+        }
+        out.push(`<blockquote>${qLines.map((ql) => renderInlineMd(ql)).join("<br />")}</blockquote>`);
+        continue;
+      }
+
+      // Unordered / task list
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          const itemText = lines[i].replace(/^\s*[-*+]\s+/, "");
+          const task = itemText.match(/^\[([ xX])\]\s+([\s\S]*)$/);
+          if (task) {
+            const done = task[1].toLowerCase() === "x";
+            items.push(`<li class="md-task"><span class="md-check">${done ? "☑" : "☐"}</span><span>${renderInlineMd(task[2])}</span></li>`);
+          } else {
+            items.push(`<li>${renderInlineMd(itemText)}</li>`);
+          }
+          i++;
+        }
+        out.push(`<ul>${items.join("")}</ul>`);
+        continue;
+      }
+
+      // Ordered list
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+          i++;
+        }
+        out.push(`<ol>${items.join("")}</ol>`);
+        continue;
+      }
+
+      // Paragraph (accumulate consecutive plain lines)
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^\u0000BLOCK\d+\u0000$/.test(lines[i].trim()) &&
+        !/^(#{1,6})\s+/.test(lines[i]) &&
+        !/^\s*>\s?/.test(lines[i]) &&
+        !/^\s*[-*+]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i]) &&
+        !/^(?:[-*_]\s*){3,}$/.test(lines[i].trim()) &&
+        !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
+      ) {
+        pLines.push(renderInlineMd(lines[i]));
+        i++;
+      }
+      if (pLines.length) {
+        out.push(`<p>${pLines.join("<br />")}</p>`);
+      }
+    }
+
+    return out.join("");
+  }
+
+  function openMdPreviewModal(path, name, rawText) {
+    state.mdModalPath = path || "";
+    state.mdModalRaw = rawText || "";
+    $("mdPreviewTitle").textContent = name || "Markdown Document";
+    $("mdPreviewMeta").textContent = path || "Formatted Markdown";
+    $("mdPreviewBody").innerHTML = renderMarkdown(rawText || "");
+    $("mdOpenFileBtn").classList.toggle("hidden", !path);
+    $("mdPreviewBackdrop").classList.remove("hidden");
+  }
+
+  function setPendingAttachment(att) {
+    state.pendingAttach = att || null;
+    const strip = $("attachStrip");
+    if (!att) {
+      strip.classList.add("hidden");
+      $("attachStripThumb").classList.add("hidden");
+      $("attachStripThumb").innerHTML = "";
+      $("sendAsMdBtn").classList.add("hidden");
+      return;
+    }
+    $("attachStripName").textContent = att.name || "Attachment";
+    $("attachStripSub").textContent = att.sub || att.path || "Ready";
+    if (att.thumbUrl) {
+      $("attachStripThumb").innerHTML = `<img src="${att.thumbUrl}" alt="" />`;
+      $("attachStripThumb").classList.remove("hidden");
+    } else {
+      $("attachStripThumb").classList.add("hidden");
+      $("attachStripThumb").innerHTML = "";
+    }
+    const isMd = isMarkdownPath(att.name || att.path) || /\.txt$/i.test(att.name || att.path || "");
+    $("sendAsMdBtn").classList.toggle("hidden", !isMd);
+    strip.classList.remove("hidden");
   }
 
   function parseReactions(raw) {
@@ -1133,14 +1335,23 @@
       ? ""
       : `<div class="msg-avatar" style="color:${fg};background:${bg};">${avatarInner(m.isOutgoing ? (state.status.selfName || m.from) : m.from, false)}</div>`;
 
-    let receiptHtml = "";
+    let receiptCls = "";
+    let statusSubHtml = "";
     if (m.isOutgoing) {
-      if (m.seenDate || m.messageReadDate) {
-        receiptHtml = `<span class="receipt-tag seen" title="Seen ${esc(m.seenDate || m.messageReadDate)}">✓✓</span>`;
+      const seenRaw = m.seenDate || m.messageReadDate || "";
+      if (seenRaw) {
+        receiptCls = "receipt-seen";
+        const seenTime = seenRaw.includes(" ") ? formatClock(seenRaw.split(" ").pop()) : formatClock(seenRaw);
+        statusSubHtml = `<div class="msg-status-sub seen" title="Seen ${esc(seenRaw)}"><span class="st-pill-dot"></span><span>Seen ${esc(seenTime || seenRaw)}</span></div>`;
       } else if (m.isDelivered) {
-        receiptHtml = `<span class="receipt-tag" title="Delivered to recipient">✓✓</span>`;
+        receiptCls = "receipt-delivered";
+        statusSubHtml = `<div class="msg-status-sub delivered" title="Delivered to recipient"><span class="st-pill-dot"></span><span>Delivered</span></div>`;
       } else if (m.isServerDelivered) {
-        receiptHtml = `<span class="receipt-tag" title="Sent to server">✓</span>`;
+        receiptCls = "receipt-sent";
+        statusSubHtml = `<div class="msg-status-sub" title="Sent to server"><span class="st-pill-dot"></span><span>Sent</span></div>`;
+      } else {
+        receiptCls = "receipt-sending";
+        statusSubHtml = `<div class="msg-status-sub"><span class="st-pill-dot"></span><span>Sending…</span></div>`;
       }
     }
 
@@ -1149,7 +1360,6 @@
       : `<div class="msg-meta">
           <span class="msg-sender">${esc(m.isOutgoing ? "You" : m.from)}</span>
           <span>${esc(clock)}</span>
-          ${receiptHtml}
         </div>`;
 
     // Reply quote block: prefer loaded original message (for jump), fallback to embedded UsersMessages JSON quote
@@ -1180,7 +1390,7 @@
     const bodyHtml = isBuzzMsg
       ? `<div class="buzz-card"><span>⚡</span><span>BUZZ!</span></div>`
       : text
-        ? `<div class="msg-text">${linkifyEscaped(text)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
+        ? `<div class="msg-text md-body">${renderMarkdown(text)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
         : m.isVoiceCall
           ? `<div class="msg-text" style="color:var(--text-2);font-style:italic;">Voice call</div>`
           : "";
@@ -1203,6 +1413,16 @@
           </div>
           ${m.filePath ? `<button class="attach-btn" data-open-file="${esc(m.filePath)}">Open</button><button class="attach-btn" data-reveal-file="${esc(m.filePath)}">Show</button>` : ""}
         </div>`;
+      if (m.filePath && isMarkdownPath(fname || m.filePath)) {
+        fileHtml += `
+          <div class="md-file-preview" data-md-path="${esc(m.filePath)}" data-md-name="${esc(fname)}">
+            <div class="md-file-head">
+              <span>Markdown Preview · ${esc(fname)}</span>
+              <button type="button" class="attach-btn" data-md-expand="${esc(m.filePath)}" data-md-name="${esc(fname)}">Expand</button>
+            </div>
+            <div class="md-file-body md-body">Loading preview…</div>
+          </div>`;
+      }
     }
 
     // Parsed emoji reaction chips (clickable to add/toggle/remove)
@@ -1248,7 +1468,7 @@
         <div class="msg-col">
           ${metaHtml}
           <div class="bubble-row">
-            <div class="bubble">
+            <div class="bubble ${receiptCls}">
               ${replyHtml}
               ${subjectHtml}
               ${bodyHtml}
@@ -1263,6 +1483,7 @@
               <button class="mini-action" data-copy="${esc(text || m.fileName)}" title="Copy text">${ICONS.copy}</button>
             </div>
           </div>
+          ${statusSubHtml}
           ${reactionsHtml}
         </div>
       </div>`;
@@ -1359,6 +1580,31 @@
       } catch (_) {
         state.imageCache.set(p, "");
         img.closest(".img-preview-wrap")?.remove();
+      }
+    }
+    hydrateMarkdownPreviews();
+  }
+
+  async function hydrateMarkdownPreviews() {
+    const boxes = document.querySelectorAll(".md-file-preview[data-md-path]");
+    for (const box of boxes) {
+      if (box.dataset.mdLoaded === "1") continue;
+      box.dataset.mdLoaded = "1";
+      const p = box.dataset.mdPath;
+      const bodyEl = box.querySelector(".md-file-body");
+      if (!p || !bodyEl) continue;
+      if (state.mdCache.has(p)) {
+        const cached = state.mdCache.get(p);
+        bodyEl.innerHTML = cached ? renderMarkdown(cached) : `<span style="color:var(--text-3)">File not found on disk</span>`;
+        continue;
+      }
+      try {
+        const raw = await api().GetTextFileContent(p);
+        state.mdCache.set(p, raw);
+        bodyEl.innerHTML = renderMarkdown(raw);
+      } catch (err) {
+        state.mdCache.set(p, "");
+        bodyEl.innerHTML = `<span style="color:var(--text-3)">${esc(String(err).replace(/^Error:\s*/i, "") || "Preview unavailable")}</span>`;
       }
     }
   }
@@ -2142,6 +2388,33 @@
         return;
       }
 
+      const copyCodeBtn = e.target.closest("[data-copy-code]");
+      if (copyCodeBtn) {
+        navigator.clipboard?.writeText(copyCodeBtn.dataset.copyCode || "");
+        const prev = copyCodeBtn.textContent;
+        copyCodeBtn.textContent = "Copied";
+        setTimeout(() => (copyCodeBtn.textContent = prev), 1200);
+        return;
+      }
+
+      const mdExpand = e.target.closest("[data-md-expand]");
+      if (mdExpand) {
+        const p = mdExpand.dataset.mdExpand;
+        const name = mdExpand.dataset.mdName || "Markdown";
+        let raw = state.mdCache.get(p);
+        if (raw === undefined) {
+          try {
+            raw = await api().GetTextFileContent(p);
+            state.mdCache.set(p, raw);
+          } catch (err) {
+            showToast(String(err).replace(/^Error:\s*/i, ""), "error");
+            return;
+          }
+        }
+        openMdPreviewModal(p, name, raw || "");
+        return;
+      }
+
       const link = e.target.closest("a[data-ext-url]");
       if (link) {
         e.preventDefault();
@@ -2149,9 +2422,113 @@
       }
     };
 
+    // Markdown modal wiring
+    const closeMdModal = () => $("mdPreviewBackdrop").classList.add("hidden");
+    $("closeMdPreviewBtn").onclick = closeMdModal;
+    $("mdDoneBtn").onclick = closeMdModal;
+    $("mdPreviewBackdrop").onclick = (e) => {
+      if (e.target === $("mdPreviewBackdrop")) closeMdModal();
+    };
+    $("mdCopyRawBtn").onclick = () => {
+      navigator.clipboard?.writeText(state.mdModalRaw || "");
+      showToast("Raw Markdown copied", "success", 1600);
+    };
+    $("mdOpenFileBtn").onclick = () => {
+      if (state.mdModalPath) api()?.OpenFile(state.mdModalPath);
+    };
+
     // Composer wiring
-    $("sendBtn").onclick = () => executeSend("chat");
+    const handleSendAction = async () => {
+      const text = $("composerInput").value.trim();
+      if (!text && state.pendingAttach) {
+        const att = state.pendingAttach;
+        const isMd = isMarkdownPath(att.name || att.path) || /\.txt$/i.test(att.name || att.path || "");
+        await executeSend("file", isMd ? "__SEND_MD_CONTENT__" : "", att.path);
+        if (isMd) setPendingAttachment(null);
+        return;
+      }
+      await executeSend("chat");
+    };
+
+    $("sendBtn").onclick = handleSendAction;
     $("cancelReplyBtn").onclick = () => setReplyTarget(null);
+    $("clearAttachBtn").onclick = () => setPendingAttachment(null);
+    $("sendAsMdBtn").onclick = async () => {
+      if (!state.pendingAttach) return;
+      await executeSend("file", "__SEND_MD_CONTENT__", state.pendingAttach.path);
+      setPendingAttachment(null);
+    };
+
+    $("attachBtn").onclick = async () => {
+      try {
+        const path = await api().PickFileToSend();
+        if (!path) return;
+        const name = path.split(/[\\/]/).pop() || path;
+        let thumbUrl = "";
+        if (isImagePath(path)) {
+          try { thumbUrl = await api().GetImageDataURL(path); } catch (_) {}
+        }
+        setPendingAttachment({ path, name, thumbUrl, sub: path });
+      } catch (err) {
+        showToast(String(err).replace(/^Error:\s*/i, ""), "error");
+      }
+    };
+
+    // Clipboard paste support for images & files (Ctrl+V)
+    const handleClipboardFile = async (file) => {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = String(reader.result || "");
+        const comma = dataUrl.indexOf(",");
+        if (comma < 0) return;
+        const b64 = dataUrl.slice(comma + 1);
+        const fname = file.name || `clipboard_${Date.now()}.${(file.type.split("/")[1] || "png").replace("jpeg", "jpg")}`;
+        try {
+          const savedPath = await api().SavePastedFile(fname, b64);
+          const kb = Math.max(1, Math.round((file.size || 0) / 1024));
+          setPendingAttachment({
+            path: savedPath,
+            name: fname,
+            thumbUrl: file.type.startsWith("image/") ? dataUrl : "",
+            sub: `Pasted (${kb} KB)`,
+          });
+          showToast(`Attached ${fname} from clipboard`, "success", 2000);
+        } catch (err) {
+          showToast("Paste failed: " + String(err).replace(/^Error:\s*/i, ""), "error");
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+
+    $("composerInput").addEventListener("paste", (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) {
+            e.preventDefault();
+            handleClipboardFile(f);
+            return;
+          }
+        }
+      }
+    });
+
+    // Drag & drop files onto composer
+    const composerBox = $("composerBox");
+    composerBox.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      composerBox.classList.add("drag-over");
+    });
+    composerBox.addEventListener("dragleave", () => composerBox.classList.remove("drag-over"));
+    composerBox.addEventListener("drop", (e) => {
+      e.preventDefault();
+      composerBox.classList.remove("drag-over");
+      const f = e.dataTransfer?.files?.[0];
+      if (f) handleClipboardFile(f);
+    });
 
     $("composerInput").addEventListener("input", () => {
       const el = $("composerInput");
@@ -2162,7 +2539,7 @@
     $("composerInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        executeSend("chat");
+        handleSendAction();
       }
     });
 

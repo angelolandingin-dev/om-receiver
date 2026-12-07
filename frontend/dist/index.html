@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.5.0</span>
+        <span class="login-ver" id="loginVersionBadge">v0.5.1</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -162,7 +162,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.5.0</span>
+          <span id="versionBadge">v0.5.1</span>
           <span class="dot-sep">·</span>
           <span id="loadedMonthsLabel">—</span>
         </button>
@@ -251,10 +251,23 @@
           <button class="icon-btn" id="cancelReplyBtn" title="Cancel reply">✕</button>
         </div>
 
+        <div class="attach-strip hidden" id="attachStrip">
+          <div class="attach-strip-thumb hidden" id="attachStripThumb"></div>
+          <div class="attach-strip-info">
+            <span class="attach-strip-name" id="attachStripName"></span>
+            <span class="attach-strip-sub" id="attachStripSub"></span>
+          </div>
+          <button class="btn-ghost hidden" id="sendAsMdBtn" title="Send file contents as formatted Markdown message">Send as Markdown</button>
+          <button class="icon-btn" id="clearAttachBtn" title="Remove attachment">✕</button>
+        </div>
+
         <div class="popover hidden" id="presetPopover"></div>
 
-        <div class="composer-box">
+        <div class="composer-box" id="composerBox">
           <div class="composer-tools">
+            <button class="tool-btn" id="attachBtn" title="Attach file or paste image (Ctrl+V)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
             <button class="tool-btn" id="emojiComposerBtn" title="Insert emoji / emote">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
             </button>
@@ -647,6 +660,25 @@
       <div class="modal-foot">
         <button class="btn-ghost" id="openReleaseBtn">View on GitHub</button>
         <button class="btn-primary hidden" id="installUpdateBtn">Download &amp; Restart</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Markdown File Reader Modal -->
+  <div class="modal-backdrop hidden" id="mdPreviewBackdrop">
+    <div class="modal modal-md">
+      <div class="modal-head">
+        <div>
+          <h2 id="mdPreviewTitle">Markdown Preview</h2>
+          <p id="mdPreviewMeta">Document</p>
+        </div>
+        <button class="icon-btn" id="closeMdPreviewBtn">✕</button>
+      </div>
+      <div class="modal-body md-body md-modal-body" id="mdPreviewBody"></div>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="mdCopyRawBtn">Copy Raw Markdown</button>
+        <button class="btn-ghost" id="mdOpenFileBtn">Open File</button>
+        <button class="btn-primary" id="mdDoneBtn">Close</button>
       </div>
     </div>
   </div>

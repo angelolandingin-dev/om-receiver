@@ -831,7 +831,25 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 
 	if mode == "file" {
-		return SendResult{OK: false, Detail: "Standalone file transfer is coming next (text, buzz, reactions, and status are live)"}, fmt.Errorf("standalone file transfer not yet implemented")
+		clean := filepath.Clean(strings.TrimSpace(req.FilePath))
+		ext := strings.ToLower(filepath.Ext(clean))
+		if (ext == ".md" || ext == ".markdown" || ext == ".txt") && req.Message == "__SEND_MD_CONTENT__" {
+			data, err := os.ReadFile(clean)
+			if err != nil {
+				return SendResult{OK: false, Detail: "Failed to read file: " + err.Error()}, err
+			}
+			body := string(data)
+			if len(body) > 32000 {
+				body = body[:32000] + "\n\n...(truncated)"
+			}
+			msgID, err := client.SendChat(toJID, body, req.ReplyToID, isRoom)
+			if err != nil {
+				return SendResult{OK: false, Detail: err.Error()}, err
+			}
+			a.recordOutgoing(toJID, req.TargetName, body, msgID, req.ReplyToID, isRoom, selfName)
+			return SendResult{OK: true, Detail: "Sent Markdown content", Method: "xmpp"}, nil
+		}
+		return SendResult{OK: false, Detail: "Binary file upload over Output Messenger FileSocket is not yet captured; .md/.txt files can be sent as formatted Markdown"}, fmt.Errorf("binary file transfer requires OM FileSocket protocol capture")
 	}
 
 	msgID, err := client.SendChat(toJID, req.Message, req.ReplyToID, isRoom)
@@ -1015,6 +1033,51 @@ func (a *App) GetImageDataURL(filePath string) (string, error) {
 		return "", err
 	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
+func (a *App) GetTextFileContent(path string) (string, error) {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	info, err := os.Stat(clean)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("path is a directory")
+	}
+	if info.Size() > 256*1024 {
+		return "", fmt.Errorf("file too large for preview (>256 KB)")
+	}
+	data, err := os.ReadFile(clean)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func (a *App) SavePastedFile(fileName, dataBase64 string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dataBase64))
+	if err != nil {
+		return "", fmt.Errorf("invalid base64 data: %w", err)
+	}
+	if len(raw) == 0 {
+		return "", fmt.Errorf("empty pasted file")
+	}
+	if len(raw) > 25*1024*1024 {
+		return "", fmt.Errorf("pasted file exceeds 25 MB limit")
+	}
+	dir := filepath.Join(os.TempDir(), "outpost-attachments")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	safe := filepath.Base(strings.TrimSpace(fileName))
+	if safe == "" || safe == "." || safe == string(filepath.Separator) {
+		safe = "clipboard.png"
+	}
+	outPath := filepath.Join(dir, fmt.Sprintf("%d_%s", time.Now().UnixMilli(), safe))
+	if err := os.WriteFile(outPath, raw, 0o644); err != nil {
+		return "", err
+	}
+	return outPath, nil
 }
 
 func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs []string) int {
