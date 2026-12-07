@@ -15,47 +15,59 @@ import (
 )
 
 type StatusInfo struct {
-	Connected    bool   `json:"connected"`
-	ProfileDir   string `json:"profileDir"`
-	ActiveTable  string `json:"activeTable"`
-	MessageCount int    `json:"messageCount"`
-	LastSync     string `json:"lastSync"`
-	Error        string `json:"error"`
-	Version      string `json:"version"`
-	RepoURL      string `json:"repoUrl"`
+	Connected    bool     `json:"connected"`
+	ProfileDir   string   `json:"profileDir"`
+	ActiveTable  string   `json:"activeTable"`
+	MonthTables  []string `json:"monthTables"`
+	MessageCount int      `json:"messageCount"`
+	LastSync     string   `json:"lastSync"`
+	SelfName     string   `json:"selfName"`
+	Error        string   `json:"error"`
+	Version      string   `json:"version"`
+	RepoURL      string   `json:"repoUrl"`
 }
 
 type BootstrapData struct {
-	Status   StatusInfo  `json:"status"`
-	Config   AppConfig   `json:"config"`
-	Messages []Message   `json:"messages"`
-	Profiles []string    `json:"profiles"`
-	Update   *UpdateInfo `json:"update"`
+	Status         StatusInfo      `json:"status"`
+	Config         AppConfig       `json:"config"`
+	Messages       []Message       `json:"messages"`
+	Contacts       []Contact       `json:"contacts"`
+	Rooms          []Chatroom      `json:"rooms"`
+	Presets        []PresetMessage `json:"presets"`
+	CustomStatuses []CustomStatus  `json:"customStatuses"`
+	LocalState     LocalState      `json:"localState"`
+	Bridge         BridgeStatus    `json:"bridge"`
+	Profiles       []string        `json:"profiles"`
+	Update         *UpdateInfo     `json:"update"`
 }
 
 type App struct {
-	ctx        context.Context
-	mu         sync.RWMutex
-	stopCh     chan struct{}
-	config     AppConfig
-	profileDir string
-	meta       *MetadataCache
-	activeTbl  string
-	lastLogID  int64
-	lastFP     string
-	messages   []Message
-	status     StatusInfo
-	lastUpdate *UpdateInfo
+	ctx         context.Context
+	mu          sync.RWMutex
+	stopCh      chan struct{}
+	config      AppConfig
+	localState  LocalState
+	profileDir  string
+	meta        *MetadataCache
+	activeTbl   string
+	monthTables []string
+	lastLogID   int64
+	lastFP      string
+	messages    []Message
+	status      StatusInfo
+	lastUpdate  *UpdateInfo
 }
 
 func NewApp() *App {
 	cfg := loadConfig()
 	return &App{
-		config: cfg,
-		meta:   newMetadataCache(),
+		config:     cfg,
+		localState: loadLocalState(),
+		meta:       newMetadataCache(),
 		status: StatusInfo{
-			Version: AppVersion,
-			RepoURL: fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
+			Version:     AppVersion,
+			MonthTables: []string{},
+			RepoURL:     fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
 		},
 	}
 }
@@ -87,6 +99,7 @@ func (a *App) shutdown(ctx context.Context) {
 func (a *App) reloadAll() {
 	a.mu.Lock()
 	preferred := a.config.ProfileDir
+	starred := a.localState.Starred
 	a.mu.Unlock()
 
 	profileDir := resolveProfileDir(preferred)
@@ -96,19 +109,20 @@ func (a *App) reloadAll() {
 		a.mu.Lock()
 		a.profileDir = ""
 		a.status = StatusInfo{
-			Connected:  false,
-			ProfileDir: "",
-			LastSync:   nowStr,
-			Error:      "Output Messenger profile not found in %APPDATA%\\Output Messenger",
-			Version:    AppVersion,
-			RepoURL:    fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
+			Connected:   false,
+			ProfileDir:  "",
+			MonthTables: []string{},
+			LastSync:    nowStr,
+			Error:       "Output Messenger profile not found in %APPDATA%\\Output Messenger",
+			Version:     AppVersion,
+			RepoURL:     fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
 		}
 		a.mu.Unlock()
 		return
 	}
 
 	meta, _ := loadMetadataSnapshot(profileDir)
-	table, msgs, err := fetchInitialMessages(profileDir, meta, 500)
+	table, allTables, msgs, err := fetchInitialMessages(profileDir, meta, starred, 800)
 
 	a.mu.Lock()
 	a.profileDir = profileDir
@@ -117,18 +131,20 @@ func (a *App) reloadAll() {
 
 	if err != nil {
 		a.status = StatusInfo{
-			Connected:  false,
-			ProfileDir: profileDir,
-			LastSync:   nowStr,
-			Error:      err.Error(),
-			Version:    AppVersion,
-			RepoURL:    fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
+			Connected:   false,
+			ProfileDir:  profileDir,
+			MonthTables: []string{},
+			LastSync:    nowStr,
+			Error:       err.Error(),
+			Version:     AppVersion,
+			RepoURL:     fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
 		}
 		a.mu.Unlock()
 		return
 	}
 
 	a.activeTbl = table
+	a.monthTables = allTables
 	a.messages = msgs
 	a.lastLogID = 0
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -137,12 +153,15 @@ func (a *App) reloadAll() {
 			break
 		}
 	}
+	selfName := inferSelfName(msgs, meta)
 	a.status = StatusInfo{
 		Connected:    true,
 		ProfileDir:   profileDir,
 		ActiveTable:  table,
+		MonthTables:  allTables,
 		MessageCount: len(msgs),
 		LastSync:     nowStr,
+		SelfName:     selfName,
 		Version:      AppVersion,
 		RepoURL:      fmt.Sprintf("https://github.com/%s/%s", RepoOwner, RepoName),
 	}
@@ -156,7 +175,7 @@ func (a *App) reloadAll() {
 
 func (a *App) watchLoop() {
 	pollTicker := time.NewTicker(1 * time.Second)
-	metaTicker := time.NewTicker(60 * time.Second)
+	metaTicker := time.NewTicker(20 * time.Second)
 	defer pollTicker.Stop()
 	defer metaTicker.Stop()
 
@@ -172,7 +191,12 @@ func (a *App) watchLoop() {
 				if meta, err := loadMetadataSnapshot(dir); err == nil {
 					a.mu.Lock()
 					a.meta = meta
+					contacts := make([]Contact, len(meta.Contacts))
+					copy(contacts, meta.Contacts)
 					a.mu.Unlock()
+					if a.ctx != nil {
+						runtime.EventsEmit(a.ctx, "om:contacts", contacts)
+					}
 				}
 			}
 		case <-pollTicker.C:
@@ -188,6 +212,7 @@ func (a *App) pollOnce() {
 	table := a.activeTbl
 	lastID := a.lastLogID
 	meta := a.meta
+	starred := a.localState.Starred
 	connected := a.status.Connected
 	a.mu.RUnlock()
 
@@ -201,7 +226,7 @@ func (a *App) pollOnce() {
 		return
 	}
 
-	newTable, newMsgs, err := fetchNewMessages(dir, table, lastID, meta)
+	newTable, newMsgs, err := fetchNewMessages(dir, table, lastID, meta, starred)
 	if err != nil {
 		return
 	}
@@ -212,8 +237,8 @@ func (a *App) pollOnce() {
 	a.activeTbl = newTable
 	if len(newMsgs) > 0 {
 		a.messages = append(a.messages, newMsgs...)
-		if len(a.messages) > 800 {
-			a.messages = a.messages[len(a.messages)-800:]
+		if len(a.messages) > 2000 {
+			a.messages = a.messages[len(a.messages)-2000:]
 		}
 		a.lastLogID = newMsgs[len(newMsgs)-1].LogID
 	}
@@ -274,29 +299,222 @@ func (a *App) checkAndEmitUpdate() {
 
 func (a *App) GetBootstrap() BootstrapData {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-
 	msgs := make([]Message, len(a.messages))
 	copy(msgs, a.messages)
+
+	var contacts []Contact
+	var rooms []Chatroom
+	var presets []PresetMessage
+	var statuses []CustomStatus
+	if a.meta != nil {
+		contacts = append(contacts, a.meta.Contacts...)
+		rooms = append(rooms, a.meta.Rooms...)
+		presets = append(presets, a.meta.Presets...)
+		statuses = append(statuses, a.meta.CustomStatuses...)
+	}
+	presets = append(presets, a.localState.UserPresets...)
 
 	var upd *UpdateInfo
 	if a.lastUpdate != nil {
 		u := *a.lastUpdate
 		upd = &u
 	}
+	status := a.status
+	cfg := a.config
+	loc := a.localState
+	a.mu.RUnlock()
+
+	if contacts == nil {
+		contacts = []Contact{}
+	}
+	if rooms == nil {
+		rooms = []Chatroom{}
+	}
+	if presets == nil {
+		presets = []PresetMessage{}
+	}
+	if statuses == nil {
+		statuses = []CustomStatus{}
+	}
 
 	return BootstrapData{
-		Status:   a.status,
-		Config:   a.config,
-		Messages: msgs,
-		Profiles: listProfileDirs(),
-		Update:   upd,
+		Status:         status,
+		Config:         cfg,
+		Messages:       msgs,
+		Contacts:       contacts,
+		Rooms:          rooms,
+		Presets:        presets,
+		CustomStatuses: statuses,
+		LocalState:     loc,
+		Bridge:         queryBridgeStatus(),
+		Profiles:       listProfileDirs(),
+		Update:         upd,
 	}
 }
 
 func (a *App) RefreshNow() BootstrapData {
 	a.reloadAll()
 	return a.GetBootstrap()
+}
+
+func (a *App) LoadMonthArchive(tableName string) ([]Message, error) {
+	a.mu.RLock()
+	dir := a.profileDir
+	meta := a.meta
+	starred := a.localState.Starred
+	a.mu.RUnlock()
+	if dir == "" {
+		return nil, fmt.Errorf("profile directory not connected")
+	}
+	return fetchMonthTable(dir, tableName, meta, starred)
+}
+
+func (a *App) GetBridgeStatus() BridgeStatus {
+	return queryBridgeStatus()
+}
+
+func (a *App) SendMessage(targetName, message string, isRoom bool) error {
+	if err := bridgeSendViaUIA(targetName, message, isRoom); err != nil {
+		return err
+	}
+	// Trigger an immediate poll shortly after send so the new message appears quickly
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		a.pollOnce()
+	}()
+	return nil
+}
+
+func (a *App) SendBuzz(targetName string, isRoom bool) error {
+	return a.SendMessage(targetName, "/b", isRoom)
+}
+
+func (a *App) SendAcknowledgement(targetName, message string, isRoom bool) error {
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return fmt.Errorf("acknowledgement message is empty")
+	}
+	return a.SendMessage(targetName, "/ack "+msg, isRoom)
+}
+
+func (a *App) SetPresenceStatus(status string) error {
+	status = strings.TrimSpace(status)
+	if status == "" {
+		return fmt.Errorf("status is empty")
+	}
+	// /p changes presence status in Output Messenger when sent in any open chat
+	return bridgeSendViaUIA("", "/p "+status, false)
+}
+
+func (a *App) PickAndSendFile(targetName string, isRoom bool) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("window context unavailable")
+	}
+	filePath, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select file to send via Output Messenger",
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(filePath) == "" {
+		return "", nil
+	}
+	if err := bridgeSendFileViaUIA(targetName, filePath, isRoom); err != nil {
+		return "", err
+	}
+	return filepath.Base(filePath), nil
+}
+
+func (a *App) OpenInOfficialClient(targetName string) error {
+	return bridgeOpenOfficialWindow(targetName)
+}
+
+func (a *App) ToggleStarMessage(key string) (bool, error) {
+	a.mu.Lock()
+	if a.localState.Starred == nil {
+		a.localState.Starred = make(map[string]bool)
+	}
+	next := !a.localState.Starred[key]
+	if next {
+		a.localState.Starred[key] = true
+	} else {
+		delete(a.localState.Starred, key)
+	}
+	for i := range a.messages {
+		sk := a.messages[i].MessageID
+		if sk == "" {
+			sk = fmt.Sprintf("%s:%d", a.messages[i].Table, a.messages[i].LogID)
+		}
+		if sk == key {
+			a.messages[i].IsStarred = next
+		}
+	}
+	st := a.localState
+	a.mu.Unlock()
+	return next, saveLocalState(st)
+}
+
+func (a *App) TogglePinConvo(convoKey string) ([]string, error) {
+	a.mu.Lock()
+	idx := -1
+	for i, k := range a.localState.PinnedConv {
+		if k == convoKey {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		a.localState.PinnedConv = append(a.localState.PinnedConv[:idx], a.localState.PinnedConv[idx+1:]...)
+	} else {
+		a.localState.PinnedConv = append([]string{convoKey}, a.localState.PinnedConv...)
+	}
+	out := append([]string{}, a.localState.PinnedConv...)
+	st := a.localState
+	a.mu.Unlock()
+	return out, saveLocalState(st)
+}
+
+func (a *App) ToggleMuteConvo(convoKey string) ([]string, error) {
+	a.mu.Lock()
+	idx := -1
+	for i, k := range a.localState.MutedConv {
+		if k == convoKey {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		a.localState.MutedConv = append(a.localState.MutedConv[:idx], a.localState.MutedConv[idx+1:]...)
+	} else {
+		a.localState.MutedConv = append(a.localState.MutedConv, convoKey)
+	}
+	out := append([]string{}, a.localState.MutedConv...)
+	st := a.localState
+	a.mu.Unlock()
+	return out, saveLocalState(st)
+}
+
+func (a *App) SaveDraft(convoKey, draft string) error {
+	a.mu.Lock()
+	if a.localState.Drafts == nil {
+		a.localState.Drafts = make(map[string]string)
+	}
+	if strings.TrimSpace(draft) == "" {
+		delete(a.localState.Drafts, convoKey)
+	} else {
+		a.localState.Drafts[convoKey] = draft
+	}
+	st := a.localState
+	a.mu.Unlock()
+	return saveLocalState(st)
+}
+
+func (a *App) SaveUserPresets(presets []PresetMessage) ([]PresetMessage, error) {
+	a.mu.Lock()
+	a.localState.UserPresets = presets
+	st := a.localState
+	a.mu.Unlock()
+	return presets, saveLocalState(st)
 }
 
 func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
