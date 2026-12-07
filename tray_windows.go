@@ -158,6 +158,7 @@ var (
 	procSetClassLongPtrW        = modUser32.NewProc("SetClassLongPtrW")
 	procSetWindowPos            = modUser32.NewProc("SetWindowPos")
 	procGetSystemMetrics        = modUser32.NewProc("GetSystemMetrics")
+	procGetDpiForWindow         = modUser32.NewProc("GetDpiForWindow")
 	procFlashWindowEx           = modUser32.NewProc("FlashWindowEx")
 	procCreateIconFromResEx     = modUser32.NewProc("CreateIconFromResourceEx")
 	procDestroyIcon             = modUser32.NewProc("DestroyIcon")
@@ -540,8 +541,8 @@ func renderDynamicIconPNG(size int, theme, accentHex string) []byte {
 	ss := 4
 	w := size * ss
 	pxSize := 2.0 / float64(size)
-	aa := pxSize * 0.45
-	rimW := math.Max(pxSize*1.1, 0.035)
+	aa := pxSize * 0.35
+	rimW := math.Max(pxSize*1.0, 0.035)
 	ar, ag, ab := parseHexColor(accentHex)
 	r1, g1, b1, r2, g2, b2, isLight := themeTileRGB(theme)
 	// Slightly tint top-left tile surface with accent for depth
@@ -791,18 +792,6 @@ func findMainAppHWND(windowTitle string, excludeHWND uintptr) uintptr {
 }
 
 func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
-	bigSize := 48
-	if v, _, _ := procGetSystemMetrics.Call(11); v >= 24 && v <= 256 { // SM_CXICON
-		bigSize = int(v)
-	}
-	smSize := 16
-	if v, _, _ := procGetSystemMetrics.Call(49); v >= 16 && v <= 128 { // SM_CXSMICON
-		smSize = int(v)
-	}
-	hBig := createDynamicHIcon(bigSize, theme, accentHex)
-	hSm := createDynamicHIcon(smSize, theme, accentHex)
-	go syncInstalledICO(theme, accentHex)
-
 	var trayHWND uintptr
 	if tm != nil {
 		<-tm.ready
@@ -811,8 +800,22 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 		tm.mu.Unlock()
 	}
 
+	hwnd := findMainAppHWND(windowTitle, trayHWND)
+	dpi := 96
+	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 && d <= 480 {
+			dpi = int(d)
+		}
+	}
+	// Windows 11 taskbar renders icons at 24px * DPI/96 (24, 30, 36, 48) — match 1:1 to avoid bilinear downscaling
+	bigSize := int(math.Round(24.0 * float64(dpi) / 96.0))
+	smSize := int(math.Round(16.0 * float64(dpi) / 96.0))
+	hBig := createDynamicHIcon(bigSize, theme, accentHex)
+	hSm := createDynamicHIcon(smSize, theme, accentHex)
+	go syncInstalledICO(theme, accentHex)
+
 	// Update Windows Taskbar & Alt-Tab window icon immediately (WM_SETICON + class icon + frame refresh)
-	if hwnd := findMainAppHWND(windowTitle, trayHWND); hwnd != 0 {
+	if hwnd != 0 {
 		if hBig != 0 {
 			procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBig)
 			procSetClassLongPtrW.Call(hwnd, ^uintptr(13), hBig) // GCLP_HICON = -14
