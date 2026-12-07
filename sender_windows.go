@@ -426,6 +426,7 @@ $ErrorActionPreference = 'Stop'
 
 $target     = ($env:OM_TARGET + "").Trim()
 $targetKey  = ($env:OM_TARGET_KEY + "").Trim()
+$targetType = ($env:OM_TARGET_TYPE + "").Trim().ToLowerInvariant()
 $mode       = ($env:OM_MODE + "").Trim().ToLowerInvariant()
 $msgText    = $env:OM_MESSAGE
 $filePath   = $env:OM_FILE
@@ -608,8 +609,12 @@ $method = "bg-separate"
 
 if (-not $chatWin) {
     if ($target) {
-        [void](Open-ChatInBackground $mainWin $target)
-        Start-Sleep -Milliseconds 180
+        # Prefer Output Messenger's native ChatScriptHelper.OpenChatWindow(name) over UI search
+        $openRes = Invoke-OMWebExternal $topWins "OpenChatWindow" @($target)
+        if (-not $openRes.ok) {
+            [void](Open-ChatInBackground $mainWin $target)
+        }
+        Start-Sleep -Milliseconds 220
         $topWins = [Win32Bridge]::FindTopWindows($pids)
         $chatWin = Find-SeparateChatWin $topWins $target
     }
@@ -627,11 +632,21 @@ if ($mode -eq "open") {
     exit 0
 }
 
-$cMap = Build-ControlMap $chatWin.Hwnd @("txtSend", "picBuzz", "picAcknowledgment")
+$cMap = Build-ControlMap $chatWin.Hwnd @("txtSend", "picBuzz", "picMore", "picAcknowledgment")
 
 if ($mode -eq "buzz") {
+    if ($targetType -eq "room") {
+        @{ ok = $false; detail = "Buzz is only supported in Direct Messages, not chat rooms." } | ConvertTo-Json -Compress
+        exit 0
+    }
+    if (-not $cMap.ContainsKey("picBuzz") -and $cMap.ContainsKey("picMore")) {
+        # Buzz icon may live inside the collapsed More toolbar panel (_pnlMoreIcons)
+        [Win32Bridge]::ClickHwndCenter($cMap["picMore"].Hwnd, $false)
+        Start-Sleep -Milliseconds 180
+        $cMap = Build-ControlMap $chatWin.Hwnd @("txtSend", "picBuzz", "picMore", "picAcknowledgment")
+    }
     if (-not $cMap.ContainsKey("picBuzz")) {
-        @{ ok = $false; detail = "Could not locate picBuzz button in Output Messenger." } | ConvertTo-Json -Compress
+        @{ ok = $false; detail = "Could not locate picBuzz button in Output Messenger (ensure a DM chat is open or check Settings → Diagnose Bridge)." } | ConvertTo-Json -Compress
         exit 0
     }
     [Win32Bridge]::ClickHwndCenter($cMap["picBuzz"].Hwnd, $false)
@@ -699,7 +714,7 @@ $names = @()
 $found = @()
 $editLines = @()
 $ieCount = 0
-$wanted = @("txtSearch", "lblSearch", "dgvFilterUsers", "txtSend", "picBuzz", "picAcknowledgment", "txtPersonalmsg")
+$wanted = @("txtSearch", "lblSearch", "dgvFilterUsers", "txtSend", "picBuzz", "picMore", "picAcknowledgment", "txtPersonalmsg")
 foreach ($w in $topWins) {
     $t = ($w.Title + "").Trim()
     if ($w.Visible -or ($t.ToLowerInvariant() -like "*output messenger*")) {
@@ -733,6 +748,7 @@ func sendViaOutputMessenger(req SendRequest) (SendResult, error) {
 	env := []string{
 		"OM_TARGET=" + req.TargetName,
 		"OM_TARGET_KEY=" + req.TargetKey,
+		"OM_TARGET_TYPE=" + req.TargetType,
 		"OM_MODE=" + req.Mode,
 		"OM_MESSAGE=" + req.Message,
 		"OM_FILE=" + req.FilePath,
