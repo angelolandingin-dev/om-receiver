@@ -1103,6 +1103,15 @@ func (a *App) PickFileToSend() (string, error) {
 	})
 }
 
+func (a *App) PickFilesToSend() ([]string, error) {
+	if a.ctx == nil {
+		return nil, fmt.Errorf("window not ready")
+	}
+	return runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select files or images to send",
+	})
+}
+
 func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	normalizeConfig(&cfg)
 

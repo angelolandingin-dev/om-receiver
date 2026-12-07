@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.6.2</span>
+        <span class="login-ver" id="loginVersionBadge">v0.6.3</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -174,7 +174,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.6.2</span>
+          <span id="versionBadge">v0.6.3</span>
           <span class="dot-sep">·</span>
           <span id="loadedMonthsLabel">—</span>
         </button>
@@ -264,13 +264,11 @@
         </div>
 
         <div class="attach-strip hidden" id="attachStrip">
-          <div class="attach-strip-thumb hidden" id="attachStripThumb"></div>
-          <div class="attach-strip-info">
-            <span class="attach-strip-name" id="attachStripName"></span>
-            <span class="attach-strip-sub" id="attachStripSub"></span>
+          <div class="attach-queue" id="attachQueue"></div>
+          <div class="attach-strip-actions">
+            <button class="btn-ghost hidden" id="sendAsMdBtn" title="Send file contents as formatted Markdown message">Send as Markdown</button>
+            <button class="icon-btn" id="clearAttachBtn" title="Clear all attachments">✕</button>
           </div>
-          <button class="btn-ghost hidden" id="sendAsMdBtn" title="Send file contents as formatted Markdown message">Send as Markdown</button>
-          <button class="icon-btn" id="clearAttachBtn" title="Remove attachment">✕</button>
         </div>
 
         <div class="popover hidden" id="presetPopover"></div>

@@ -2830,7 +2830,7 @@ html[data-theme="light"] .md-body code.md-inline-code {
 .attach-strip {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 7px 10px;
   margin-bottom: 6px;
   background: var(--bg-surface);
@@ -2838,31 +2838,56 @@ html[data-theme="light"] .md-body code.md-inline-code {
   border-radius: 10px;
 }
 
-.attach-strip-thumb {
-  width: 40px;
-  height: 40px;
-  border-radius: 7px;
+.attach-queue {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 5px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  max-width: 220px;
+  flex-shrink: 0;
+}
+
+.attach-chip-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
   overflow: hidden;
   flex-shrink: 0;
   border: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
 }
 
-.attach-strip-thumb img {
+.attach-chip-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 
-.attach-strip-info {
-  flex: 1;
+.attach-chip-info {
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
-.attach-strip-name {
-  font-size: 12.5px;
+.attach-chip-name {
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-1);
   overflow: hidden;
@@ -2870,9 +2895,34 @@ html[data-theme="light"] .md-body code.md-inline-code {
   white-space: nowrap;
 }
 
-.attach-strip-sub {
+.attach-chip-sub {
+  font-size: 10.5px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-chip-rm {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
   font-size: 11px;
   color: var(--text-3);
+  flex-shrink: 0;
+}
+.attach-chip-rm:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+.attach-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .composer-box.drag-over {

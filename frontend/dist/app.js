@@ -147,7 +147,7 @@
     freshIds: new Set(),
     imageCache: new Map(),
     mdCache: new Map(),
-    pendingAttach: null,
+    pendingAttaches: [],
     mdModalRaw: "",
     mdModalPath: "",
     pendingNewInView: 0,
@@ -550,28 +550,47 @@
     $("mdPreviewBackdrop").classList.remove("hidden");
   }
 
-  function setPendingAttachment(att) {
-    state.pendingAttach = att || null;
+  function renderAttachQueue() {
+    const list = state.pendingAttaches || [];
     const strip = $("attachStrip");
-    if (!att) {
+    if (!list.length) {
       strip.classList.add("hidden");
-      $("attachStripThumb").classList.add("hidden");
-      $("attachStripThumb").innerHTML = "";
+      $("attachQueue").innerHTML = "";
       $("sendAsMdBtn").classList.add("hidden");
       return;
     }
-    $("attachStripName").textContent = att.name || "Attachment";
-    $("attachStripSub").textContent = att.sub || att.path || "Ready";
-    if (att.thumbUrl) {
-      $("attachStripThumb").innerHTML = `<img src="${att.thumbUrl}" alt="" />`;
-      $("attachStripThumb").classList.remove("hidden");
-    } else {
-      $("attachStripThumb").classList.add("hidden");
-      $("attachStripThumb").innerHTML = "";
-    }
-    const isMd = isMarkdownPath(att.name || att.path) || /\.txt$/i.test(att.name || att.path || "");
-    $("sendAsMdBtn").classList.toggle("hidden", !isMd);
+    $("attachQueue").innerHTML = list
+      .map(
+        (att, idx) => `
+          <div class="attach-chip" data-att-idx="${idx}">
+            <div class="attach-chip-thumb">
+              ${att.thumbUrl ? `<img src="${att.thumbUrl}" alt="" />` : ICONS.file}
+            </div>
+            <div class="attach-chip-info">
+              <span class="attach-chip-name" title="${esc(att.name)}">${esc(att.name)}</span>
+              <span class="attach-chip-sub">${esc(att.sub || "Ready")}</span>
+            </div>
+            <button type="button" class="attach-chip-rm" data-att-rm="${idx}" title="Remove">✕</button>
+          </div>`
+      )
+      .join("");
+    const singleMd =
+      list.length === 1 &&
+      (isMarkdownPath(list[0].name || list[0].path) || /\.txt$/i.test(list[0].name || list[0].path || ""));
+    $("sendAsMdBtn").classList.toggle("hidden", !singleMd);
     strip.classList.remove("hidden");
+  }
+
+  function addPendingAttachment(att) {
+    if (!att || !att.path) return;
+    if (state.pendingAttaches.some((x) => x.path === att.path)) return;
+    state.pendingAttaches.push(att);
+    renderAttachQueue();
+  }
+
+  function clearPendingAttachments() {
+    state.pendingAttaches = [];
+    renderAttachQueue();
   }
 
   function parseReactions(raw) {
@@ -2560,10 +2579,18 @@
     // Composer wiring
     const handleSendAction = async () => {
       const text = $("composerInput").value.trim();
-      if (state.pendingAttach) {
-        const att = state.pendingAttach;
-        await executeSend("file", "", att.path);
-        setPendingAttachment(null);
+      if (state.pendingAttaches.length > 0) {
+        const queue = [...state.pendingAttaches];
+        const total = queue.length;
+        for (let i = 0; i < queue.length; i++) {
+          const att = queue[i];
+          if (total > 1) {
+            showToast(`Sending ${i + 1}/${total}: ${att.name}…`, "", 2000);
+          }
+          await executeSend("file", "", att.path);
+          state.pendingAttaches = state.pendingAttaches.filter((x) => x.path !== att.path);
+          renderAttachQueue();
+        }
         if (text) {
           await executeSend("chat", text);
         }
@@ -2574,30 +2601,42 @@
 
     $("sendBtn").onclick = handleSendAction;
     $("cancelReplyBtn").onclick = () => setReplyTarget(null);
-    $("clearAttachBtn").onclick = () => setPendingAttachment(null);
+    $("clearAttachBtn").onclick = () => clearPendingAttachments();
+    $("attachQueue").onclick = (e) => {
+      const rm = e.target.closest("[data-att-rm]");
+      if (!rm) return;
+      const idx = Number(rm.dataset.attRm);
+      if (!isNaN(idx)) {
+        state.pendingAttaches.splice(idx, 1);
+        renderAttachQueue();
+      }
+    };
     $("sendAsMdBtn").onclick = async () => {
-      if (!state.pendingAttach) return;
-      await executeSend("file", "__SEND_MD_CONTENT__", state.pendingAttach.path);
-      setPendingAttachment(null);
+      if (state.pendingAttaches.length !== 1) return;
+      const att = state.pendingAttaches[0];
+      await executeSend("file", "__SEND_MD_CONTENT__", att.path);
+      clearPendingAttachments();
     };
 
     $("attachBtn").onclick = async () => {
       try {
-        const path = await api().PickFileToSend();
-        if (!path) return;
-        const name = path.split(/[\\/]/).pop() || path;
-        let thumbUrl = "";
-        if (isImagePath(path)) {
-          try { thumbUrl = await api().GetImageDataURL(path); } catch (_) {}
+        const paths = await api().PickFilesToSend();
+        if (!paths || !paths.length) return;
+        for (const path of paths) {
+          const name = path.split(/[\\/]/).pop() || path;
+          let thumbUrl = "";
+          if (isImagePath(path)) {
+            try { thumbUrl = await api().GetImageDataURL(path); } catch (_) {}
+          }
+          addPendingAttachment({ path, name, thumbUrl, sub: "File" });
         }
-        setPendingAttachment({ path, name, thumbUrl, sub: path });
       } catch (err) {
         showToast(String(err).replace(/^Error:\s*/i, ""), "error");
       }
     };
 
-    // Clipboard paste support for images & files (Ctrl+V)
-    const handleClipboardFile = async (file) => {
+    // Clipboard paste support for multiple images & files (Ctrl+V)
+    const handleClipboardFile = (file) => {
       if (!file) return;
       const reader = new FileReader();
       reader.onload = async () => {
@@ -2609,13 +2648,13 @@
         try {
           const savedPath = await api().SavePastedFile(fname, b64);
           const kb = Math.max(1, Math.round((file.size || 0) / 1024));
-          setPendingAttachment({
+          addPendingAttachment({
             path: savedPath,
             name: fname,
             thumbUrl: file.type.startsWith("image/") ? dataUrl : "",
-            sub: `Pasted (${kb} KB)`,
+            sub: `${kb} KB`,
           });
-          showToast(`Attached ${fname} from clipboard`, "success", 2000);
+          showToast(`Added ${fname} (${state.pendingAttaches.length} queued)`, "success", 1800);
         } catch (err) {
           showToast("Paste failed: " + String(err).replace(/^Error:\s*/i, ""), "error");
         }
@@ -2626,19 +2665,20 @@
     $("composerInput").addEventListener("paste", (e) => {
       const items = e.clipboardData?.items;
       if (!items) return;
+      const files = [];
       for (const item of items) {
         if (item.kind === "file") {
           const f = item.getAsFile();
-          if (f) {
-            e.preventDefault();
-            handleClipboardFile(f);
-            return;
-          }
+          if (f) files.push(f);
         }
+      }
+      if (files.length) {
+        e.preventDefault();
+        for (const f of files) handleClipboardFile(f);
       }
     });
 
-    // Drag & drop files onto composer
+    // Drag & drop multiple files/images onto composer
     const composerBox = $("composerBox");
     composerBox.addEventListener("dragover", (e) => {
       e.preventDefault();
@@ -2648,8 +2688,8 @@
     composerBox.addEventListener("drop", (e) => {
       e.preventDefault();
       composerBox.classList.remove("drag-over");
-      const f = e.dataTransfer?.files?.[0];
-      if (f) handleClipboardFile(f);
+      const files = Array.from(e.dataTransfer?.files || []);
+      for (const f of files) handleClipboardFile(f);
     });
 
     $("composerInput").addEventListener("input", () => {
