@@ -1,0 +1,15 @@
+# Binaries & build outputs
+dist/
+build/bin/
+*.exe
+*.exe.old
+*.exe.new
+*.db3
+*.db3-wal
+*.db3-shm
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

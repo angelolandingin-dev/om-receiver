@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en" data-theme="midnight" data-density="comfortable">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OM Receiver</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="titlebar">
+    <div class="titlebar-left">
+      <span class="status-dot" id="statusDot" title="Disconnected"></span>
+      <span class="brand">OM Receiver</span>
+      <span class="pill muted" id="versionBadge">v0.1.0</span>
+      <span class="pill subtle" id="tableBadge">No table</span>
+    </div>
+
+    <div class="titlebar-actions">
+      <button class="pill update-pill hidden" id="updatePill" title="New version available">
+        Update available
+      </button>
+      <button class="icon-btn" id="refreshBtn" title="Reload messages from OMLog.db3">↻</button>
+      <button class="icon-btn" id="checkUpdateBtn" title="Check for GitHub Release updates">⬇</button>
+      <button class="icon-btn" id="settingsBtn" title="Customize & Settings">⚙</button>
+      <div class="win-controls">
+        <button class="win-btn" id="minBtn" title="Minimize">—</button>
+        <button class="win-btn" id="maxBtn" title="Maximize">□</button>
+        <button class="win-btn close" id="closeBtn" title="Close">✕</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-section">
+        <div class="section-label">Views</div>
+        <button class="nav-btn active" data-view="all">
+          <span>All Messages</span>
+          <span class="count" id="countAll">0</span>
+        </button>
+        <button class="nav-btn" data-view="direct">
+          <span>Direct Chats</span>
+          <span class="count" id="countDirect">0</span>
+        </button>
+        <button class="nav-btn" data-view="rooms">
+          <span>Rooms & Groups</span>
+          <span class="count" id="countRooms">0</span>
+        </button>
+        <button class="nav-btn" data-view="announcements">
+          <span>Announcements</span>
+          <span class="count" id="countAnn">0</span>
+        </button>
+        <button class="nav-btn" data-view="files">
+          <span>Files</span>
+          <span class="count" id="countFiles">0</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">Message Types</div>
+        <div class="type-chips" id="typeChips"></div>
+      </div>
+
+      <div class="sidebar-section grow">
+        <div class="section-label">Recent Conversations</div>
+        <div class="convo-list" id="convoList"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="footer-status" id="footerStatus">Connecting...</div>
+      </div>
+    </aside>
+
+    <main class="main-pane">
+      <div class="toolbar">
+        <input type="search" id="searchInput" placeholder="Search messages, senders, rooms, files..." />
+        <button class="btn ghost" id="clearFiltersBtn">Clear filters</button>
+        <button class="btn ghost" id="soundToggleBtn">Sound: On</button>
+      </div>
+
+      <div class="error-banner hidden" id="errorBanner"></div>
+
+      <section class="feed" id="feed"></section>
+    </main>
+  </div>
+
+  <div class="drawer-backdrop hidden" id="settingsBackdrop">
+    <div class="drawer">
+      <div class="drawer-header">
+        <h2>Customize & Settings</h2>
+        <button class="icon-btn" id="closeSettingsBtn">✕</button>
+      </div>
+
+      <div class="drawer-body">
+        <div class="field">
+          <label>Theme</label>
+          <div class="segmented" id="themePicker">
+            <button data-theme-val="midnight">Midnight</button>
+            <button data-theme-val="slate">Slate</button>
+            <button data-theme-val="nord">Nord</button>
+            <button data-theme-val="light">Light</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Accent Color</label>
+          <div class="color-row">
+            <input type="color" id="accentInput" value="#5b9cf6" />
+            <div class="swatches" id="accentSwatches">
+              <button data-color="#5b9cf6" style="background:#5b9cf6"></button>
+              <button data-color="#22c55e" style="background:#22c55e"></button>
+              <button data-color="#a855f7" style="background:#a855f7"></button>
+              <button data-color="#f59e0b" style="background:#f59e0b"></button>
+              <button data-color="#f43f5e" style="background:#f43f5e"></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Density</label>
+          <div class="segmented" id="densityPicker">
+            <button data-density-val="comfortable">Comfortable</button>
+            <button data-density-val="compact">Compact</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Font Size: <span id="fontSizeVal">14px</span></label>
+          <input type="range" id="fontSizeRange" min="12" max="18" step="1" value="14" />
+        </div>
+
+        <div class="field row">
+          <label for="alwaysOnTopToggle">Always on top</label>
+          <input type="checkbox" id="alwaysOnTopToggle" />
+        </div>
+
+        <div class="field row">
+          <label for="soundSettingToggle">Chime on new messages</label>
+          <div class="inline-actions">
+            <button class="btn small ghost" id="testSoundBtn">Test</button>
+            <input type="checkbox" id="soundSettingToggle" checked />
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Alert only on message types (comma-separated, blank = all)</label>
+          <input type="text" id="alertTypesInput" placeholder="e.g. R  (leave empty for all)" />
+        </div>
+
+        <div class="field">
+          <label>Output Messenger Profile Directory</label>
+          <select id="profileSelect"></select>
+          <input type="text" id="profileCustomInput" placeholder="Or paste custom profile folder path..." />
+        </div>
+
+        <div class="field row">
+          <label for="autoUpdateToggle">Auto-check GitHub Releases</label>
+          <input type="checkbox" id="autoUpdateToggle" checked />
+        </div>
+      </div>
+
+      <div class="drawer-footer">
+        <button class="btn primary" id="saveSettingsBtn">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="updateBackdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="updateTitle">Check for Updates</h2>
+        <button class="icon-btn" id="closeUpdateBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="update-meta" id="updateMeta"></div>
+        <div class="changelog" id="updateNotes"></div>
+        <div class="progress-wrap hidden" id="updateProgressWrap">
+          <div class="progress-bar"><div class="progress-fill" id="updateProgressFill"></div></div>
+          <div class="progress-label" id="updateProgressLabel">Downloading...</div>
+        </div>
+        <div class="update-error hidden" id="updateError"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn ghost" id="openReleaseBtn">View on GitHub</button>
+        <button class="btn primary hidden" id="installUpdateBtn">Download &amp; Restart</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

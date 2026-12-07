@@ -1,0 +1,11 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "om-receiver",
+  "outputfilename": "om-receiver",
+  "frontend:dir": "frontend",
+  "frontend:build": "",
+  "frontend:install": "",
+  "author": {
+    "name": "angelolandingin-dev"
+  }
+}

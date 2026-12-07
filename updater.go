@@ -1,0 +1,250 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+type UpdateInfo struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	ReleaseURL     string `json:"releaseUrl"`
+	DownloadURL    string `json:"downloadUrl"`
+	AssetName      string `json:"assetName"`
+	AssetSize      int64  `json:"assetSize"`
+	ReleaseNotes   string `json:"releaseNotes"`
+	PublishedAt    string `json:"publishedAt"`
+	CheckedAt      string `json:"checkedAt"`
+	Error          string `json:"error"`
+}
+
+type githubRelease struct {
+	TagName     string `json:"tag_name"`
+	HTMLURL     string `json:"html_url"`
+	Body        string `json:"body"`
+	PublishedAt string `json:"published_at"`
+	Assets      []struct {
+		Name               string `json:"name"`
+		Size               int64  `json:"size"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+	} `json:"assets"`
+}
+
+func parseSemver(v string) [3]int {
+	v = strings.TrimSpace(strings.TrimPrefix(v, "v"))
+	if idx := strings.IndexAny(v, "-+"); idx != -1 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	var out [3]int
+	for i := 0; i < 3 && i < len(parts); i++ {
+		n, _ := strconv.Atoi(parts[i])
+		out[i] = n
+	}
+	return out
+}
+
+func isNewerVersion(latest, current string) bool {
+	l := parseSemver(latest)
+	c := parseSemver(current)
+	for i := 0; i < 3; i++ {
+		if l[i] != c[i] {
+			return l[i] > c[i]
+		}
+	}
+	return false
+}
+
+func fetchLatestReleaseInfo() UpdateInfo {
+	info := UpdateInfo{
+		CurrentVersion: strings.TrimPrefix(AppVersion, "v"),
+		CheckedAt:      time.Now().Format(time.RFC3339),
+		ReleaseURL:     fmt.Sprintf("https://github.com/%s/%s/releases", RepoOwner, RepoName),
+	}
+
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", RepoOwner, RepoName)
+	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", fmt.Sprintf("om-receiver/%s", AppVersion))
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		info.Error = fmt.Sprintf("update check failed: %v", err)
+		return info
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		info.LatestVersion = info.CurrentVersion
+		return info
+	}
+	if resp.StatusCode != http.StatusOK {
+		info.Error = fmt.Sprintf("GitHub API returned status %d", resp.StatusCode)
+		return info
+	}
+
+	var rel githubRelease
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		info.Error = fmt.Sprintf("failed to decode release: %v", err)
+		return info
+	}
+
+	info.LatestVersion = strings.TrimPrefix(rel.TagName, "v")
+	info.ReleaseURL = rel.HTMLURL
+	info.ReleaseNotes = rel.Body
+	info.PublishedAt = rel.PublishedAt
+	info.HasUpdate = isNewerVersion(info.LatestVersion, info.CurrentVersion)
+
+	for _, asset := range rel.Assets {
+		lower := strings.ToLower(asset.Name)
+		if strings.HasSuffix(lower, ".exe") {
+			info.DownloadURL = asset.BrowserDownloadURL
+			info.AssetName = asset.Name
+			info.AssetSize = asset.Size
+			if strings.Contains(lower, "amd64") || strings.Contains(lower, "windows") {
+				break
+			}
+		}
+	}
+
+	return info
+}
+
+func cleanupOldBinary() {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	_ = os.Remove(exePath + ".old")
+	_ = os.Remove(exePath + ".new")
+}
+
+func downloadAndApplyUpdate(ctx context.Context, downloadURL string) error {
+	if !strings.HasPrefix(downloadURL, "https://github.com/") &&
+		!strings.HasPrefix(downloadURL, "https://objects.githubusercontent.com/") {
+		return errors.New("refusing to download update from untrusted host")
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("cannot locate current executable: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", fmt.Sprintf("om-receiver/%s", AppVersion))
+
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("download failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+	}
+
+	newPath := exePath + ".new"
+	oldPath := exePath + ".old"
+	_ = os.Remove(newPath)
+
+	out, err := os.Create(newPath)
+	if err != nil {
+		return fmt.Errorf("cannot write update file (try moving exe to a writable folder): %w", err)
+	}
+
+	total := resp.ContentLength
+	var downloaded int64
+	buf := make([]byte, 32*1024)
+	lastPct := -1
+
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
+				out.Close()
+				_ = os.Remove(newPath)
+				return fmt.Errorf("write error: %w", writeErr)
+			}
+			downloaded += int64(n)
+			if total > 0 && ctx != nil {
+				pct := int(downloaded * 100 / total)
+				if pct != lastPct {
+					lastPct = pct
+					runtime.EventsEmit(ctx, "update:progress", map[string]any{
+						"percent":    pct,
+						"downloaded": downloaded,
+						"total":      total,
+					})
+				}
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			out.Close()
+			_ = os.Remove(newPath)
+			return fmt.Errorf("stream interrupted: %w", readErr)
+		}
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(newPath)
+		return err
+	}
+
+	f, err := os.Open(newPath)
+	if err != nil {
+		return err
+	}
+	magic := make([]byte, 2)
+	_, readErr := io.ReadFull(f, magic)
+	f.Close()
+	if readErr != nil || magic[0] != 'M' || magic[1] != 'Z' {
+		_ = os.Remove(newPath)
+		return errors.New("downloaded file is not a valid Windows executable")
+	}
+
+	_ = os.Remove(oldPath)
+	if err := os.Rename(exePath, oldPath); err != nil {
+		_ = os.Remove(newPath)
+		return fmt.Errorf("could not swap current binary: %w", err)
+	}
+	if err := os.Rename(newPath, exePath); err != nil {
+		_ = os.Rename(oldPath, exePath)
+		return fmt.Errorf("could not install new binary: %w", err)
+	}
+
+	cmd := exec.Command(exePath)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("updated successfully, please reopen manually: %w", err)
+	}
+
+	if ctx != nil {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			runtime.Quit(ctx)
+		}()
+	}
+	return nil
+}
