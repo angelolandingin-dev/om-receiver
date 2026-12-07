@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,19 @@ type BridgeDiagnostics struct {
 	Details      string   `json:"details"`
 }
 
+func resolvePowerShellExe() string {
+	// OutputMessenger.exe is 32-bit (x86); matching 32-bit PowerShell avoids cross-bitness WinForms UIA issues.
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	wow := filepath.Join(sysRoot, "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe")
+	if _, err := os.Stat(wow); err == nil {
+		return wow
+	}
+	return "powershell.exe"
+}
+
 func runHiddenPowerShell(script string, extraEnv []string) (string, error) {
 	tmpFile, err := os.CreateTemp("", "om-bridge-*.ps1")
 	if err != nil {
@@ -58,7 +72,7 @@ func runHiddenPowerShell(script string, extraEnv []string) (string, error) {
 
 	cmd := exec.CommandContext(
 		ctx,
-		"powershell.exe",
+		resolvePowerShellExe(),
 		"-NoProfile",
 		"-NonInteractive",
 		"-ExecutionPolicy", "Bypass",
@@ -116,8 +130,7 @@ public class Win32Bridge {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
-    [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
 
@@ -130,6 +143,7 @@ public class Win32Bridge {
         public string Title;
         public bool Visible;
         public bool Enabled;
+        public bool ReadOnly;
         public int Left, Top, Right, Bottom;
         public int Width { get { return Right - Left; } }
         public int Height { get { return Bottom - Top; } }
@@ -163,7 +177,7 @@ public class Win32Bridge {
         return result;
     }
 
-    public static List<WinInfo> EnumWinFormsChildren(IntPtr parent) {
+    public static List<WinInfo> EnumAllChildren(IntPtr parent) {
         var result = new List<WinInfo>();
         EnumChildWindows(parent, (hWnd, lParam) => {
             var sbCls = new StringBuilder(128);
@@ -173,15 +187,16 @@ public class Win32Bridge {
             if (cls == "Internet Explorer_Server" || cls == "Shell Embedding" || cls == "Shell DocObject View") {
                 return true;
             }
-            if (cls.StartsWith("WindowsForms10.")) {
-                RECT r;
-                GetWindowRect(hWnd, out r);
-                result.Add(new WinInfo {
-                    Hwnd = hWnd, ClassName = cls, Title = "",
-                    Visible = IsWindowVisible(hWnd), Enabled = IsWindowEnabled(hWnd),
-                    Left = r.Left, Top = r.Top, Right = r.Right, Bottom = r.Bottom
-                });
-            }
+            RECT r;
+            GetWindowRect(hWnd, out r);
+            int style = GetWindowLong(hWnd, -16); // GWL_STYLE
+            bool isReadOnly = (cls.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0) && ((style & 0x0800) != 0);
+            result.Add(new WinInfo {
+                Hwnd = hWnd, ClassName = cls, Title = "",
+                Visible = IsWindowVisible(hWnd), Enabled = IsWindowEnabled(hWnd),
+                ReadOnly = isReadOnly,
+                Left = r.Left, Top = r.Top, Right = r.Right, Bottom = r.Bottom
+            });
             return true;
         }, IntPtr.Zero);
         return result;
@@ -222,17 +237,74 @@ function Build-ControlMap([IntPtr]$parentHwnd, [string[]]$wantedIds) {
     $map = @{}
     $wanted = @{}
     foreach ($id in $wantedIds) { $wanted[$id] = $true }
-    $children = [Win32Bridge]::EnumWinFormsChildren($parentHwnd)
+    $children = [Win32Bridge]::EnumAllChildren($parentHwnd)
     foreach ($c in $children) {
         $aid = Get-ControlAutoId $c.Hwnd
         if ($aid -and $wanted.ContainsKey($aid)) {
-            # Prefer visible + enabled match if multiple exist
             if (-not $map.ContainsKey($aid) -or ($c.Visible -and $c.Enabled -and -not $map[$aid].Visible)) {
                 $map[$aid] = $c
             }
         }
     }
     return $map
+}
+
+function Find-EditControls([IntPtr]$parentHwnd) {
+    $edits = @()
+    $children = [Win32Bridge]::EnumAllChildren($parentHwnd)
+    foreach ($c in $children) {
+        if ($c.ClassName -match 'EDIT' -and $c.Visible -and $c.Enabled -and -not $c.ReadOnly -and $c.Width -ge 40 -and $c.Height -ge 12) {
+            $aid = Get-ControlAutoId $c.Hwnd
+            $edits += [PSCustomObject]@{
+                Info   = $c
+                AutoId = $aid
+                Left   = $c.Left
+                Top    = $c.Top
+                Right  = $c.Right
+                Bottom = $c.Bottom
+                Width  = $c.Width
+                Height = $c.Height
+            }
+        }
+    }
+    return $edits
+}
+
+function Pick-TxtSend($win) {
+    $edits = @(Find-EditControls $win.Hwnd)
+    foreach ($e in $edits) {
+        if ($e.AutoId -eq "txtSend") { return $e.Info }
+    }
+    # Geometric fallback: lowest wide editable box (skipping top-left search/status boxes)
+    $candidates = @($edits | Where-Object {
+        $_.AutoId -notin @("txtSearch", "txtPersonalmsg", "txtSearchLog", "txtCmdArgTooltip") -and
+        $_.Width -ge 100 -and
+        $_.Bottom -ge ($win.Top + [int]($win.Height * 0.45))
+    })
+    if ($candidates.Count -eq 0) {
+        $candidates = @($edits | Where-Object { $_.AutoId -notin @("txtSearch", "txtPersonalmsg", "txtSearchLog") })
+    }
+    if ($candidates.Count -gt 0) {
+        return ($candidates | Sort-Object Bottom, Width -Descending | Select-Object -First 1).Info
+    }
+    return $null
+}
+
+function Pick-TxtSearch($win) {
+    $edits = @(Find-EditControls $win.Hwnd)
+    foreach ($e in $edits) {
+        if ($e.AutoId -eq "txtSearch") { return $e.Info }
+    }
+    # Geometric fallback: top-left sidebar edit box
+    $candidates = @($edits | Where-Object {
+        $_.AutoId -notin @("txtSend", "txtPersonalmsg", "txtSearchLog") -and
+        $_.Top -le ($win.Top + 260) -and
+        $_.Left -le ($win.Left + 420)
+    })
+    if ($candidates.Count -gt 0) {
+        return ($candidates | Sort-Object Top | Select-Object -First 1).Info
+    }
+    return $null
 }
 `
 
@@ -268,12 +340,14 @@ function Restore-Caller {
     } catch {}
 }
 
-function Focus-EditHwnd([IntPtr]$hwnd) {
+function Focus-EditCtrl($ctrl) {
     try {
-        $el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        $el = [System.Windows.Automation.AutomationElement]::FromHandle($ctrl.Hwnd)
         if ($el) { $el.SetFocus(); return }
     } catch {}
-    [Win32Bridge]::ClickHwndCenter($hwnd)
+    $cx = [int]($ctrl.Left + ($ctrl.Width / 2))
+    $cy = [int]($ctrl.Top + ($ctrl.Height / 2))
+    [Win32Bridge]::ClickScreen($cx, $cy, $false)
 }
 
 function Find-MainWin([object[]]$wins) {
@@ -308,7 +382,6 @@ function Select-RowInFilterGrid([IntPtr]$gridHwnd, [string]$name) {
         $gridEl = [System.Windows.Automation.AutomationElement]::FromHandle($gridHwnd)
         if (-not $gridEl) { return $false }
         $needle = $name.Trim().ToLowerInvariant()
-        # Use TreeScope.Children (rows only) — fast and never hangs
         $rows = $gridEl.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
         $exactRow = $null
         $partialRow = $null
@@ -323,7 +396,6 @@ function Select-RowInFilterGrid([IntPtr]$gridHwnd, [string]$name) {
                 $textParts = @()
                 $rn = ($row.Current.Name + "").Trim()
                 if ($rn) { $textParts += $rn }
-                # Read direct child cells of this row
                 $cells = $row.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
                 foreach ($cell in $cells) {
                     $vp = $null
@@ -359,21 +431,24 @@ function Select-RowInFilterGrid([IntPtr]$gridHwnd, [string]$name) {
     return $false
 }
 
-function Open-ChatViaMainSearch([IntPtr]$mainHwnd, [string]$name) {
-    if ($mainHwnd -eq [IntPtr]::Zero -or [string]::IsNullOrWhiteSpace($name)) { return $false }
-    Focus-Hwnd $mainHwnd
-    $map = Build-ControlMap $mainHwnd @("txtSearch", "lblSearch", "dgvFilterUsers", "lblCloseSearch")
+function Open-ChatViaMainSearch($mainWin, [string]$name) {
+    if (-not $mainWin -or [string]::IsNullOrWhiteSpace($name)) { return $false }
+    Focus-Hwnd $mainWin.Hwnd
+    $map = Build-ControlMap $mainWin.Hwnd @("txtSearch", "lblSearch", "dgvFilterUsers", "lblCloseSearch")
 
     $searchCtrl = $map["txtSearch"]
     if ((-not $searchCtrl -or -not $searchCtrl.Visible) -and $map.ContainsKey("lblSearch")) {
         [Win32Bridge]::ClickHwndCenter($map["lblSearch"].Hwnd)
         Start-Sleep -Milliseconds 140
-        $map = Build-ControlMap $mainHwnd @("txtSearch", "dgvFilterUsers", "lblCloseSearch")
+        $map = Build-ControlMap $mainWin.Hwnd @("txtSearch", "dgvFilterUsers", "lblCloseSearch")
         $searchCtrl = $map["txtSearch"]
+    }
+    if (-not $searchCtrl) {
+        $searchCtrl = Pick-TxtSearch $mainWin
     }
     if (-not $searchCtrl) { return $false }
 
-    Focus-EditHwnd $searchCtrl.Hwnd
+    Focus-EditCtrl $searchCtrl
     Start-Sleep -Milliseconds 70
     [System.Windows.Forms.SendKeys]::SendWait("^a")
     [System.Windows.Forms.Clipboard]::SetText($name)
@@ -381,7 +456,7 @@ function Open-ChatViaMainSearch([IntPtr]$mainHwnd, [string]$name) {
     [System.Windows.Forms.SendKeys]::SendWait("^v")
     Start-Sleep -Milliseconds 380
 
-    $map = Build-ControlMap $mainHwnd @("dgvFilterUsers", "lblCloseSearch")
+    $map = Build-ControlMap $mainWin.Hwnd @("dgvFilterUsers", "lblCloseSearch")
     $opened = $false
     if ($map.ContainsKey("dgvFilterUsers") -and $map["dgvFilterUsers"].Visible) {
         $opened = Select-RowInFilterGrid $map["dgvFilterUsers"].Hwnd $name
@@ -445,7 +520,7 @@ try {
             @{ ok = $false; detail = "Could not locate txtPersonalmsg in Output Messenger." } | ConvertTo-Json -Compress
             exit 0
         }
-        Focus-EditHwnd $pm.Hwnd
+        Focus-EditCtrl $pm
         Start-Sleep -Milliseconds 70
         [System.Windows.Forms.SendKeys]::SendWait("^a")
         [System.Windows.Forms.Clipboard]::SetText($statusText)
@@ -463,8 +538,8 @@ try {
 
     if (-not $chatWin) {
         if ($target) {
-            [void](Open-ChatViaMainSearch $mainWin.Hwnd $target)
-            Start-Sleep -Milliseconds 180
+            [void](Open-ChatViaMainSearch $mainWin $target)
+            Start-Sleep -Milliseconds 200
             $topWins = [Win32Bridge]::FindTopWindows($pids)
             $chatWin = Find-SeparateChatWin $topWins $target
         }
@@ -496,7 +571,8 @@ try {
         exit 0
     }
 
-    if (-not $cMap.ContainsKey("txtSend")) {
+    $sendCtrl = if ($cMap.ContainsKey("txtSend")) { $cMap["txtSend"] } else { Pick-TxtSend $chatWin }
+    if (-not $sendCtrl) {
         @{ ok = $false; detail = "Could not locate txtSend input box in '$($chatWin.Title)'." } | ConvertTo-Json -Compress
         exit 0
     }
@@ -506,7 +582,7 @@ try {
         Start-Sleep -Milliseconds 100
     }
 
-    Focus-EditHwnd $cMap["txtSend"].Hwnd
+    Focus-EditCtrl $sendCtrl
     Start-Sleep -Milliseconds 80
 
     if ($mode -eq "file") {
@@ -551,20 +627,28 @@ $pids = @($procs | ForEach-Object { $_.Id })
 $topWins = [Win32Bridge]::FindTopWindows($pids)
 $names = @()
 $found = @()
+$editLines = @()
 $wanted = @("txtSearch", "lblSearch", "dgvFilterUsers", "txtSend", "picBuzz", "picAcknowledgment", "txtPersonalmsg")
 foreach ($w in $topWins) {
-    $vState = if ($w.Visible) { "visible" } else { "hidden" }
-    $names += ("{0} [{1}, {2}x{3}]" -f $w.Title, $vState, $w.Width, $w.Height)
-    $map = Build-ControlMap $w.Hwnd $wanted
-    foreach ($k in $wanted) {
-        if ($map.ContainsKey($k)) {
-            $cs = if ($map[$k].Visible) { "vis" } else { "hid" }
-            $found += "$k($cs)"
+    if ($w.Visible) {
+        $names += ("{0} [visible, {1}x{2}]" -f $w.Title, $w.Width, $w.Height)
+        $map = Build-ControlMap $w.Hwnd $wanted
+        foreach ($k in $wanted) {
+            if ($map.ContainsKey($k)) {
+                $cs = if ($map[$k].Visible) { "vis" } else { "hid" }
+                $found += "$k($cs)"
+            }
+        }
+        $edits = @(Find-EditControls $w.Hwnd)
+        foreach ($e in $edits) {
+            $editLines += ("  EDIT AutoId='{0}' pos=({1},{2}) size={3}x{4}" -f $e.AutoId, $e.Left, $e.Top, $e.Width, $e.Height)
         }
     }
 }
-$summary = if ($found.Count -gt 0) { "Controls: " + (($found | Select-Object -Unique) -join ", ") } else { "No target controls found" }
-@{ processFound = $true; pid = $pids[0]; windows = $names; details = "Detected $($names.Count) window(s). $summary" } | ConvertTo-Json -Compress
+$allLines = @($names) + @($editLines)
+$arch = if ([IntPtr]::Size -eq 4) { "32-bit PS" } else { "64-bit PS" }
+$summary = if ($found.Count -gt 0) { "Controls: " + (($found | Select-Object -Unique) -join ", ") } else { "No named AutoIds ($($editLines.Count) visible EDITs)" }
+@{ processFound = $true; pid = $pids[0]; windows = $allLines; details = "[$arch] $($names.Count) visible window(s). $summary" } | ConvertTo-Json -Compress
 `
 
 func sendViaOutputMessenger(req SendRequest) (SendResult, error) {
