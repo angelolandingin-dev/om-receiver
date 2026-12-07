@@ -55,6 +55,13 @@ const (
 	flashwTimerNoFG  = 0x0000000C
 	iconSmall        = 0
 	iconBig          = 1
+	iconSmall2       = 2
+	wsCaption        = 0x00C00000
+	swpNoSize        = 0x0001
+	swpNoMove        = 0x0002
+	swpNoZOrder      = 0x0004
+	swpNoActivate    = 0x0010
+	swpFrameChanged  = 0x0020
 	cmdTrayOpen      = 1001
 	cmdTrayOnline    = 1002
 	cmdTrayAway      = 1003
@@ -142,12 +149,18 @@ var (
 	procShowWindow              = modUser32.NewProc("ShowWindow")
 	procIsIconic                = modUser32.NewProc("IsIconic")
 	procFindWindowW             = modUser32.NewProc("FindWindowW")
+	procEnumWindows             = modUser32.NewProc("EnumWindows")
+	procGetWindowThreadProcID   = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetWindowLongPtrW       = modUser32.NewProc("GetWindowLongPtrW")
+	procSetClassLongPtrW        = modUser32.NewProc("SetClassLongPtrW")
+	procSetWindowPos            = modUser32.NewProc("SetWindowPos")
 	procFlashWindowEx           = modUser32.NewProc("FlashWindowEx")
 	procCreateIconFromResEx     = modUser32.NewProc("CreateIconFromResourceEx")
 	procDestroyIcon             = modUser32.NewProc("DestroyIcon")
 	procLoadIconW               = modUser32.NewProc("LoadIconW")
 	procShellNotifyIconW        = modShell32.NewProc("Shell_NotifyIconW")
 	procGetModuleHandleW        = modKernel32.NewProc("GetModuleHandleW")
+	procGetCurrentProcessId     = modKernel32.NewProc("GetCurrentProcessId")
 	procCreateMutexW            = modKernel32.NewProc("CreateMutexW")
 	procCloseHandle             = modKernel32.NewProc("CloseHandle")
 	globalTray                  *TrayManager
@@ -640,26 +653,78 @@ func createDynamicHIcon(desired int, theme, accentHex string) uintptr {
 	return createHIcon(desired)
 }
 
+var (
+	enumWndMu      sync.Mutex
+	enumWndPID     uintptr
+	enumWndExclude uintptr
+	enumWndFound   uintptr
+)
+
+var enumMainWndCB = syscall.NewCallback(func(hwnd uintptr, lParam uintptr) uintptr {
+	if hwnd == enumWndExclude {
+		return 1
+	}
+	var pid uint32
+	procGetWindowThreadProcID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if uintptr(pid) == enumWndPID {
+		// Match the real top-level app window (WS_CAPTION), skipping hidden WebView2/IME helper windows
+		style, _, _ := procGetWindowLongPtrW.Call(hwnd, ^uintptr(15)) // GWL_STYLE = -16
+		if style&wsCaption != 0 {
+			enumWndFound = hwnd
+			return 0
+		}
+	}
+	return 1
+})
+
+func findMainAppHWND(windowTitle string, excludeHWND uintptr) uintptr {
+	myPID, _, _ := procGetCurrentProcessId.Call()
+	enumWndMu.Lock()
+	enumWndPID = myPID
+	enumWndExclude = excludeHWND
+	enumWndFound = 0
+	procEnumWindows.Call(enumMainWndCB, 0)
+	found := enumWndFound
+	enumWndMu.Unlock()
+	if found != 0 {
+		return found
+	}
+	if titlePtr, err := syscall.UTF16PtrFromString(windowTitle); err == nil {
+		h, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr)))
+		return h
+	}
+	return 0
+}
+
 func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
-	hBig := createDynamicHIcon(32, theme, accentHex)
+	hBig := createDynamicHIcon(48, theme, accentHex)
 	hSm := createDynamicHIcon(16, theme, accentHex)
 
-	// Update Windows Taskbar & Alt-Tab window icon immediately
-	if titlePtr, err := syscall.UTF16PtrFromString(windowTitle); err == nil {
-		if hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr))); hwnd != 0 {
-			if hBig != 0 {
-				procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBig)
-			}
-			if hSm != 0 {
-				procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSm)
-			}
+	var trayHWND uintptr
+	if tm != nil {
+		<-tm.ready
+		tm.mu.Lock()
+		trayHWND = tm.hwnd
+		tm.mu.Unlock()
+	}
+
+	// Update Windows Taskbar & Alt-Tab window icon immediately (WM_SETICON + class icon + frame refresh)
+	if hwnd := findMainAppHWND(windowTitle, trayHWND); hwnd != 0 {
+		if hBig != 0 {
+			procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBig)
+			procSetClassLongPtrW.Call(hwnd, ^uintptr(13), hBig) // GCLP_HICON = -14
 		}
+		if hSm != 0 {
+			procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSm)
+			procSendMessageW.Call(hwnd, wmSetIcon, iconSmall2, hSm)
+			procSetClassLongPtrW.Call(hwnd, ^uintptr(33), hSm) // GCLP_HICONSM = -34
+		}
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
 	}
 
 	if tm == nil {
 		return
 	}
-	<-tm.ready
 	tm.mu.Lock()
 	if tm.closed || tm.hwnd == 0 {
 		tm.mu.Unlock()
