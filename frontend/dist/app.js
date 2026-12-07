@@ -85,7 +85,7 @@
     dms: "Direct Messages",
     rooms: "Chat Rooms",
     directory: "People",
-    starred: "Starred",
+    starred: "Starred Messages",
   };
 
   const FONT_STACKS = {
@@ -1268,10 +1268,65 @@
       return;
     }
 
+    if (state.tab === "starred") {
+      const convoTitleMap = new Map(convos.map((c) => [c.key, c]));
+      const starredMsgs = state.messages
+        .filter((m) => {
+          if (!m.isStarred) return false;
+          if (!q) return true;
+          const body = cleanBody(m).toLowerCase();
+          const cObj = convoTitleMap.get(messageConvoKey(m));
+          return (
+            body.includes(q) ||
+            (m.from || "").toLowerCase().includes(q) ||
+            (m.fileName || "").toLowerCase().includes(q) ||
+            (cObj && cObj.title.toLowerCase().includes(q))
+          );
+        })
+        .slice()
+        .reverse();
+
+      if (!starredMsgs.length) {
+        $("convoList").innerHTML = `<div class="sidebar-empty">${
+          q
+            ? `No starred messages match "${esc(state.search)}"`
+            : "No starred messages yet — hover any message and click ★ to save it here."
+        }</div>`;
+        return;
+      }
+
+      $("convoList").innerHTML = starredMsgs
+        .map((m) => {
+          const key = messageConvoKey(m);
+          const cObj = convoTitleMap.get(key);
+          const title = cObj ? cObj.title : m.from || "Chat";
+          const isRoom = key.startsWith("room:");
+          const [fg, bg] = hashColor(title);
+          const body = cleanBody(m) || (m.fileName ? `📎 ${m.fileName}` : "Message");
+          const stamp = formatShortStamp(m.date, m.time);
+          const msgKey = `${m.table}:${m.logId}`;
+          return `
+            <button class="convo-row ${state.activeConvo === key ? "active" : ""}" data-convo="${esc(key)}" data-jump-id="${esc(m.messageId || "")}" data-jump-key="${esc(msgKey)}">
+              <div class="avatar-wrap">
+                <div class="avatar" style="color:${fg};background:${bg};">${avatarInner(title, isRoom)}</div>
+              </div>
+              <div class="convo-main">
+                <div class="convo-top">
+                  <span class="convo-title">★ ${esc(title)}</span>
+                  <span class="convo-time">${esc(stamp)}</span>
+                </div>
+                <div class="convo-bottom">
+                  <span class="convo-preview">${esc((m.isOutgoing ? "You: " : `${m.from}: `) + body)}</span>
+                </div>
+              </div>
+            </button>`;
+        })
+        .join("");
+      return;
+    }
+
     const filtered = convos.filter((c) => {
-      if (state.tab === "dms" && c.isRoom) return false;
       if (state.tab === "rooms" && !c.isRoom) return false;
-      if (state.tab === "starred" && c.starredCount === 0) return false;
       if (state.unreadOnly && !(state.unreadByConvo.get(c.key) > 0)) return false;
       if (!q) return true;
       const preview = c.lastMsg ? cleanBody(c.lastMsg).toLowerCase() : "";
@@ -1490,11 +1545,7 @@
 
   function getVisibleMessages() {
     if (!state.activeConvo) return [];
-    return state.messages.filter((m) => {
-      if (messageConvoKey(m) !== state.activeConvo) return false;
-      if (state.tab === "starred" && !m.isStarred) return false;
-      return true;
-    });
+    return state.messages.filter((m) => messageConvoKey(m) === state.activeConvo);
   }
 
   function buildMsgByIdMap() {
@@ -2693,7 +2744,7 @@
     $("convoList").onclick = (e) => {
       const row = e.target.closest(".convo-row");
       if (!row) return;
-      selectConversation(row.dataset.convo);
+      selectConversation(row.dataset.convo, row.dataset.jumpId || "", row.dataset.jumpKey || "");
     };
 
     $("searchInput").oninput = (e) => {
@@ -3730,7 +3781,7 @@
       const atBottom = isNearBottom();
       renderSidebar();
 
-      if (state.activeConvo === key && state.tab !== "starred") {
+      if (state.activeConvo === key) {
         appendMessageToTimeline(msg);
         if (atBottom || msg.isOutgoing) {
           scrollToBottom(false);
