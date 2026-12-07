@@ -1245,10 +1245,10 @@ func (a *App) SavePastedFile(fileName, dataBase64 string) (string, error) {
 	if len(raw) > 25*1024*1024 {
 		return "", fmt.Errorf("pasted file exceeds 25 MB limit")
 	}
-	dir := filepath.Join(os.TempDir(), "outpost-attachments")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
+	a.mu.RLock()
+	prof := a.profileDir
+	a.mu.RUnlock()
+	dir := resolveSharedFilesDir(prof, "Screenshots", "Outpost-Screenshots")
 	safe := filepath.Base(strings.TrimSpace(fileName))
 	if safe == "" || safe == "." || safe == string(filepath.Separator) {
 		safe = "clipboard.png"

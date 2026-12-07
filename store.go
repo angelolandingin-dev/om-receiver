@@ -255,6 +255,27 @@ func resolveProfileDir(preferred string) string {
 	return preferred
 }
 
+func resolveSharedFilesDir(profileDir, subFolder, fallbackSub string) string {
+	prof := resolveProfileDir(profileDir)
+	if prof != "" {
+		if info, err := os.Stat(prof); err == nil && info.IsDir() {
+			dir := filepath.Join(prof, subFolder)
+			if err := os.MkdirAll(dir, 0o755); err == nil {
+				return dir
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dir := filepath.Join(home, "Downloads", fallbackSub)
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			return dir
+		}
+	}
+	dir := filepath.Join(os.TempDir(), fallbackSub)
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
 func copyFileShared(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {

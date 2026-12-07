@@ -1249,13 +1249,8 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(usedJID),
 	))
 
-	// Save incoming file into ~/Downloads/Outpost
-	home, _ := os.UserHomeDir()
-	dlDir := filepath.Join(home, "Downloads", "Outpost")
-	if home == "" {
-		dlDir = filepath.Join(os.TempDir(), "Outpost-Downloads")
-	}
-	_ = os.MkdirAll(dlDir, 0o755)
+	// Save incoming file directly into Output Messenger's shared Received Files folder (fallback ~/Downloads/Outpost)
+	dlDir := resolveSharedFilesDir("", "Received Files", "Outpost")
 
 	outPath := filepath.Join(dlDir, pending.FileName)
 	if _, err := os.Stat(outPath); err == nil {
