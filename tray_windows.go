@@ -839,7 +839,7 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 	oldBig, oldSm := tm.hIconBig, tm.hIconSm
 	tm.hIconBig = hBig
 	tm.hIconSm = hSm
-	hwnd := tm.hwnd
+	hwnd = tm.hwnd
 	tm.mu.Unlock()
 
 	if hSm != 0 {
