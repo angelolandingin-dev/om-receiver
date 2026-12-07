@@ -1023,8 +1023,9 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 	}
 	a.mu.RLock()
 	client := a.xmpp
+	connected := a.status.Connected
 	a.mu.RUnlock()
-	if client == nil || !client.IsConnected() {
+	if client == nil || !connected {
 		return 0
 	}
 	targetType := "dm"
