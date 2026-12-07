@@ -272,6 +272,29 @@ public class Win32Bridge {
         }
     }
 
+    public static string TryInvokeWebBuzz(IntPtr ieHwnd) {
+        try {
+            uint msg = RegisterWindowMessage("WM_HTML_GETOBJECT");
+            UIntPtr lRes;
+            IntPtr sent = SendMessageTimeout(ieHwnd, msg, IntPtr.Zero, IntPtr.Zero, 2, 2000, out lRes);
+            if (sent == IntPtr.Zero || lRes == UIntPtr.Zero) return "no-object";
+
+            Guid iidDoc2 = new Guid("332C4425-26CB-11D0-B483-00C04FD90119");
+            object docObj = null;
+            int hr = ObjectFromLresult(lRes, ref iidDoc2, IntPtr.Zero, out docObj);
+            if (hr != 0 || docObj == null) return "oleacc-hr:" + hr;
+
+            object winObj = docObj.GetType().InvokeMember("parentWindow", BindingFlags.GetProperty, null, docObj, null);
+            if (winObj == null) return "no-parentWindow";
+
+            string js = "try{var e=document.createEventObject();e.ctrlKey=true;e.keyCode=71;document.fireEvent('onkeypress',e);}catch(ex){}";
+            winObj.GetType().InvokeMember("execScript", BindingFlags.InvokeMethod, null, winObj, new object[] { js, "JavaScript" });
+            return "OK";
+        } catch (Exception ex) {
+            return "err:" + (ex.InnerException != null ? ex.InnerException.Message : ex.Message);
+        }
+    }
+
     public static string TryInvokeWebExternal(IntPtr ieHwnd, string methodName, object[] args) {
         try {
             uint msg = RegisterWindowMessage("WM_HTML_GETOBJECT");
@@ -708,18 +731,34 @@ if ($mode -eq "buzz") {
         exit 0
     }
     if (-not $cMap.ContainsKey("picBuzz") -and $cMap.ContainsKey("picMore")) {
-        # Buzz icon may live inside the collapsed More toolbar panel (_pnlMoreIcons)
         [Win32Bridge]::ClickHwndCenter($cMap["picMore"].Hwnd, $false)
         Start-Sleep -Milliseconds 180
         $cMap = Build-ControlMap $chatWin.Hwnd @("txtSend", "picBuzz", "picMore", "picAcknowledgment")
     }
-    if (-not $cMap.ContainsKey("picBuzz")) {
-        @{ ok = $false; detail = "Could not locate picBuzz button in Output Messenger (ensure a DM chat is open or check Settings → Diagnose Bridge)." } | ConvertTo-Json -Compress
+    if ($cMap.ContainsKey("picBuzz")) {
+        [Win32Bridge]::ClickHwndCenter($cMap["picBuzz"].Hwnd, $false)
+        Start-Sleep -Milliseconds 100
+        @{ ok = $true; detail = "Sent Buzz in background"; window = $chatWin.Title; method = "$method+picBuzz" } | ConvertTo-Json -Compress
         exit 0
     }
-    [Win32Bridge]::ClickHwndCenter($cMap["picBuzz"].Hwnd, $false)
-    Start-Sleep -Milliseconds 100
-    @{ ok = $true; detail = "Sent Buzz in background"; window = $chatWin.Title; method = "$method+picBuzz" } | ConvertTo-Json -Compress
+    # Fallback: trigger ChatMaster.WebChat_keypress Ctrl+G (keyCode 71) directly via _webChat DOM
+    $buzzed = $false
+    foreach ($w in $topWins) {
+        $ies = [Win32Bridge]::FindIEControls($w.Hwnd)
+        foreach ($ie in $ies) {
+            if ([Win32Bridge]::TryInvokeWebBuzz($ie) -eq "OK") {
+                $buzzed = $true
+                break
+            }
+        }
+        if ($buzzed) { break }
+    }
+    if ($buzzed) {
+        Start-Sleep -Milliseconds 100
+        @{ ok = $true; detail = "Sent Buzz in background"; window = $chatWin.Title; method = "$method+ctrl-g" } | ConvertTo-Json -Compress
+        exit 0
+    }
+    @{ ok = $false; detail = "Could not trigger Buzz in Output Messenger (ensure a DM chat is open)." } | ConvertTo-Json -Compress
     exit 0
 }
 
