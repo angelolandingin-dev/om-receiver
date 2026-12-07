@@ -8,96 +8,97 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Navigation & Conversation Sidebar -->
+    <!-- 1. Slim Left Workspace Rail -->
+    <nav class="rail" aria-label="Primary navigation">
+      <div class="rail-brand" title="OM Receiver">
+        <div class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </div>
+        <span class="live-dot" id="statusDot" title="Connecting…"></span>
+      </div>
+
+      <div class="rail-group" id="railNav">
+        <button class="rail-btn active" data-tab="all" title="All Conversations">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          <span class="rail-badge hidden" id="totalUnreadBadge">0</span>
+        </button>
+        <button class="rail-btn" data-tab="dms" title="Direct Messages">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        </button>
+        <button class="rail-btn" data-tab="rooms" title="Chat Rooms">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>
+        </button>
+        <button class="rail-btn" data-tab="directory" title="People Directory">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        </button>
+        <button class="rail-btn" data-tab="starred" title="Starred Messages">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+        </button>
+      </div>
+
+      <div class="rail-spacer"></div>
+
+      <div class="rail-group rail-bottom">
+        <button class="rail-btn" id="loadOlderBtn" title="Load older month from archive">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        </button>
+        <button class="rail-btn" id="refreshBtn" title="Reload from OMLog.db3">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
+        <button class="rail-btn" id="soundToggleBtn" title="Toggle notification sound"></button>
+        <button class="rail-btn" id="railUpdateBtn" title="Check for updates">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span class="update-dot hidden" id="railUpdateDot"></span>
+        </button>
+        <button class="rail-btn" id="settingsBtn" title="Settings & Appearance">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </nav>
+
+    <!-- 2. Conversation List Sidebar -->
     <aside class="sidebar">
-      <div class="sidebar-top">
-        <div class="brand-row">
-          <div class="brand-mark">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          </div>
-          <div class="brand-meta">
-            <span class="brand-name">OM Receiver</span>
-            <span class="brand-sub" id="statusSub">Connecting…</span>
-          </div>
-          <span class="live-dot" id="statusDot" title="Disconnected"></span>
+      <div class="sidebar-header">
+        <div class="sidebar-title-row">
+          <h2 id="sidebarTitle">Messages</h2>
+          <button class="chip-toggle" id="unreadOnlyBtn" title="Show unread conversations only">Unread</button>
         </div>
 
         <div class="search-wrap">
           <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input type="search" id="searchInput" placeholder="Search chats, people, rooms…" autocomplete="off" />
-          <kbd class="kbd">Ctrl K</kbd>
-        </div>
-
-        <div class="filter-tabs" id="filterTabs">
-          <button class="tab-btn active" data-tab="all">All</button>
-          <button class="tab-btn" data-tab="dms">Direct</button>
-          <button class="tab-btn" data-tab="rooms">Rooms</button>
-          <button class="tab-btn" data-tab="mail">Mail</button>
-          <button class="tab-btn" data-tab="starred">Starred</button>
-          <button class="tab-btn" data-tab="directory">People</button>
+          <input type="search" id="searchInput" placeholder="Filter conversations…" autocomplete="off" />
+          <button class="kbd-btn" id="openPaletteBtn" title="Command Palette (Ctrl+K)">Ctrl K</button>
         </div>
       </div>
 
       <div class="sidebar-scroll">
-        <button class="convo-row stream-row active" id="liveStreamBtn">
-          <div class="avatar stream-avatar">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-          </div>
-          <div class="convo-main">
-            <div class="convo-top">
-              <span class="convo-title">Live Stream</span>
-              <span class="convo-time" id="streamTime"></span>
-            </div>
-            <div class="convo-bottom">
-              <span class="convo-preview" id="streamPreview">All incoming &amp; recent activity</span>
-              <span class="badge subtle-badge" id="streamCount">0</span>
-            </div>
-          </div>
-        </button>
-
-        <div class="list-divider" id="listDivider">Conversations</div>
         <div class="convo-list" id="convoList"></div>
       </div>
 
-      <div class="sidebar-bottom">
-        <button class="update-banner hidden" id="updatePill">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span id="updatePillText">Update available</span>
+      <div class="sidebar-footer">
+        <span class="sync-status" id="statusSub">Connecting…</span>
+        <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
+          <span id="versionBadge">v0.3.3</span>
+          <span class="dot-sep">·</span>
+          <span id="loadedMonthsLabel">—</span>
         </button>
-
-        <div class="bottom-bar">
-          <button class="foot-btn" id="versionBtn" title="Check for GitHub Release updates">
-            <span id="versionBadge">v0.3.0</span>
-            <span class="dot-sep">·</span>
-            <span id="tableBadge">—</span>
-          </button>
-          <div class="bottom-icons">
-            <button class="icon-btn" id="loadOlderBtn" title="Load older month from archive">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            </button>
-            <button class="icon-btn" id="refreshBtn" title="Reload from OMLog.db3">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-            </button>
-            <button class="icon-btn" id="soundToggleBtn" title="Toggle notification sound"></button>
-            <button class="icon-btn" id="settingsBtn" title="Appearance & Settings">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </button>
-          </div>
-        </div>
       </div>
     </aside>
 
-    <!-- Main Chat Canvas -->
+    <!-- 3. Focused Chat Canvas -->
     <main class="chat-pane">
       <header class="chat-header">
         <div class="chat-header-info">
-          <div class="header-avatar" id="headerAvatar"></div>
+          <div class="header-avatar-wrap">
+            <div class="header-avatar" id="headerAvatar"></div>
+            <span class="avatar-presence hidden" id="headerPresenceDot"></span>
+          </div>
           <div class="header-titles">
             <div class="header-title-row">
-              <h1 id="headerTitle">Live Stream</h1>
+              <h1 id="headerTitle">Select a conversation</h1>
               <span class="presence-pill hidden" id="headerPresence"></span>
             </div>
-            <p id="headerSubtitle">All recent messages across contacts and rooms</p>
+            <p id="headerSubtitle">Choose a person or room from the sidebar</p>
           </div>
         </div>
 
@@ -107,22 +108,23 @@
             <span id="membersCount">0</span>
           </button>
 
-          <button class="hdr-pill-btn hidden" id="openOmBtn" title="Focus this chat in Output Messenger">
+          <button class="hdr-pill-btn hidden" id="openOmBtn" title="Open this chat in Output Messenger">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
             <span>Open in OM</span>
           </button>
 
-          <button class="hdr-pill-btn" id="topUpdateBtn" title="Check for GitHub Release updates">
+          <button class="hdr-pill-btn update-ready hidden" id="topUpdateBtn" title="Install available update">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span id="topUpdateLabel">Updates</span>
+            <span id="topUpdateLabel">Update</span>
           </button>
 
-          <button class="icon-btn" id="pinBtn" title="Toggle Always on Top">
+          <button class="icon-btn" id="pinBtn" title="Always on Top">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
           </button>
           <button class="icon-btn" id="styleQuickBtn" title="Switch Bubbles / Thread layout">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="12" height="6" rx="2"/></svg>
           </button>
+
           <div class="win-controls">
             <button class="win-btn" id="minBtn" title="Minimize">
               <svg width="11" height="11" viewBox="0 0 12 12"><line x1="1" y1="6" x2="11" y2="6" stroke="currentColor" stroke-width="1.3"/></svg>
@@ -152,225 +154,284 @@
         </button>
       </div>
 
-      <!-- Composer Bar (Send via Output Messenger Bridge) -->
+      <!-- Grounded Floating Composer -->
       <div class="composer-shell">
         <div class="reply-strip hidden" id="replyStrip">
-          <span class="reply-strip-label">Replying to <strong id="replyTargetSender"></strong>: <span id="replyTargetText"></span></span>
+          <div class="reply-strip-accent"></div>
+          <div class="reply-strip-body">
+            <span class="reply-strip-sender" id="replyTargetSender"></span>
+            <span class="reply-strip-text" id="replyTargetText"></span>
+          </div>
           <button class="icon-btn" id="cancelReplyBtn" title="Cancel reply">✕</button>
         </div>
 
-        <div class="preset-popover hidden" id="presetPopover"></div>
-        <div class="status-popover hidden" id="statusPopover">
+        <div class="popover hidden" id="presetPopover"></div>
+        <div class="popover hidden" id="statusPopover">
+          <div class="popover-title">Update Personal Status</div>
           <button data-status-val="Available">Available</button>
           <button data-status-val="Busy">Busy</button>
+          <button data-status-val="In a meeting">In a meeting</button>
           <button data-status-val="Away">Away</button>
-          <button data-status-val="Do Not Disturb">Do Not Disturb</button>
         </div>
 
         <div class="composer-box">
           <div class="composer-tools">
-            <button class="tool-btn" id="attachFileBtn" title="Send file via Output Messenger">
+            <button class="tool-btn" id="attachFileBtn" title="Attach & send file">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
             </button>
-            <button class="tool-btn" id="buzzBtn" title="Send Buzz (/b)">
+            <button class="tool-btn" id="buzzBtn" title="Send Buzz">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             </button>
-            <button class="tool-btn" id="ackSendBtn" title="Send Acknowledgement (/ack)">
+            <button class="tool-btn" id="ackSendBtn" title="Send Acknowledgement">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
             </button>
             <button class="tool-btn" id="presetBtn" title="Preset messages">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
             </button>
-            <button class="tool-btn" id="presenceMenuBtn" title="Set my Output Messenger status (/p)">
+            <button class="tool-btn" id="presenceMenuBtn" title="Set personal status">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
 
-          <textarea id="composerInput" rows="1" placeholder="Select a conversation or type a message to send via Output Messenger…"></textarea>
+          <textarea id="composerInput" rows="1" placeholder="Write a message…"></textarea>
 
           <button class="send-btn" id="sendBtn" title="Send (Enter)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
           </button>
         </div>
-
-        <div class="composer-status-row">
-          <span id="sendFeedback">Enter to send · Shift+Enter for newline · Slash commands: /b, /ack, /p</span>
-          <span id="loadedMonthsLabel"></span>
-        </div>
       </div>
     </main>
   </div>
 
+  <!-- Transient Toast -->
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Command Palette (Ctrl+K) -->
+  <div class="modal-backdrop hidden" id="paletteBackdrop">
+    <div class="modal palette-modal">
+      <div class="palette-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" id="paletteInput" placeholder="Jump to person, room, or search messages…" autocomplete="off" />
+        <kbd class="kbd">ESC</kbd>
+      </div>
+      <div class="palette-results" id="paletteResults"></div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div class="modal-backdrop hidden" id="lightboxBackdrop">
+    <div class="lightbox-card">
+      <div class="lightbox-bar">
+        <span id="lightboxTitle">Image</span>
+        <div class="lightbox-actions">
+          <button class="btn-ghost" id="lightboxOpenBtn">Open Externally</button>
+          <button class="btn-ghost" id="lightboxRevealBtn">Show in Folder</button>
+          <button class="icon-btn" id="closeLightboxBtn" title="Close">✕</button>
+        </div>
+      </div>
+      <div class="lightbox-stage">
+        <img id="lightboxImg" alt="Preview" />
+      </div>
+    </div>
+  </div>
+
   <!-- Room Members Modal -->
-  <div class="overlay hidden" id="membersBackdrop">
-    <div class="sheet compact-sheet">
-      <div class="sheet-header">
+  <div class="modal-backdrop hidden" id="membersBackdrop">
+    <div class="modal modal-compact">
+      <div class="modal-head">
         <div>
           <h2 id="membersModalTitle">Room Members</h2>
-          <p id="membersModalSub"></p>
+          <p id="membersModalSub">0 members</p>
         </div>
-        <button class="icon-btn" id="closeMembersBtn" title="Close">✕</button>
+        <button class="icon-btn" id="closeMembersBtn">✕</button>
       </div>
-      <div class="sheet-body" id="membersModalBody"></div>
+      <div class="modal-body" id="membersModalBody"></div>
     </div>
   </div>
 
   <!-- Settings Modal -->
-  <div class="overlay hidden" id="settingsBackdrop">
-    <div class="sheet">
-      <div class="sheet-header">
+  <div class="modal-backdrop hidden" id="settingsBackdrop">
+    <div class="modal">
+      <div class="modal-head">
         <div>
-          <h2>Appearance &amp; Settings</h2>
-          <p>Customize themes, layout, notifications, and bridge diagnostics.</p>
+          <h2>Settings</h2>
+          <p>Appearance, profile source, and Output Messenger bridge</p>
         </div>
-        <button class="icon-btn" id="closeSettingsBtn" title="Close">✕</button>
+        <button class="icon-btn" id="closeSettingsBtn">✕</button>
       </div>
 
-      <div class="sheet-body">
-        <div class="setting-group">
-          <div class="group-title">Theme</div>
+      <div class="modal-body">
+        <div class="setting-section">
+          <div class="section-label">Theme</div>
           <div class="theme-grid" id="themePicker">
             <button class="theme-card" data-theme-val="obsidian">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#0c0d10 50%,#1b1e27 50%)"></span>
+              <span class="swatch-preview swatch-obsidian"></span>
               <span>Obsidian</span>
             </button>
-            <button class="theme-card" data-theme-val="warm">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#191816 50%,#2c2824 50%)"></span>
-              <span>Warm Dark</span>
-            </button>
             <button class="theme-card" data-theme-val="midnight">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#0b1020 50%,#1b2640 50%)"></span>
+              <span class="swatch-preview swatch-midnight"></span>
               <span>Midnight</span>
             </button>
+            <button class="theme-card" data-theme-val="warm">
+              <span class="swatch-preview swatch-warm"></span>
+              <span>Warm Slate</span>
+            </button>
             <button class="theme-card" data-theme-val="light">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#ffffff 50%,#eef1f6 50%)"></span>
+              <span class="swatch-preview swatch-light"></span>
               <span>Daylight</span>
             </button>
           </div>
         </div>
 
-        <div class="setting-group">
-          <div class="group-title">Accent</div>
+        <div class="setting-section">
+          <div class="section-label">Accent Color</div>
           <div class="accent-row">
-            <div class="swatches" id="accentSwatches">
-              <button data-color="#638cff" style="background:#638cff" title="Cobalt"></button>
-              <button data-color="#d97757" style="background:#d97757" title="Terracotta"></button>
-              <button data-color="#34d399" style="background:#34d399" title="Emerald"></button>
-              <button data-color="#a78bfa" style="background:#a78bfa" title="Violet"></button>
-              <button data-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
-              <button data-color="#fb7185" style="background:#fb7185" title="Rose"></button>
+            <div class="accent-swatches" id="accentSwatches">
+              <button class="accent-dot" data-color="#638cff" style="background:#638cff" title="Cobalt"></button>
+              <button class="accent-dot" data-color="#d97757" style="background:#d97757" title="Terracotta"></button>
+              <button class="accent-dot" data-color="#10b981" style="background:#10b981" title="Emerald"></button>
+              <button class="accent-dot" data-color="#a78bfa" style="background:#a78bfa" title="Violet"></button>
+              <button class="accent-dot" data-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
+              <button class="accent-dot" data-color="#f43f5e" style="background:#f43f5e" title="Rose"></button>
             </div>
-            <label class="custom-color">
-              <input type="color" id="accentInput" value="#638cff" />
+            <label class="custom-color-wrap">
               <span>Custom</span>
+              <input type="color" id="accentInput" />
             </label>
           </div>
         </div>
 
-        <div class="setting-row-grid">
-          <div class="setting-group">
-            <div class="group-title">Message Layout</div>
-            <div class="seg" id="stylePicker">
+        <div class="setting-section">
+          <div class="section-label">Chat Layout</div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Message style</div>
+              <div class="setting-desc">Messenger bubbles or compact left-aligned thread</div>
+            </div>
+            <div class="segmented" id="stylePicker">
               <button data-style-val="bubbles">Bubbles</button>
               <button data-style-val="thread">Thread</button>
             </div>
           </div>
-          <div class="setting-group">
-            <div class="group-title">Density</div>
-            <div class="seg" id="densityPicker">
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Density</div>
+              <div class="setting-desc">Adjust vertical spacing</div>
+            </div>
+            <div class="segmented" id="densityPicker">
               <button data-density-val="comfortable">Comfortable</button>
               <button data-density-val="compact">Compact</button>
             </div>
           </div>
-        </div>
 
-        <div class="setting-group">
-          <div class="group-title-row">
-            <span class="group-title">Text Size</span>
-            <span class="value-tag" id="fontSizeVal">14px</span>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Text size</div>
+              <div class="setting-desc">Message body size (12px – 18px)</div>
+            </div>
+            <div class="range-wrap">
+              <input type="range" id="fontSizeRange" min="12" max="18" step="1" />
+              <span class="value-tag" id="fontSizeVal">14px</span>
+            </div>
           </div>
-          <input type="range" class="slider" id="fontSizeRange" min="12" max="17" step="1" value="14" />
         </div>
 
-        <div class="toggle-list">
-          <label class="toggle-row">
-            <div>
-              <div class="toggle-title">Always on top</div>
-              <div class="toggle-sub">Keep receiver floating above other windows</div>
-            </div>
-            <input type="checkbox" class="switch" id="alwaysOnTopToggle" />
-          </label>
+        <div class="setting-section">
+          <div class="section-label">Behavior &amp; Source</div>
 
-          <label class="toggle-row">
+          <div class="setting-row">
             <div>
-              <div class="toggle-title">Inline image previews</div>
-              <div class="toggle-sub">Show received local screenshots directly in chat</div>
+              <div class="setting-title">Output Messenger profile</div>
+              <div class="setting-desc">Auto-detected from %APPDATA%\Output Messenger</div>
             </div>
-            <input type="checkbox" class="switch" id="inlineImagesToggle" checked />
-          </label>
-
-          <label class="toggle-row">
-            <div>
-              <div class="toggle-title">Notification chime</div>
-              <div class="toggle-sub">Play a soft chime when new messages arrive</div>
-            </div>
-            <div class="toggle-right">
-              <button type="button" class="btn-subtle" id="testSoundBtn">Test</button>
-              <input type="checkbox" class="switch" id="soundSettingToggle" checked />
-            </div>
-          </label>
-
-          <label class="toggle-row">
-            <div>
-              <div class="toggle-title">Automatic GitHub updates</div>
-              <div class="toggle-sub">Check for new releases every 15 minutes</div>
-            </div>
-            <input type="checkbox" class="switch" id="autoUpdateToggle" checked />
-          </label>
-        </div>
-
-        <div class="setting-group">
-          <div class="group-title-row">
-            <span class="group-title">Output Messenger Send Bridge</span>
-            <button type="button" class="btn-subtle" id="diagBridgeBtn">Test Bridge</button>
+            <select id="profileSelect"></select>
           </div>
-          <div class="diag-box" id="diagOutput">Click "Test Bridge" to inspect detected OutputMessenger.exe windows.</div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Custom profile path</div>
+              <div class="setting-desc">Optional override folder containing Log\OMLog.db3</div>
+            </div>
+            <input type="text" id="profileCustomInput" class="text-input" placeholder="Leave blank for auto-detect" />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Inline image previews</div>
+              <div class="setting-desc">Render local image attachments directly in chat</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="inlineImagesToggle" /><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Always on top</div>
+              <div class="setting-desc">Keep window above other desktop apps</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="alwaysOnTopToggle" /><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Notification chime</div>
+              <div class="setting-desc">Subtle chime on incoming messages</div>
+            </div>
+            <div class="inline-actions">
+              <button class="btn-ghost" id="testSoundBtn">Test</button>
+              <label class="switch"><input type="checkbox" id="soundSettingToggle" /><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Automatic GitHub updates</div>
+              <div class="setting-desc">Check for new releases every 15 minutes</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="autoUpdateToggle" /><span class="slider"></span></label>
+          </div>
         </div>
 
-        <div class="setting-group">
-          <div class="group-title">Output Messenger Profile Folder</div>
-          <select id="profileSelect" class="input-ctrl"></select>
-          <input type="text" id="profileCustomInput" class="input-ctrl" placeholder="Or paste custom path to profile folder…" />
+        <div class="setting-section">
+          <div class="section-label">Output Messenger Send Bridge</div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Bridge diagnostics</div>
+              <div class="setting-desc">Verify OutputMessenger.exe windows &amp; controls</div>
+            </div>
+            <button class="btn-ghost" id="diagBridgeBtn">Diagnose Bridge</button>
+          </div>
+          <pre class="diag-output" id="diagOutput">Click "Diagnose Bridge" to inspect running OutputMessenger.exe controls.</pre>
         </div>
       </div>
 
-      <div class="sheet-footer">
-        <button class="btn-secondary" id="cancelSettingsBtn">Cancel</button>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="cancelSettingsBtn">Cancel</button>
         <button class="btn-primary" id="saveSettingsBtn">Save Changes</button>
       </div>
     </div>
   </div>
 
   <!-- Update Modal -->
-  <div class="overlay hidden" id="updateBackdrop">
-    <div class="sheet compact-sheet">
-      <div class="sheet-header">
+  <div class="modal-backdrop hidden" id="updateBackdrop">
+    <div class="modal modal-compact">
+      <div class="modal-head">
         <div>
-          <h2 id="updateTitle">Software Update</h2>
-          <p id="updateMeta">Checking GitHub Releases…</p>
+          <h2 id="updateTitle">Checking for Updates…</h2>
+          <p id="updateMeta">GitHub Releases</p>
         </div>
-        <button class="icon-btn" id="closeUpdateBtn" title="Close">✕</button>
+        <button class="icon-btn" id="closeUpdateBtn">✕</button>
       </div>
-      <div class="sheet-body">
-        <div class="changelog" id="updateNotes">Fetching latest release notes…</div>
+      <div class="modal-body">
+        <div class="release-notes" id="updateNotes">Contacting GitHub…</div>
         <div class="progress-wrap hidden" id="updateProgressWrap">
           <div class="progress-track"><div class="progress-fill" id="updateProgressFill"></div></div>
           <div class="progress-label" id="updateProgressLabel">Downloading…</div>
         </div>
         <div class="update-error hidden" id="updateError"></div>
       </div>
-      <div class="sheet-footer">
-        <button class="btn-secondary" id="openReleaseBtn">View on GitHub</button>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="openReleaseBtn">View on GitHub</button>
         <button class="btn-primary hidden" id="installUpdateBtn">Download &amp; Restart</button>
       </div>
     </div>
