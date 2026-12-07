@@ -381,8 +381,14 @@
         })
       : str;
     s = esc(s);
-    if (s.includes("http")) {
+    if (s.includes("http") || s.includes("file://")) {
       const linkTokens = [];
+      // Render local file:// markdown links cleanly as inline code labels instead of spilling raw paths
+      s = s.replace(/\[([^\]]+)\]\(file:\/\/[^)\s]+\)/gi, (_, label) => {
+        const idx = linkTokens.length;
+        linkTokens.push(`<code class="md-inline-code">${label}</code>`);
+        return `\u0000LNK${idx}\u0000`;
+      });
       // Protect Markdown links [label](https://...) before bare-URL auto-linking
       s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, (_, label, url) => {
         const idx = linkTokens.length;
@@ -563,6 +569,36 @@
     if (mdHtmlCache.size > 600) mdHtmlCache.clear();
     mdHtmlCache.set(rawStr, result);
     return result;
+  }
+
+  function mdPreviewSlice(raw, limit = 1600) {
+    const s = String(raw || "");
+    if (s.length <= limit) return s;
+    const cut = s.lastIndexOf("\n", limit);
+    return s.slice(0, cut > limit * 0.5 ? cut : limit) + "\n\n*…*";
+  }
+
+  function resizeComposerInput(el) {
+    if (!el) return;
+    const maxH = 120;
+    const val = el.value || "";
+    if (!val) {
+      if (el.style.height !== "auto") el.style.height = "auto";
+      return;
+    }
+    // Avoid collapsing to "auto" (which shakes the timeline) when already capped on large pasted text
+    if (val.length > 350 && el.offsetHeight >= maxH) {
+      if (el.style.height !== maxH + "px") el.style.height = maxH + "px";
+      return;
+    }
+    const prevH = el.style.height;
+    el.style.height = "auto";
+    const nextH = Math.min(el.scrollHeight, maxH) + "px";
+    if (nextH !== prevH) {
+      el.style.height = nextH;
+    } else {
+      el.style.height = prevH;
+    }
   }
 
   function openMdPreviewModal(path, name, rawText) {
@@ -1576,10 +1612,13 @@
     }
 
     const isBuzzMsg = m.isBuzz || text.toUpperCase() === "BUZZ!";
+    const isLongMsg = !isBuzzMsg && text.length > 1800;
     const bodyHtml = isBuzzMsg
       ? `<div class="buzz-card"><span>⚡</span><span>BUZZ!</span></div>`
       : text
-        ? `<div class="msg-text md-body">${renderMarkdown(text)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
+        ? isLongMsg
+          ? `<div class="md-long-wrap"><div class="msg-text md-body md-long-preview">${renderMarkdown(mdPreviewSlice(text, 1800))}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div><button type="button" class="md-read-more-btn" data-msg-expand="${esc(freshKey)}">Read full message (${Math.ceil(text.length / 1024)} KB)</button></div>`
+          : `<div class="msg-text md-body">${renderMarkdown(text)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
         : m.isVoiceCall
           ? `<div class="msg-text" style="color:var(--text-2);font-style:italic;">Voice call</div>`
           : "";
@@ -1847,14 +1886,14 @@
       if (!p || !bodyEl) continue;
       if (state.mdCache.has(p)) {
         const cached = state.mdCache.get(p);
-        bodyEl.innerHTML = cached ? renderMarkdown(cached) : `<span style="color:var(--text-3)">File not found on disk</span>`;
+        bodyEl.innerHTML = cached ? renderMarkdown(mdPreviewSlice(cached, 1600)) : `<span style="color:var(--text-3)">File not found on disk</span>`;
         if (state.pinBottom) scrollToBottom(false);
         continue;
       }
       try {
         const raw = await api().GetTextFileContent(p);
         state.mdCache.set(p, raw);
-        bodyEl.innerHTML = renderMarkdown(raw);
+        bodyEl.innerHTML = renderMarkdown(mdPreviewSlice(raw, 1600));
         if (state.pinBottom) scrollToBottom(false);
       } catch (err) {
         state.mdCache.set(p, "");
@@ -2772,6 +2811,15 @@
         return;
       }
 
+      const msgExpand = e.target.closest("[data-msg-expand]");
+      if (msgExpand) {
+        const m = findMessageByKey(msgExpand.dataset.msgExpand);
+        if (m) {
+          openMdPreviewModal("", `${m.from || "Message"} · ${formatClock(m.time)}`, cleanBody(m));
+        }
+        return;
+      }
+
       const mdExpand = e.target.closest("[data-md-expand]");
       if (mdExpand) {
         const p = mdExpand.dataset.mdExpand;
@@ -3013,8 +3061,7 @@
 
     $("composerInput").addEventListener("input", () => {
       const el = $("composerInput");
-      el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, 120) + "px";
+      resizeComposerInput(el);
       if (el.value.trim()) {
         sendTypingState(true);
         clearTimeout(state.typingSentTimer);

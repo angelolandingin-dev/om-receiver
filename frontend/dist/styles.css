@@ -2911,6 +2911,8 @@ html[data-theme="light"] .md-body code.md-inline-code {
 
 .md-file-preview {
   margin-top: 8px;
+  width: 100%;
+  max-width: 100%;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
@@ -2921,13 +2923,27 @@ html[data-theme="light"] .md-body code.md-inline-code {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   padding: 6px 10px;
   background: rgba(128, 128, 128, 0.08);
   border-bottom: 1px solid var(--border);
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-2);
+}
+
+.md-file-head > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-file-head .attach-btn,
+.attach-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .md-file-body {
@@ -2937,14 +2953,51 @@ html[data-theme="light"] .md-body code.md-inline-code {
   font-size: 13px;
 }
 
+.md-long-wrap {
+  position: relative;
+}
+
+.md-long-preview {
+  max-height: 320px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
+}
+
+.md-read-more-btn {
+  margin-top: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.md-read-more-btn:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: var(--accent);
+}
+
 .modal-md {
-  width: min(780px, 92vw);
-  max-height: 86vh;
+  width: min(1320px, 94vw);
+  height: min(90vh, 960px);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
 }
 
 .md-modal-body {
-  padding: 18px 22px;
+  flex: 1;
+  min-height: 0;
+  padding: 24px 36px;
   overflow-y: auto;
+}
+
+.msg-group {
+  contain: layout style;
 }
 
 /* ================= ATTACHMENT STRIP & DRAG-DROP ================= */
