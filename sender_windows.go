@@ -85,31 +85,93 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.For
 
 Add-Type @"
 using System;
+using System.Text;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
-public class Win32Focus {
+
+public class Win32Bridge {
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left, Top, Right, Bottom; }
+
+    public static List<IntPtr> FindProcessWindows(int[] pids) {
+        var pidSet = new HashSet<uint>();
+        foreach (int p in pids) pidSet.Add((uint)p);
+        var result = new List<IntPtr>();
+        EnumWindows((hWnd, lParam) => {
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pidSet.Contains(pid)) {
+                var sbCls = new StringBuilder(128);
+                GetClassName(hWnd, sbCls, 128);
+                if (sbCls.ToString().StartsWith("WindowsForms10.Window")) {
+                    result.Add(hWnd);
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static string GetTitle(IntPtr hWnd) {
+        var sb = new StringBuilder(256);
+        GetWindowText(hWnd, sb, 256);
+        return sb.ToString();
+    }
+
+    public static void ClickHwndCenter(IntPtr hWnd) {
+        RECT r;
+        GetClientRect(hWnd, out r);
+        int x = Math.Max(1, (r.Right - r.Left) / 2);
+        int y = Math.Max(1, (r.Bottom - r.Top) / 2);
+        IntPtr lParam = (IntPtr)((y << 16) | (x & 0xFFFF));
+        PostMessage(hWnd, 0x0201, (IntPtr)1, lParam); // WM_LBUTTONDOWN
+        PostMessage(hWnd, 0x0202, IntPtr.Zero, lParam); // WM_LBUTTONUP
+    }
+
+    public static void ClickScreen(int x, int y, bool doubleClick) {
+        SetCursorPos(x, y);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); // LEFTDOWN
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); // LEFTUP
+        if (doubleClick) {
+            System.Threading.Thread.Sleep(50);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        }
+    }
 }
 "@
 
-$target     = $env:OM_TARGET
-$mode       = $env:OM_MODE
+$target     = ($env:OM_TARGET + "").Trim()
+$mode       = ($env:OM_MODE + "").Trim().ToLowerInvariant()
 $msgText    = $env:OM_MESSAGE
 $filePath   = $env:OM_FILE
-$statusText = $env:OM_STATUS
+$statusText = ($env:OM_STATUS + "").Trim()
 $callerPid  = [int]$env:OM_CALLER_PID
 
 function Focus-Window([IntPtr]$hwnd) {
     if ($hwnd -eq [IntPtr]::Zero) { return }
-    if ([Win32Focus]::IsIconic($hwnd)) {
-        [void][Win32Focus]::ShowWindow($hwnd, 9)
+    if ([Win32Bridge]::IsIconic($hwnd)) {
+        [void][Win32Bridge]::ShowWindow($hwnd, 9) # SW_RESTORE
     } else {
-        [void][Win32Focus]::ShowWindow($hwnd, 5)
+        [void][Win32Bridge]::ShowWindow($hwnd, 5) # SW_SHOW
     }
-    [void][Win32Focus]::SetForegroundWindow($hwnd)
-    Start-Sleep -Milliseconds 90
+    [void][Win32Bridge]::SetForegroundWindow($hwnd)
+    Start-Sleep -Milliseconds 110
 }
 
 function Restore-Caller {
@@ -117,7 +179,7 @@ function Restore-Caller {
         if ($callerPid -gt 0) {
             $me = Get-Process -Id $callerPid -ErrorAction SilentlyContinue
             if ($me -and $me.MainWindowHandle -ne [IntPtr]::Zero) {
-                [void][Win32Focus]::SetForegroundWindow($me.MainWindowHandle)
+                [void][Win32Bridge]::SetForegroundWindow($me.MainWindowHandle)
             }
         }
     } catch {}
@@ -137,16 +199,31 @@ function Get-OMWindows([int[]]$pids) {
     return $all
 }
 
-function Find-TargetChatWindow([object[]]$wins, [string]$name) {
-    if ([string]::IsNullOrWhiteSpace($name)) { return $null }
-    $needle = $name.Trim().ToLowerInvariant()
-    foreach ($w in $wins) {
-        $t = ($w.Current.Name + "").Trim().ToLowerInvariant()
-        if ($t -eq $needle -or $t.StartsWith($needle + " ") -or $t.StartsWith($needle + " -") -or ($t.Contains($needle) -and -not $t.StartsWith("output messenger"))) {
-            return $w
+function Ensure-OMVisible([int[]]$pids) {
+    $wins = @(Get-OMWindows $pids)
+    if ($wins.Count -gt 0) { return $wins }
+
+    # Output Messenger may be hidden in the system tray; restore via Win32 EnumWindows
+    $hwnds = [Win32Bridge]::FindProcessWindows($pids)
+    $picked = [IntPtr]::Zero
+    foreach ($h in $hwnds) {
+        $t = ([Win32Bridge]::GetTitle($h) + "").Trim().ToLowerInvariant()
+        if ($t -like "*output messenger*") {
+            $picked = $h
+            break
         }
     }
-    return $null
+    if ($picked -eq [IntPtr]::Zero -and $hwnds.Count -gt 0) {
+        $picked = $hwnds[0]
+    }
+    if ($picked -ne [IntPtr]::Zero) {
+        [void][Win32Bridge]::ShowWindow($picked, 9)
+        [void][Win32Bridge]::ShowWindow($picked, 5)
+        [void][Win32Bridge]::SetForegroundWindow($picked)
+        Start-Sleep -Milliseconds 250
+        $wins = @(Get-OMWindows $pids)
+    }
+    return $wins
 }
 
 function Find-MainWindow([object[]]$wins) {
@@ -158,101 +235,193 @@ function Find-MainWindow([object[]]$wins) {
     return $null
 }
 
-function Find-InputControl($win) {
-    $cEdit = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Edit
-    )
-    $cDoc = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Document
-    )
-    $orCond = New-Object System.Windows.Automation.OrCondition($cEdit, $cDoc)
-    $nodes = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
+function Find-SeparateChatWindow([object[]]$wins, [string]$name) {
+    if ([string]::IsNullOrWhiteSpace($name)) { return $null }
+    $needle = $name.Trim().ToLowerInvariant()
+    foreach ($w in $wins) {
+        $t = ($w.Current.Name + "").Trim().ToLowerInvariant()
+        if ($t -like "*output messenger*") { continue }
+        if ($t -eq $needle -or $t.StartsWith($needle + " ") -or $t.StartsWith($needle + " -") -or $t.Contains($needle)) {
+            return $w
+        }
+    }
+    return $null
+}
 
-    $candidates = @()
+function Find-ByAutoId($root, [string]$autoId, [switch]$RequireVisible) {
+    if (-not $root) { return $null }
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $autoId
+    )
+    $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    $fallback = $null
     foreach ($n in $nodes) {
         try {
             if (-not $n.Current.IsEnabled) { continue }
-            if ($n.Current.IsOffscreen) { continue }
             $rect = $n.Current.BoundingRectangle
-            if ($rect.Width -lt 40 -or $rect.Height -lt 14) { continue }
-            $ro = $false
-            $vp = $null
-            if ($n.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-                if ($vp.Current.IsReadOnly) { $ro = $true }
-            }
-            if ($ro) { continue }
-            $candidates += [PSCustomObject]@{ El = $n; Bottom = $rect.Bottom; Top = $rect.Top; Area = ($rect.Width * $rect.Height) }
+            $visible = (-not $n.Current.IsOffscreen) -and ($rect.Width -gt 2) -and ($rect.Height -gt 2)
+            if ($visible) { return $n }
+            if (-not $RequireVisible -and -not $fallback) { $fallback = $n }
         } catch {}
     }
-    if ($candidates.Count -eq 0) { return $null }
-    # The message composer box is always the lowest writable Edit/Document control in a chat window
-    return ($candidates | Sort-Object Bottom -Descending | Select-Object -First 1).El
+    return $fallback
 }
 
-function Try-OpenChatFromMain($mainWin, [string]$name) {
-    if (-not $mainWin -or [string]::IsNullOrWhiteSpace($name)) { return $false }
-    Focus-Window ([IntPtr]$mainWin.Current.NativeWindowHandle)
-
-    # First try clicking a matching ListItem/TreeItem directly
-    $cList = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::ListItem
-    )
-    $cTree = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::TreeItem
-    )
-    $items = $mainWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.OrCondition($cList, $cTree)))
-    $needle = $name.Trim().ToLowerInvariant()
-    foreach ($it in $items) {
-        $n = ($it.Current.Name + "").Trim().ToLowerInvariant()
-        if ($n -eq $needle -or $n.Contains($needle)) {
-            $inv = $null
-            if ($it.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
-                $inv.Invoke()
-                Start-Sleep -Milliseconds 350
-                return $true
-            }
-            $sel = $null
-            if ($it.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sel)) {
-                $sel.Select()
-                Start-Sleep -Milliseconds 120
-                [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-                Start-Sleep -Milliseconds 350
-                return $true
-            }
+function Click-Element($el, [switch]$DoubleClick) {
+    if (-not $el) { return $false }
+    try {
+        $hwnd = [IntPtr]$el.Current.NativeWindowHandle
+        if ($hwnd -ne [IntPtr]::Zero -and -not $DoubleClick) {
+            [Win32Bridge]::ClickHwndCenter($hwnd)
+            return $true
         }
-    }
+    } catch {}
+    try {
+        $rect = $el.Current.BoundingRectangle
+        if ($rect.Width -gt 1 -and $rect.Height -gt 1) {
+            $cx = [int]($rect.Left + ($rect.Width / 2))
+            $cy = [int]($rect.Top + ($rect.Height / 2))
+            [Win32Bridge]::ClickScreen($cx, $cy, [bool]$DoubleClick)
+            return $true
+        }
+    } catch {}
+    return $false
+}
 
-    # Fallback: use the search Edit box inside the main Output Messenger window
+function Find-TxtSend($win) {
+    if (-not $win) { return $null }
+    # Exact WinForms Control.Name in OutputMessenger.ChatMaster is txtSend (OM.Common.UndoTextBox)
+    $exact = Find-ByAutoId $win "txtSend" -RequireVisible
+    if ($exact) { return $exact }
+
+    # Fallback: lowest writable Edit control, explicitly excluding search/status/log-search boxes
     $cEdit = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::Edit
     )
-    $edits = $mainWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cEdit)
-    foreach ($e in $edits) {
-        if ($e.Current.IsEnabled -and -not $e.Current.IsOffscreen) {
-            try {
-                $e.SetFocus()
-                Start-Sleep -Milliseconds 80
-                $vp = $null
-                if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-                    $vp.SetValue($name)
-                } else {
-                    [System.Windows.Forms.SendKeys]::SendWait("^a")
-                    [System.Windows.Forms.Clipboard]::SetText($name)
-                    [System.Windows.Forms.SendKeys]::SendWait("^v")
-                }
-                Start-Sleep -Milliseconds 250
-                [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{ENTER}")
-                Start-Sleep -Milliseconds 450
-                return $true
-            } catch {}
+    $nodes = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cEdit)
+    $skipIds = @("txtSearch", "txtPersonalmsg", "txtSearchLog", "txtCmdArgTooltip")
+    $candidates = @()
+    foreach ($n in $nodes) {
+        try {
+            if (-not $n.Current.IsEnabled -or $n.Current.IsOffscreen) { continue }
+            $aid = ($n.Current.AutomationId + "").Trim()
+            if ($skipIds -contains $aid) { continue }
+            $rect = $n.Current.BoundingRectangle
+            if ($rect.Width -lt 40 -or $rect.Height -lt 14) { continue }
+            $vp = $null
+            if ($n.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+                if ($vp.Current.IsReadOnly) { continue }
+            }
+            $candidates += [PSCustomObject]@{ El = $n; Bottom = $rect.Bottom }
+        } catch {}
+    }
+    if ($candidates.Count -eq 0) { return $null }
+    return ($candidates | Sort-Object Bottom -Descending | Select-Object -First 1).El
+}
+
+function Get-ElementText($el) {
+    $parts = @()
+    try {
+        $n = ($el.Current.Name + "").Trim()
+        if ($n) { $parts += $n }
+    } catch {}
+    try {
+        $vp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+            $v = ($vp.Current.Value + "").Trim()
+            if ($v -and $v -ne "(null)") { $parts += $v }
         }
+    } catch {}
+    return ($parts -join " ").Trim()
+}
+
+function Select-TargetInFilterGrid($mainWin, [string]$name) {
+    $grid = Find-ByAutoId $mainWin "dgvFilterUsers" -RequireVisible
+    if (-not $grid) { return $false }
+
+    $needle = $name.Trim().ToLowerInvariant()
+    $all = $grid.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+
+    $exactEl = $null
+    $partialEl = $null
+    foreach ($el in $all) {
+        try {
+            if ($el.Current.IsOffscreen) { continue }
+            $rect = $el.Current.BoundingRectangle
+            if ($rect.Width -lt 20 -or $rect.Height -lt 12) { continue }
+            $txt = (Get-ElementText $el).ToLowerInvariant()
+            if (-not $txt) { continue }
+            # Skip section header rows in dgvFilterUsers
+            if ($txt -match '^(users|chat rooms|departments|custom groups|ai chats|messages|recent)(\s*\(\d+\))?$') { continue }
+            if ($txt -eq $needle) {
+                $exactEl = $el
+                break
+            }
+            if (-not $partialEl -and $txt.Contains($needle)) {
+                $partialEl = $el
+            }
+        } catch {}
+    }
+
+    $match = if ($exactEl) { $exactEl } else { $partialEl }
+    if ($match) {
+        [void](Click-Element $match -DoubleClick)
+        Start-Sleep -Milliseconds 320
+        return $true
     }
     return $false
+}
+
+function Open-ChatViaMainSearch($mainWin, [string]$name) {
+    if (-not $mainWin -or [string]::IsNullOrWhiteSpace($name)) { return $false }
+    Focus-Window ([IntPtr]$mainWin.Current.NativeWindowHandle)
+
+    $searchBox = Find-ByAutoId $mainWin "txtSearch" -RequireVisible
+    if (-not $searchBox) {
+        $lblSearch = Find-ByAutoId $mainWin "lblSearch"
+        if ($lblSearch) {
+            [void](Click-Element $lblSearch)
+            Start-Sleep -Milliseconds 140
+            $searchBox = Find-ByAutoId $mainWin "txtSearch" -RequireVisible
+        }
+    }
+    if (-not $searchBox) {
+        $searchBox = Find-ByAutoId $mainWin "txtSearch"
+    }
+    if (-not $searchBox) { return $false }
+
+    try {
+        $searchBox.SetFocus()
+        Start-Sleep -Milliseconds 70
+        $vp = $null
+        if ($searchBox.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+            $vp.SetValue("")
+            Start-Sleep -Milliseconds 40
+            $vp.SetValue($name)
+        } else {
+            [System.Windows.Forms.SendKeys]::SendWait("^a")
+            [System.Windows.Forms.Clipboard]::SetText($name)
+            [System.Windows.Forms.SendKeys]::SendWait("^v")
+        }
+        Start-Sleep -Milliseconds 380
+
+        $opened = Select-TargetInFilterGrid $mainWin $name
+        if (-not $opened) {
+            # Fallback keyboard selection from txtSearch -> dgvFilterUsers
+            [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{ENTER}")
+            Start-Sleep -Milliseconds 350
+        }
+
+        $closeSearch = Find-ByAutoId $mainWin "lblCloseSearch" -RequireVisible
+        if ($closeSearch) {
+            [void](Click-Element $closeSearch)
+            Start-Sleep -Milliseconds 80
+        }
+        return $true
+    } catch {
+        return $false
+    }
 }
 
 $procs = @(Get-Process -Name "OutputMessenger" -ErrorAction SilentlyContinue)
@@ -261,87 +430,16 @@ if ($procs.Count -eq 0) {
     exit 0
 }
 $pids = @($procs | ForEach-Object { $_.Id })
-$wins = @(Get-OMWindows $pids)
-
+$wins = @(Ensure-OMVisible $pids)
 $mainWin = Find-MainWindow $wins
-$chatWin = Find-TargetChatWindow $wins $target
 
-if ($mode -eq "open") {
-    if (-not $chatWin -and $target) {
-        [void](Try-OpenChatFromMain $mainWin $target)
-        $wins = @(Get-OMWindows $pids)
-        $chatWin = Find-TargetChatWindow $wins $target
-    }
-    if ($chatWin) {
-        Focus-Window ([IntPtr]$chatWin.Current.NativeWindowHandle)
-        @{ ok = $true; detail = "Focused chat window in Output Messenger"; window = $chatWin.Current.Name; method = "open" } | ConvertTo-Json -Compress
-        exit 0
-    } elseif ($mainWin) {
-        Focus-Window ([IntPtr]$mainWin.Current.NativeWindowHandle)
-        @{ ok = $true; detail = "Focused Output Messenger main window"; window = $mainWin.Current.Name; method = "open-main" } | ConvertTo-Json -Compress
-        exit 0
-    }
-    @{ ok = $false; detail = "Could not find an Output Messenger window to focus." } | ConvertTo-Json -Compress
-    exit 0
-}
-
-# Prepare payload text for slash-command modes
-$payload = $msgText
-if ($mode -eq "buzz") {
-    $payload = "/b"
-} elseif ($mode -eq "ack") {
-    if ($payload.StartsWith("/ack")) { $payload = $payload } else { $payload = "/ack " + $payload }
-} elseif ($mode -eq "status") {
-    $payload = "/p " + $statusText
-}
-
-# Try to find or open the target chat window
-if (-not $chatWin -and $target) {
-    [void](Try-OpenChatFromMain $mainWin $target)
-    for ($attempt = 0; $attempt -lt 6; $attempt++) {
-        $wins = @(Get-OMWindows $pids)
-        $chatWin = Find-TargetChatWindow $wins $target
-        if ($chatWin) { break }
-        Start-Sleep -Milliseconds 180
-    }
-}
-
-# If status mode or fallback DM via /c command, any open chat window works
-$method = "direct-chat"
-if (-not $chatWin -and ($mode -eq "status" -or $mode -eq "chat")) {
-    foreach ($w in $wins) {
-        $t = ($w.Current.Name + "").Trim().ToLowerInvariant()
-        if ($t -and -not $t.StartsWith("output messenger")) {
-            $inp = Find-InputControl $w
-            if ($inp) {
-                $chatWin = $w
-                if ($mode -eq "chat" -and $target) {
-                    $payload = "/c $target $msgText"
-                    $method = "slash-c"
-                } else {
-                    $method = "any-chat"
-                }
-                break
-            }
-        }
-    }
-}
-
-if (-not $chatWin) {
+if (-not $mainWin) {
     Restore-Caller
-    @{ ok = $false; detail = "Could not locate or open a chat window for '$target'. Open that chat once in Output Messenger (minimized is fine) and try again." } | ConvertTo-Json -Compress
+    @{ ok = $false; detail = "OutputMessenger.exe is running (PID $($pids[0])) but its window could not be restored from tray." } | ConvertTo-Json -Compress
     exit 0
 }
 
-Focus-Window ([IntPtr]$chatWin.Current.NativeWindowHandle)
-$inputEl = Find-InputControl $chatWin
-if (-not $inputEl) {
-    Restore-Caller
-    @{ ok = $false; detail = "Found window '$($chatWin.Current.Name)' but could not locate its text input box." } | ConvertTo-Json -Compress
-    exit 0
-}
-
-# Backup clipboard text
+# Backup clipboard text before any clipboard operations
 $hadClip = $false
 $prevClip = $null
 try {
@@ -352,8 +450,110 @@ try {
 } catch {}
 
 try {
+    # Mode: status (update personal message in frmMain.txtPersonalmsg)
+    if ($mode -eq "status") {
+        Focus-Window ([IntPtr]$mainWin.Current.NativeWindowHandle)
+        $pmBox = Find-ByAutoId $mainWin "txtPersonalmsg" -RequireVisible
+        if (-not $pmBox) {
+            $lblPm = Find-ByAutoId $mainWin "lblPersonalmsg"
+            if ($lblPm) {
+                [void](Click-Element $lblPm)
+                Start-Sleep -Milliseconds 140
+                $pmBox = Find-ByAutoId $mainWin "txtPersonalmsg" -RequireVisible
+            }
+        }
+        if (-not $pmBox) {
+            Restore-Caller
+            @{ ok = $false; detail = "Could not locate txtPersonalmsg in Output Messenger main window." } | ConvertTo-Json -Compress
+            exit 0
+        }
+        $pmBox.SetFocus()
+        Start-Sleep -Milliseconds 70
+        [System.Windows.Forms.SendKeys]::SendWait("^a")
+        [System.Windows.Forms.Clipboard]::SetText($statusText)
+        Start-Sleep -Milliseconds 40
+        [System.Windows.Forms.SendKeys]::SendWait("^v")
+        Start-Sleep -Milliseconds 60
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        Start-Sleep -Milliseconds 100
+        Restore-Caller
+        @{ ok = $true; detail = "Updated personal status in Output Messenger"; window = $mainWin.Current.Name; method = "txtPersonalmsg" } | ConvertTo-Json -Compress
+        exit 0
+    }
+
+    # Locate or open target chat (supports both Multi-Window and Tabbed WindowView inside frmMain)
+    $chatWin = Find-SeparateChatWindow $wins $target
+    $method = "separate-window"
+
+    if (-not $chatWin) {
+        if ($target) {
+            [void](Open-ChatViaMainSearch $mainWin $target)
+            Start-Sleep -Milliseconds 200
+            $wins = @(Get-OMWindows $pids)
+            $chatWin = Find-SeparateChatWindow $wins $target
+        }
+        if ($chatWin) {
+            $method = "search-popup"
+        } else {
+            # Tabbed mode: ChatMaster is hosted inside frmMain (pnlChatDetail)
+            $mainWin = Find-MainWindow $wins
+            if ($mainWin -and (Find-TxtSend $mainWin)) {
+                $chatWin = $mainWin
+                $method = "tabbed-main"
+            }
+        }
+    }
+
+    if ($mode -eq "open") {
+        if ($chatWin) {
+            Focus-Window ([IntPtr]$chatWin.Current.NativeWindowHandle)
+            @{ ok = $true; detail = "Opened chat in Output Messenger"; window = $chatWin.Current.Name; method = $method } | ConvertTo-Json -Compress
+            exit 0
+        }
+        Focus-Window ([IntPtr]$mainWin.Current.NativeWindowHandle)
+        @{ ok = $true; detail = "Focused Output Messenger main window"; window = $mainWin.Current.Name; method = "open-main" } | ConvertTo-Json -Compress
+        exit 0
+    }
+
+    if (-not $chatWin) {
+        Restore-Caller
+        @{ ok = $false; detail = "Could not open chat for '$target' (txtSend not found in Output Messenger)." } | ConvertTo-Json -Compress
+        exit 0
+    }
+
+    Focus-Window ([IntPtr]$chatWin.Current.NativeWindowHandle)
+
+    if ($mode -eq "buzz") {
+        $buzzBtn = Find-ByAutoId $chatWin "picBuzz" -RequireVisible
+        if (-not $buzzBtn) {
+            Restore-Caller
+            @{ ok = $false; detail = "Found chat window '$($chatWin.Current.Name)' but could not locate picBuzz button." } | ConvertTo-Json -Compress
+            exit 0
+        }
+        [void](Click-Element $buzzBtn)
+        Start-Sleep -Milliseconds 120
+        Restore-Caller
+        @{ ok = $true; detail = "Sent Buzz via Output Messenger"; window = $chatWin.Current.Name; method = "$method+picBuzz" } | ConvertTo-Json -Compress
+        exit 0
+    }
+
+    $inputEl = Find-TxtSend $chatWin
+    if (-not $inputEl) {
+        Restore-Caller
+        @{ ok = $false; detail = "Found window '$($chatWin.Current.Name)' but could not locate txtSend input box." } | ConvertTo-Json -Compress
+        exit 0
+    }
+
+    if ($mode -eq "ack") {
+        $ackBtn = Find-ByAutoId $chatWin "picAcknowledgment" -RequireVisible
+        if ($ackBtn) {
+            [void](Click-Element $ackBtn)
+            Start-Sleep -Milliseconds 100
+        }
+    }
+
     $inputEl.SetFocus()
-    Start-Sleep -Milliseconds 70
+    Start-Sleep -Milliseconds 80
 
     if ($mode -eq "file") {
         if (-not (Test-Path -LiteralPath $filePath)) {
@@ -362,26 +562,28 @@ try {
         $files = New-Object System.Collections.Specialized.StringCollection
         [void]$files.Add($filePath)
         [System.Windows.Forms.Clipboard]::SetFileDropList($files)
-        Start-Sleep -Milliseconds 60
+        Start-Sleep -Milliseconds 70
         [System.Windows.Forms.SendKeys]::SendWait("^v")
-        Start-Sleep -Milliseconds 200
+        Start-Sleep -Milliseconds 220
         [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
     } else {
-        [System.Windows.Forms.Clipboard]::SetText($payload)
+        [System.Windows.Forms.Clipboard]::SetText($msgText)
         Start-Sleep -Milliseconds 50
         [System.Windows.Forms.SendKeys]::SendWait("^v")
-        Start-Sleep -Milliseconds 60
+        Start-Sleep -Milliseconds 70
         [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
     }
     Start-Sleep -Milliseconds 100
+
+    @{ ok = $true; detail = "Sent via Output Messenger"; window = $chatWin.Current.Name; method = $method } | ConvertTo-Json -Compress
 } finally {
     if ($hadClip -and $null -ne $prevClip) {
         try { [System.Windows.Forms.Clipboard]::SetText($prevClip) } catch {}
     }
-    Restore-Caller
+    if ($mode -ne "open") {
+        Restore-Caller
+    }
 }
-
-@{ ok = $true; detail = "Sent via Output Messenger"; window = $chatWin.Current.Name; method = $method } | ConvertTo-Json -Compress
 `
 
 const psDiagnoseScript = `
@@ -400,10 +602,23 @@ $wins = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
     [System.Windows.Automation.TreeScope]::Children, $cond
 )
 $names = @()
+$foundControls = @()
+$probeIds = @("txtSearch", "lblSearch", "dgvFilterUsers", "txtSend", "picBuzz", "picAcknowledgment", "txtPersonalmsg")
 foreach ($w in $wins) {
     $names += ("{0} [{1}]" -f $w.Current.Name, $w.Current.FrameworkId)
+    foreach ($id in $probeIds) {
+        $c = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id
+        )
+        $el = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+        if ($el) {
+            $vis = if ($el.Current.IsOffscreen) { "hidden" } else { "visible" }
+            $foundControls += "$id($vis)"
+        }
+    }
 }
-@{ processFound = $true; pid = $p.Id; windows = $names; details = "Detected $($names.Count) Output Messenger window(s)" } | ConvertTo-Json -Compress
+$ctrlSummary = if ($foundControls.Count -gt 0) { "Controls: " + ($foundControls -join ", ") } else { "No UIA controls visible (window may be in tray)" }
+@{ processFound = $true; pid = $p.Id; windows = $names; details = "Detected $($names.Count) window(s). $ctrlSummary" } | ConvertTo-Json -Compress
 `
 
 func sendViaOutputMessenger(req SendRequest) (SendResult, error) {
