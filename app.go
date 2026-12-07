@@ -70,6 +70,7 @@ type App struct {
 	lastUpdate      *UpdateInfo
 	tray            *TrayManager
 	quitting        bool
+	wasMaximized    bool
 	sentReadIDs     map[string]bool
 }
 
@@ -154,6 +155,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	closeToTray := a.config.CloseToTray
 	a.mu.RUnlock()
 	if !quitting && closeToTray {
+		a.mu.Lock()
+		a.wasMaximized = runtime.WindowIsMaximised(ctx)
+		a.mu.Unlock()
 		runtime.WindowHide(ctx)
 		return true
 	}
@@ -168,9 +172,35 @@ func (a *App) ShowWindow() {
 	if a.ctx == nil {
 		return
 	}
-	runtime.WindowUnminimise(a.ctx)
+	a.mu.RLock()
+	wasMax := a.wasMaximized
+	a.mu.RUnlock()
+
+	if runtime.WindowIsMinimised(a.ctx) {
+		runtime.WindowUnminimise(a.ctx)
+	}
 	runtime.WindowShow(a.ctx)
-	runtime.Show(a.ctx)
+	if wasMax && !runtime.WindowIsMaximised(a.ctx) {
+		runtime.WindowMaximise(a.ctx)
+	}
+	BringAppWindowToFront("Outpost")
+}
+
+func (a *App) prepareForUpdateExit() {
+	a.mu.Lock()
+	a.quitting = true
+	tray := a.tray
+	a.tray = nil
+	client := a.xmpp
+	a.xmpp = nil
+	a.mu.Unlock()
+	if tray != nil {
+		tray.Close()
+	}
+	if client != nil {
+		client.Close()
+	}
+	ReleaseSingleInstance()
 }
 
 func (a *App) shutdown(ctx context.Context) {
@@ -1039,7 +1069,7 @@ func (a *App) CheckForUpdates() UpdateInfo {
 }
 
 func (a *App) InstallUpdate(downloadURL string) error {
-	return downloadAndApplyUpdate(a.ctx, downloadURL)
+	return downloadAndApplyUpdate(a.ctx, downloadURL, a.prepareForUpdateExit)
 }
 
 func (a *App) OpenExternalURL(url string) {
@@ -1212,10 +1242,11 @@ func (a *App) ShakeWindow() {
 		return
 	}
 	go func() {
-		runtime.WindowUnminimise(a.ctx)
-		runtime.WindowShow(a.ctx)
-		runtime.Show(a.ctx)
+		a.ShowWindow()
 		FlashAppWindow("Outpost", true)
+		if runtime.WindowIsMaximised(a.ctx) {
+			return
+		}
 		x, y := runtime.WindowGetPosition(a.ctx)
 		offsets := []int{-12, 12, -10, 10, -7, 7, -4, 4, 0}
 		for _, dx := range offsets {
@@ -1245,6 +1276,9 @@ func (a *App) CloseApp() {
 	closeToTray := a.config.CloseToTray
 	a.mu.RUnlock()
 	if closeToTray {
+		a.mu.Lock()
+		a.wasMaximized = runtime.WindowIsMaximised(a.ctx)
+		a.mu.Unlock()
 		runtime.WindowHide(a.ctx)
 		return
 	}

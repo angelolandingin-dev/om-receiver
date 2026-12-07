@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -132,11 +133,23 @@ func cleanupOldBinary() {
 	if err != nil {
 		return
 	}
-	_ = os.Remove(exePath + ".old")
-	_ = os.Remove(exePath + ".new")
+	removeOld := func() {
+		_ = os.Remove(exePath + ".old")
+		_ = os.Remove(exePath + ".new")
+		if matches, err := filepath.Glob(exePath + ".old.*"); err == nil {
+			for _, m := range matches {
+				_ = os.Remove(m)
+			}
+		}
+	}
+	removeOld()
+	go func() {
+		time.Sleep(2 * time.Second)
+		removeOld()
+	}()
 }
 
-func downloadAndApplyUpdate(ctx context.Context, downloadURL string) error {
+func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit func()) error {
 	if !strings.HasPrefix(downloadURL, "https://github.com/") &&
 		!strings.HasPrefix(downloadURL, "https://objects.githubusercontent.com/") {
 		return errors.New("refusing to download update from untrusted host")
@@ -225,7 +238,10 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string) error {
 		return errors.New("downloaded file is not a valid Windows executable")
 	}
 
-	_ = os.Remove(oldPath)
+	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+		// Previous .old may still be held by an older lingering process; use a unique backup name
+		oldPath = fmt.Sprintf("%s.old.%d", exePath, os.Getpid())
+	}
 	if err := os.Rename(exePath, oldPath); err != nil {
 		_ = os.Remove(newPath)
 		return fmt.Errorf("could not swap current binary: %w", err)
@@ -235,16 +251,22 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string) error {
 		return fmt.Errorf("could not install new binary: %w", err)
 	}
 
-	cmd := exec.Command(exePath)
+	if beforeExit != nil {
+		beforeExit()
+	}
+
+	cmd := exec.Command(exePath, "--updated")
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("updated successfully, please reopen manually: %w", err)
 	}
 
-	if ctx != nil {
-		go func() {
-			time.Sleep(300 * time.Millisecond)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		if ctx != nil {
 			runtime.Quit(ctx)
-		}()
-	}
+		}
+		time.Sleep(500 * time.Millisecond)
+		os.Exit(0)
+	}()
 	return nil
 }

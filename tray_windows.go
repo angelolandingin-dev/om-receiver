@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -131,6 +132,8 @@ var (
 	procDestroyMenu             = modUser32.NewProc("DestroyMenu")
 	procGetCursorPos            = modUser32.NewProc("GetCursorPos")
 	procSetForegroundWindow     = modUser32.NewProc("SetForegroundWindow")
+	procShowWindow              = modUser32.NewProc("ShowWindow")
+	procIsIconic                = modUser32.NewProc("IsIconic")
 	procFindWindowW             = modUser32.NewProc("FindWindowW")
 	procFlashWindowEx           = modUser32.NewProc("FlashWindowEx")
 	procCreateIconFromResEx     = modUser32.NewProc("CreateIconFromResourceEx")
@@ -138,7 +141,10 @@ var (
 	procLoadIconW               = modUser32.NewProc("LoadIconW")
 	procShellNotifyIconW        = modShell32.NewProc("Shell_NotifyIconW")
 	procGetModuleHandleW        = modKernel32.NewProc("GetModuleHandleW")
+	procCreateMutexW            = modKernel32.NewProc("CreateMutexW")
+	procCloseHandle             = modKernel32.NewProc("CloseHandle")
 	globalTray                  *TrayManager
+	singleInstanceHandle        uintptr
 )
 
 type TrayManager struct {
@@ -500,4 +506,58 @@ func FlashAppWindow(windowTitle string, urgent bool) {
 		dwTimeout: 0,
 	}
 	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fwi)))
+}
+
+func BringAppWindowToFront(windowTitle string) {
+	titlePtr, err := syscall.UTF16PtrFromString(windowTitle)
+	if err != nil {
+		return
+	}
+	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr)))
+	if hwnd == 0 {
+		return
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if iconic != 0 {
+		procShowWindow.Call(hwnd, 9) // SW_RESTORE only when minimized
+	} else {
+		procShowWindow.Call(hwnd, 5) // SW_SHOW preserves maximized state
+	}
+	procSetForegroundWindow.Call(hwnd)
+}
+
+func AcquireSingleInstance(windowTitle string, waitForUpdate bool) bool {
+	namePtr, err := syscall.UTF16PtrFromString("Local\\OutpostSingleInstanceMutex")
+	if err != nil {
+		return true
+	}
+	attempts := 1
+	if waitForUpdate {
+		attempts = 20 // wait up to 4s for previous version to exit during self-update
+	}
+	for i := 0; i < attempts; i++ {
+		h, _, lastErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(namePtr)))
+		if h != 0 {
+			if lastErr == syscall.Errno(183) { // ERROR_ALREADY_EXISTS
+				procCloseHandle.Call(h)
+				if waitForUpdate && i+1 < attempts {
+					time.Sleep(200 * time.Millisecond)
+					continue
+				}
+				BringAppWindowToFront(windowTitle)
+				return false
+			}
+			singleInstanceHandle = h
+			return true
+		}
+		break
+	}
+	return true
+}
+
+func ReleaseSingleInstance() {
+	if singleInstanceHandle != 0 {
+		procCloseHandle.Call(singleInstanceHandle)
+		singleInstanceHandle = 0
+	}
 }

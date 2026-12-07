@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -15,12 +16,24 @@ var assets embed.FS
 
 // Build-time variables overridden via -ldflags in CI releases.
 var (
-	AppVersion = "0.5.4"
+	AppVersion = "0.5.5"
 	RepoOwner  = "angelolandingin-dev"
 	RepoName   = "om-receiver"
 )
 
 func main() {
+	waitForUpdate := false
+	for _, arg := range os.Args[1:] {
+		if arg == "--updated" {
+			waitForUpdate = true
+			break
+		}
+	}
+	if !AcquireSingleInstance("Outpost", waitForUpdate) {
+		return
+	}
+	defer ReleaseSingleInstance()
+
 	cleanupOldBinary()
 
 	app := NewApp()
