@@ -574,15 +574,6 @@ if (-not $mainWin) {
     exit 0
 }
 
-# Fast-path for plain chat messages: invoke Output Messenger's native ChatScriptHelper.SendMessage(key, msg) silently
-if ($mode -eq "chat" -and $targetKey -and $msgText) {
-    $webRes = Invoke-OMWebExternal $topWins "SendMessage" @($targetKey, $msgText)
-    if ($webRes.ok) {
-        @{ ok = $true; detail = "Sent silently via Output Messenger"; window = $webRes.window; method = "web-external" } | ConvertTo-Json -Compress
-        exit 0
-    }
-}
-
 if ($mode -eq "status") {
     $map = Build-ControlMap $mainWin.Hwnd @("txtPersonalmsg", "lblPersonalmsg")
     $pm = $map["txtPersonalmsg"]
@@ -609,12 +600,8 @@ $method = "bg-separate"
 
 if (-not $chatWin) {
     if ($target) {
-        # Prefer Output Messenger's native ChatScriptHelper.OpenChatWindow(name) over UI search
-        $openRes = Invoke-OMWebExternal $topWins "OpenChatWindow" @($target)
-        if (-not $openRes.ok) {
-            [void](Open-ChatInBackground $mainWin $target)
-        }
-        Start-Sleep -Milliseconds 220
+        [void](Open-ChatInBackground $mainWin $target)
+        Start-Sleep -Milliseconds 180
         $topWins = [Win32Bridge]::FindTopWindows($pids)
         $chatWin = Find-SeparateChatWin $topWins $target
     }
