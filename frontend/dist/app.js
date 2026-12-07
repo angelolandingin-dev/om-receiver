@@ -9,7 +9,10 @@
     file: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
     copy: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     check: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    reply: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>`,
+    star: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
     megaphone: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 13v-2z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>`,
+    mail: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
   };
 
   const AVATAR_PALETTE = [
@@ -25,6 +28,11 @@
 
   const state = {
     messages: [],
+    contacts: [],
+    chatrooms: [],
+    presets: [],
+    availableMonths: [],
+    loadedMonths: [],
     config: {
       profileDir: "",
       theme: "obsidian",
@@ -36,15 +44,17 @@
       soundEnabled: true,
       showInlineImages: true,
       alertTypes: [],
+      starredKeys: [],
       autoCheckUpdates: true,
     },
     draftConfig: null,
-    status: { version: "0.2.0", repoUrl: "" },
+    status: { version: "0.3.0", repoUrl: "", selfName: "" },
     profiles: [],
     update: null,
     tab: "all",
     activeConvo: "__stream__",
     search: "",
+    replyTo: null,
     unreadByConvo: new Map(),
     freshIds: new Set(),
     imageCache: new Map(),
@@ -104,8 +114,7 @@
   }
 
   function linkifyEscaped(text) {
-    const escaped = esc(text);
-    return escaped.replace(
+    return esc(text).replace(
       /\b(https?:\/\/[^\s<]+)/gi,
       '<a href="$1" data-ext-url="$1">$1</a>'
     );
@@ -167,20 +176,27 @@
     return /\.(png|jpe?g|gif|webp)$/i.test(String(p || ""));
   }
 
-  function convoKey(m) {
+  function statusClass(s) {
+    const v = String(s || "").toLowerCase();
+    if (v.includes("online") || v.includes("avail")) return "online";
+    if (v.includes("away") || v.includes("idle")) return "away";
+    if (v.includes("dnd") || v.includes("busy") || v.includes("disturb")) return "dnd";
+    return "";
+  }
+
+  function messageConvoKey(m) {
+    if (m.convoKey) return m.convoKey;
     if (m.room || m.isChatroom || m.isGroupchat) {
       return "room:" + (m.groupChatKey || m.room || "group");
     }
-    if (m.userId && m.userId > 0) {
-      return "dm:" + m.userId;
-    }
-    return "dm:" + (m.peerName || m.from || "unknown").toLowerCase();
+    const peer = m.peerName || (m.isOutgoing ? m.to : m.from) || "unknown";
+    return "dm:" + peer.trim().toLowerCase();
   }
 
-  function convoTitle(m) {
+  function messageConvoTitle(m) {
     if (m.room) return m.room;
     if (m.isChatroom || m.isGroupchat) return m.groupChatKey || "Group Chat";
-    return m.peerName || m.from || "Unknown";
+    return m.peerName || (m.isOutgoing ? m.to : m.from) || "Unknown";
   }
 
   function playChime() {
@@ -215,15 +231,32 @@
 
   function buildConversations() {
     const map = new Map();
+    const contactByName = new Map();
+    for (const c of state.contacts) {
+      if (c.displayName) contactByName.set(c.displayName.toLowerCase(), c);
+    }
+    const roomByKey = new Map();
+    for (const r of state.chatrooms) {
+      if (r.key) roomByKey.set("room:" + r.key, r);
+      if (r.newKey) roomByKey.set("room:" + r.newKey, r);
+    }
+
     for (const m of state.messages) {
-      const key = convoKey(m);
+      const key = messageConvoKey(m);
       const isRoom = Boolean(m.isChatroom || m.isGroupchat || m.room);
+      const title = messageConvoTitle(m);
       const existing = map.get(key);
       if (!existing) {
+        const contact = !isRoom ? contactByName.get(title.toLowerCase()) : null;
+        const roomObj = isRoom ? roomByKey.get(key) : null;
         map.set(key, {
           key,
-          title: convoTitle(m),
-          group: m.peerGroup || (isRoom ? "Chatroom" : ""),
+          title,
+          group: (contact && contact.groupName) || m.peerGroup || (isRoom ? "Chatroom" : ""),
+          status: (contact && contact.status) || m.peerStatus || "",
+          personalMsg: (contact && contact.personalMessage) || "",
+          pinMessage: (contact && contact.pinMessage) || (roomObj && roomObj.pinMessage) || "",
+          members: (roomObj && roomObj.members) || [],
           isRoom,
           hasFiles: Boolean(m.isFile),
           count: 1,
@@ -233,15 +266,58 @@
         existing.count++;
         existing.lastMsg = m;
         if (m.isFile) existing.hasFiles = true;
-        if (!existing.group && m.peerGroup) existing.group = m.peerGroup;
       }
     }
+
+    // Ensure configured chatrooms appear even if no messages in loaded months
+    for (const r of state.chatrooms) {
+      const k = "room:" + (r.key || r.newKey);
+      if (!map.has(k) && r.name) {
+        map.set(k, {
+          key: k,
+          title: r.name,
+          group: "Chatroom",
+          status: "",
+          personalMsg: "",
+          pinMessage: r.pinMessage || "",
+          members: r.members || [],
+          isRoom: true,
+          hasFiles: false,
+          count: 0,
+          lastMsg: null,
+        });
+      }
+    }
+
     return [...map.values()].reverse();
+  }
+
+  function getActiveConversationObj() {
+    if (state.activeConvo === "__stream__") return null;
+    const found = buildConversations().find((c) => c.key === state.activeConvo);
+    if (found) return found;
+    if (state.activeConvo.startsWith("dm:")) {
+      const name = state.activeConvo.slice(3);
+      const contact = state.contacts.find((c) => c.displayName.toLowerCase() === name);
+      return {
+        key: state.activeConvo,
+        title: contact ? contact.displayName : name,
+        group: contact ? contact.groupName : "",
+        status: contact ? contact.status : "",
+        personalMsg: contact ? contact.personalMessage : "",
+        pinMessage: contact ? contact.pinMessage : "",
+        members: [],
+        isRoom: false,
+        count: 0,
+        lastMsg: null,
+      };
+    }
+    return null;
   }
 
   function renderStatus() {
     const s = state.status || {};
-    $("versionBadge").textContent = "v" + (s.version || "0.2.0").replace(/^v/, "");
+    $("versionBadge").textContent = "v" + (s.version || "0.3.0").replace(/^v/, "");
     $("tableBadge").textContent = s.activeTable || "—";
     $("statusDot").classList.toggle("connected", Boolean(s.connected));
     $("statusDot").title = s.connected ? `Connected · ${s.profileDir}` : "Disconnected";
@@ -250,19 +326,23 @@
       $("statusSub").textContent = "Waiting for OMLog.db3";
       $("errorBanner").textContent = s.error;
       $("errorBanner").classList.remove("hidden");
-      $("syncIndicator").style.background = "var(--warn)";
     } else {
       const folder = s.profileDir ? s.profileDir.split(/[\\/]/).pop() : "Local";
-      $("statusSub").textContent = `${folder} · Live`;
+      const me = s.selfName ? ` · ${s.selfName}` : "";
+      $("statusSub").textContent = `${folder}${me}`;
       $("errorBanner").classList.add("hidden");
-      $("syncIndicator").style.background = "var(--ok)";
-      $("footerInfo").textContent = `Live synced with ${folder} · Last update ${s.lastSync || "--"}`;
+    }
+
+    if (state.loadedMonths.length) {
+      const oldest = state.loadedMonths[state.loadedMonths.length - 1];
+      const newest = state.loadedMonths[0];
+      const more = state.loadedMonths.length < state.availableMonths.length ? " (+ older)" : "";
+      $("loadedMonthsLabel").textContent = `${oldest}–${newest}${more} · ${state.messages.length} msgs`;
     }
   }
 
   function renderSidebar() {
     const q = state.search.trim().toLowerCase();
-    const convos = buildConversations();
 
     const lastOverall = state.messages[state.messages.length - 1];
     $("streamCount").textContent = state.messages.length;
@@ -273,12 +353,71 @@
     }
     $("liveStreamBtn").classList.toggle("active", state.activeConvo === "__stream__");
 
+    // Directory / People tab renders full om_user_master contacts
+    if (state.tab === "directory") {
+      $("listDivider").textContent = `Directory (${state.contacts.length})`;
+      const people = state.contacts.filter((c) => {
+        if (c.isHidden) return false;
+        if (!q) return true;
+        return (
+          c.displayName.toLowerCase().includes(q) ||
+          c.groupName.toLowerCase().includes(q) ||
+          c.email.toLowerCase().includes(q)
+        );
+      });
+      if (!people.length) {
+        $("convoList").innerHTML = `<div style="padding:14px 10px;font-size:12px;color:var(--text-3);text-align:center;">No contacts match</div>`;
+        return;
+      }
+      $("convoList").innerHTML = people
+        .map((c) => {
+          const key = "dm:" + c.displayName.toLowerCase();
+          const [fg, bg] = hashColor(c.displayName);
+          const sc = statusClass(c.status);
+          const sub = [c.groupName, c.personalMessage || c.status].filter(Boolean).join(" · ") || c.email || "Direct message";
+          return `
+            <button class="convo-row ${state.activeConvo === key ? "active" : ""}" data-convo="${esc(key)}">
+              <div class="avatar" style="color:${fg};background:${bg}">
+                ${esc(initials(c.displayName))}
+                <span class="presence-dot ${sc}"></span>
+              </div>
+              <div class="convo-main">
+                <div class="convo-top">
+                  <span class="convo-title">${esc(c.displayName)}</span>
+                  <span class="convo-time">${esc(c.status || "")}</span>
+                </div>
+                <div class="convo-bottom">
+                  <span class="convo-preview">${esc(sub)}</span>
+                </div>
+              </div>
+            </button>`;
+        })
+        .join("");
+      return;
+    }
+
+    $("listDivider").textContent =
+      state.tab === "mail"
+        ? "Internal Mail"
+        : state.tab === "starred"
+          ? "Starred Chats"
+          : "Conversations";
+
+    const convos = buildConversations();
+    const starredConvos = new Set(
+      state.messages.filter((m) => m.isStarred).map((m) => messageConvoKey(m))
+    );
+    const mailConvos = new Set(
+      state.messages.filter((m) => m.isMail || m.isAnnouncement).map((m) => messageConvoKey(m))
+    );
+
     const filtered = convos.filter((c) => {
       if (state.tab === "dms" && c.isRoom) return false;
       if (state.tab === "rooms" && !c.isRoom) return false;
-      if (state.tab === "files" && !c.hasFiles) return false;
+      if (state.tab === "mail" && !mailConvos.has(c.key)) return false;
+      if (state.tab === "starred" && !starredConvos.has(c.key)) return false;
       if (!q) return true;
-      const body = cleanBody(c.lastMsg).toLowerCase();
+      const body = c.lastMsg ? cleanBody(c.lastMsg).toLowerCase() : "";
       return c.title.toLowerCase().includes(q) || body.includes(q);
     });
 
@@ -292,16 +431,16 @@
         const [fg, bg] = hashColor(c.title);
         const unread = state.unreadByConvo.get(c.key) || 0;
         const m = c.lastMsg;
-        let preview = cleanBody(m);
-        if (!preview && m.isFile) preview = `File: ${m.fileName || "Attachment"}`;
-        if (m.isOutgoing && !c.isRoom) preview = `You: ${preview}`;
-        else if (c.isRoom && m.from) preview = `${m.from}: ${preview}`;
+        let preview = m ? cleanBody(m) : "No recent messages";
+        if (m && !preview && m.isFile) preview = `File: ${m.fileName || "Attachment"}`;
+        if (m && m.isOutgoing && !c.isRoom) preview = `You: ${preview}`;
+        else if (m && c.isRoom && m.from) preview = `${m.from}: ${preview}`;
 
-        const avContent = c.isRoom ? ICONS.hash : esc(initials(c.title));
-        const badgeHtml =
-          unread > 0
-            ? `<span class="badge">${unread}</span>`
-            : "";
+        const sc = !c.isRoom ? statusClass(c.status) : "";
+        const presenceHtml = !c.isRoom && sc ? `<span class="presence-dot ${sc}"></span>` : "";
+        const avContent = c.isRoom ? ICONS.hash : `${esc(initials(c.title))}${presenceHtml}`;
+        const badgeHtml = unread > 0 ? `<span class="badge">${unread}</span>` : "";
+        const stamp = m ? formatShortStamp(m.date, m.time) : "";
 
         return `
           <button class="convo-row ${state.activeConvo === c.key ? "active" : ""}" data-convo="${esc(c.key)}">
@@ -309,7 +448,7 @@
             <div class="convo-main">
               <div class="convo-top">
                 <span class="convo-title">${esc(c.title)}</span>
-                <span class="convo-time">${esc(formatShortStamp(m.date, m.time))}</span>
+                <span class="convo-time">${esc(stamp)}</span>
               </div>
               <div class="convo-bottom">
                 <span class="convo-preview">${esc(preview || "—")}</span>
@@ -324,14 +463,17 @@
   function getVisibleMessages() {
     const q = state.search.trim().toLowerCase();
     return state.messages.filter((m) => {
+      if (state.tab === "starred" && !m.isStarred) return false;
+      if (state.tab === "mail" && !m.isMail && !m.isAnnouncement) return false;
+
       if (state.activeConvo !== "__stream__") {
-        if (convoKey(m) !== state.activeConvo) return false;
+        if (messageConvoKey(m) !== state.activeConvo) return false;
       } else {
         const isRoom = Boolean(m.isChatroom || m.isGroupchat || m.room);
         if (state.tab === "dms" && isRoom) return false;
         if (state.tab === "rooms" && !isRoom) return false;
-        if (state.tab === "files" && !m.isFile) return false;
       }
+
       if (q) {
         const hay = `${m.from} ${m.to} ${m.peerName} ${m.room} ${m.subject} ${m.fileName} ${cleanBody(m)}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -346,13 +488,16 @@
       $("headerAvatar").style.background = "color-mix(in srgb, var(--accent) 16%, var(--surface))";
       $("headerAvatar").innerHTML = ICONS.stream;
       $("headerTitle").textContent = "Live Stream";
-      $("headerSubtitle").textContent = "All recent messages across contacts and rooms";
-      $("footerCount").textContent = `${visible.length} messages`;
+      $("headerPresence").classList.add("hidden");
+      $("headerSubtitle").textContent = `All recent messages across contacts and rooms · ${visible.length} shown`;
+      $("membersBtn").classList.add("hidden");
+      $("openOmBtn").classList.add("hidden");
+      $("pinBanner").classList.add("hidden");
+      $("composerInput").placeholder = "Pick a conversation on the left, or type /p Busy to set your status…";
       return;
     }
 
-    const convos = buildConversations();
-    const cur = convos.find((c) => c.key === state.activeConvo);
+    const cur = getActiveConversationObj();
     if (!cur) return;
 
     const [fg, bg] = hashColor(cur.title);
@@ -360,10 +505,37 @@
     $("headerAvatar").style.background = bg;
     $("headerAvatar").innerHTML = cur.isRoom ? ICONS.hash : esc(initials(cur.title));
     $("headerTitle").textContent = cur.title;
-    $("headerSubtitle").textContent = cur.group
-      ? `${cur.group} · ${visible.length} messages`
-      : `${cur.isRoom ? "Chatroom" : "Direct conversation"} · ${visible.length} messages`;
-    $("footerCount").textContent = `${visible.length} messages`;
+
+    if (!cur.isRoom && cur.status) {
+      $("headerPresence").textContent = cur.status;
+      $("headerPresence").classList.remove("hidden");
+    } else {
+      $("headerPresence").classList.add("hidden");
+    }
+
+    const parts = [];
+    if (cur.group) parts.push(cur.group);
+    if (cur.personalMsg) parts.push(cur.personalMsg);
+    parts.push(`${visible.length} messages`);
+    $("headerSubtitle").textContent = parts.join(" · ");
+
+    if (cur.isRoom && cur.members && cur.members.length) {
+      $("membersCount").textContent = cur.members.length;
+      $("membersBtn").classList.remove("hidden");
+    } else {
+      $("membersBtn").classList.add("hidden");
+    }
+
+    $("openOmBtn").classList.remove("hidden");
+
+    if (cur.pinMessage) {
+      $("pinBannerText").textContent = cur.pinMessage;
+      $("pinBanner").classList.remove("hidden");
+    } else {
+      $("pinBanner").classList.add("hidden");
+    }
+
+    $("composerInput").placeholder = `Message ${cur.isRoom ? "#" + cur.title : cur.title} via Output Messenger…`;
   }
 
   function isNearBottom() {
@@ -411,9 +583,14 @@
       $("timeline").innerHTML = `
         <div class="empty-state">
           <h3>No messages to show</h3>
-          <p>Keep Output Messenger logged in and minimized — incoming chats appear here automatically.</p>
+          <p>Select another conversation or send a message below through Output Messenger.</p>
         </div>`;
       return;
+    }
+
+    const msgById = new Map();
+    for (const m of state.messages) {
+      if (m.messageId) msgById.set(m.messageId, m);
     }
 
     const isStream = state.activeConvo === "__stream__";
@@ -432,13 +609,14 @@
 
       const prevMin = prev ? parseMinutes(prev.time) : null;
       const curMin = parseMinutes(m.time);
-      const sameConvo = prev && convoKey(prev) === convoKey(m);
+      const sameConvo = prev && messageConvoKey(prev) === messageConvoKey(m);
       const sameSender =
         prev &&
         sameConvo &&
         prev.from === m.from &&
         prev.isOutgoing === m.isOutgoing &&
         !m.isAnnouncement &&
+        !m.isMail &&
         !prev.isAnnouncement &&
         prevMin !== null &&
         curMin !== null &&
@@ -461,6 +639,7 @@
       const bubbleCls = [
         "bubble",
         m.isAnnouncement ? "announcement" : "",
+        m.isMail ? "mail-card" : "",
         isFresh ? "fresh" : "",
       ]
         .filter(Boolean)
@@ -472,11 +651,21 @@
 
       let contextPill = "";
       if (isStream) {
-        const cTitle = convoTitle(m);
+        const cTitle = messageConvoTitle(m);
+        const cKey = messageConvoKey(m);
         if (m.room || m.isChatroom || m.isGroupchat) {
-          contextPill = `<span class="msg-context-pill" data-jump-convo="${esc(convoKey(m))}"># ${esc(cTitle)}</span>`;
+          contextPill = `<span class="msg-context-pill" data-jump-convo="${esc(cKey)}"># ${esc(cTitle)}</span>`;
         } else if (m.isOutgoing && cTitle && cTitle !== m.from) {
-          contextPill = `<span class="msg-context-pill" data-jump-convo="${esc(convoKey(m))}">to ${esc(cTitle)}</span>`;
+          contextPill = `<span class="msg-context-pill" data-jump-convo="${esc(cKey)}">to ${esc(cTitle)}</span>`;
+        }
+      }
+
+      let receiptHtml = "";
+      if (m.isOutgoing) {
+        if (m.seenDate || m.messageReadDate) {
+          receiptHtml = `<span class="receipt-tag" title="Seen ${esc(m.seenDate || m.messageReadDate)}">✓✓</span>`;
+        } else if (m.isDelivered || m.isServerDelivered) {
+          receiptHtml = `<span class="receipt-tag" title="Delivered">✓</span>`;
         }
       }
 
@@ -486,16 +675,34 @@
             <span class="msg-sender">${esc(m.isOutgoing && !isStream ? "You" : m.from)}</span>
             ${contextPill}
             <span>${esc(clock)}</span>
+            ${receiptHtml}
           </div>`;
 
-      const subjectHtml =
-        m.subject || m.isAnnouncement
-          ? `<div class="msg-subject">${ICONS.megaphone}<span>${esc(m.subject || "Announcement")}</span></div>`
-          : "";
+      // Reply quote block
+      let replyHtml = "";
+      if (m.replyMessageID) {
+        const orig = msgById.get(m.replyMessageID);
+        if (orig) {
+          replyHtml = `
+            <div class="reply-quote">
+              <strong>${esc(orig.from)}</strong>
+              <span>${esc(cleanBody(orig).slice(0, 120) || "Attachment")}</span>
+            </div>`;
+        }
+      }
+
+      let subjectHtml = "";
+      if (m.isAnnouncement) {
+        subjectHtml = `<div class="msg-subject">${ICONS.megaphone}<span>${esc(m.subject || "Announcement")}</span></div>`;
+      } else if (m.isMail || m.subject) {
+        subjectHtml = `<div class="msg-subject mail-subj">${ICONS.mail}<span>${esc(m.subject || "Mail")}</span></div>`;
+      }
 
       const bodyHtml = text
         ? `<div class="msg-text">${linkifyEscaped(text)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
-        : "";
+        : m.isVoiceCall
+          ? `<div class="msg-text" style="color:var(--text-2);font-style:italic;">Voice call</div>`
+          : "";
 
       let fileHtml = "";
       if (m.isFile || m.filePath) {
@@ -511,11 +718,31 @@
             <div class="attach-icon">${ICONS.file}</div>
             <div class="attach-info">
               <span class="attach-name" title="${esc(fname)}">${esc(fname)}</span>
-              <span class="attach-sub">Local attachment</span>
+              <span class="attach-sub">${esc(m.fileSize || "Local attachment")}</span>
             </div>
             ${m.filePath ? `<button class="attach-btn" data-reveal-file="${esc(m.filePath)}">Show</button>` : ""}
           </div>`;
       }
+
+      // Reactions, Acknowledgements, Stars, Priority
+      const pills = [];
+      if (m.priority && m.priority !== "0" && m.priority.toLowerCase() !== "normal") {
+        pills.push(`<span class="mini-pill">Priority: ${esc(m.priority)}</span>`);
+      }
+      if (m.isAcknowledgement || m.isAcknowledged || m.acknowledgedUsers) {
+        const ackLabel = m.acknowledgedUsers ? `Ack: ${m.acknowledgedUsers}` : m.isAcknowledged ? "Acknowledged" : "Ack requested";
+        pills.push(`<span class="mini-pill ack">${esc(ackLabel)}</span>`);
+      }
+      if (m.reactedUsers) {
+        pills.push(`<span class="mini-pill">${esc(m.reactedUsers)}</span>`);
+      }
+      if (m.votedUsers) {
+        pills.push(`<span class="mini-pill">Votes: ${esc(m.votedUsers)}</span>`);
+      }
+      if (m.isStarred) {
+        pills.push(`<span class="mini-pill star">★ Starred</span>`);
+      }
+      const pillsRow = pills.length ? `<div class="msg-badges-row">${pills.join("")}</div>` : "";
 
       html += `
         <div class="${groupCls}">
@@ -524,12 +751,16 @@
             ${metaHtml}
             <div class="bubble-row">
               <div class="${bubbleCls}">
+                ${replyHtml}
                 ${subjectHtml}
                 ${bodyHtml}
                 ${fileHtml}
+                ${pillsRow}
               </div>
               <div class="msg-actions">
                 ${sameSender ? `<span class="hover-time">${esc(clock)}</span>` : ""}
+                <button class="mini-action" data-reply-idx="${i}" title="Quote reply">${ICONS.reply}</button>
+                <button class="mini-action ${m.isStarred ? "starred" : ""}" data-star-tbl="${esc(m.table)}" data-star-id="${m.logId}" title="Star message">${ICONS.star}</button>
                 <button class="mini-action" data-copy="${esc(text || m.fileName)}" title="Copy text">${ICONS.copy}</button>
               </div>
             </div>
@@ -548,13 +779,17 @@
     }
   }
 
-  function renderUpdatePill() {
+  function renderUpdateIndicators() {
     const u = state.update;
     if (u && u.hasUpdate) {
       $("updatePillText").textContent = `Update v${u.latestVersion} ready`;
       $("updatePill").classList.remove("hidden");
+      $("topUpdateBtn").classList.add("has-update");
+      $("topUpdateLabel").textContent = `Update v${u.latestVersion}`;
     } else {
       $("updatePill").classList.add("hidden");
+      $("topUpdateBtn").classList.remove("has-update");
+      $("topUpdateLabel").textContent = "Updates";
     }
   }
 
@@ -562,7 +797,73 @@
     renderStatus();
     renderSidebar();
     renderTimeline(forceScrollBottom);
-    renderUpdatePill();
+    renderUpdateIndicators();
+  }
+
+  function setReplyTarget(m) {
+    if (!m) {
+      state.replyTo = null;
+      $("replyStrip").classList.add("hidden");
+      return;
+    }
+    state.replyTo = m;
+    $("replyTargetSender").textContent = m.from;
+    $("replyTargetText").textContent = cleanBody(m).slice(0, 90) || m.fileName || "Message";
+    $("replyStrip").classList.remove("hidden");
+    $("composerInput").focus();
+  }
+
+  async function executeSend(mode = "chat", overrideText = "", filePath = "", statusText = "") {
+    const feedback = $("sendFeedback");
+    const cur = getActiveConversationObj();
+    let text = overrideText || $("composerInput").value.trim();
+
+    // Handle slash commands directly in the composer
+    if (mode === "chat" && text.startsWith("/")) {
+      if (text === "/b" || text.startsWith("/b ")) {
+        mode = "buzz";
+      } else if (text.startsWith("/ack")) {
+        mode = "ack";
+        text = text.replace(/^\/ack\s*/i, "");
+      } else if (text.startsWith("/p ")) {
+        mode = "status";
+        statusText = text.slice(3).trim();
+      }
+    }
+
+    if (mode !== "status" && !cur) {
+      feedback.textContent = "Select a person or room from the left sidebar first.";
+      return;
+    }
+
+    if (mode === "chat" && !text) return;
+
+    if (state.replyTo && mode === "chat") {
+      const snippet = cleanBody(state.replyTo).slice(0, 80);
+      text = `> ${state.replyTo.from}: ${snippet}\n${text}`;
+    }
+
+    $("sendBtn").disabled = true;
+    feedback.textContent = "Sending via Output Messenger…";
+
+    try {
+      const res = await api().SendMessage({
+        targetName: cur ? cur.title : "",
+        targetType: cur && cur.isRoom ? "room" : "dm",
+        message: text,
+        mode,
+        filePath,
+        statusText,
+      });
+      $("composerInput").value = "";
+      $("composerInput").style.height = "auto";
+      setReplyTarget(null);
+      feedback.textContent = res.detail || "Sent";
+    } catch (err) {
+      feedback.textContent = String(err).replace(/^Error:\s*/i, "");
+    } finally {
+      $("sendBtn").disabled = false;
+    }
   }
 
   function syncSettingsUI(cfg) {
@@ -620,14 +921,14 @@
     $("installUpdateBtn").classList.add("hidden");
     $("installUpdateBtn").disabled = false;
     $("updateTitle").textContent = "Checking for Updates…";
-    $("updateMeta").textContent = `Installed v${(state.status.version || "0.2.0").replace(/^v/, "")}`;
+    $("updateMeta").textContent = `Installed v${(state.status.version || "0.3.0").replace(/^v/, "")}`;
     $("updateNotes").textContent = "Contacting GitHub Releases…";
 
     let info = state.update;
     if (forceCheck || !info) {
       info = await api().CheckForUpdates();
       state.update = info;
-      renderUpdatePill();
+      renderUpdateIndicators();
     }
 
     if (info.error) {
@@ -658,6 +959,11 @@
       hydrate(data, false);
     };
 
+    $("loadOlderBtn").onclick = async () => {
+      const data = await api().LoadOlderMonth();
+      hydrate(data, false);
+    };
+
     $("soundToggleBtn").onclick = async () => {
       state.config.soundEnabled = !state.config.soundEnabled;
       applyAppearance(state.config);
@@ -676,6 +982,38 @@
       await api().SaveConfig(state.config);
     };
 
+    $("openOmBtn").onclick = async () => {
+      const cur = getActiveConversationObj();
+      if (!cur) return;
+      try {
+        const res = await api().OpenInOutputMessenger(cur.title);
+        $("sendFeedback").textContent = res.detail;
+      } catch (err) {
+        $("sendFeedback").textContent = String(err);
+      }
+    };
+
+    $("membersBtn").onclick = () => {
+      const cur = getActiveConversationObj();
+      if (!cur || !cur.isRoom) return;
+      $("membersModalTitle").textContent = `# ${cur.title}`;
+      $("membersModalSub").textContent = `${cur.members.length} members`;
+      $("membersModalBody").innerHTML = cur.members
+        .map(
+          (m) => `
+          <div class="member-row">
+            <span>${esc(m.displayName || "User #" + m.serverUserId)}</span>
+            <span class="value-tag">${esc(m.role || (m.isActive ? "Member" : "Inactive"))}</span>
+          </div>`
+        )
+        .join("");
+      $("membersBackdrop").classList.remove("hidden");
+    };
+    $("closeMembersBtn").onclick = () => $("membersBackdrop").classList.add("hidden");
+    $("membersBackdrop").onclick = (e) => {
+      if (e.target === $("membersBackdrop")) $("membersBackdrop").classList.add("hidden");
+    };
+
     $("settingsBtn").onclick = openSettings;
     $("closeSettingsBtn").onclick = () => closeSettings(true);
     $("cancelSettingsBtn").onclick = () => closeSettings(true);
@@ -684,6 +1022,7 @@
     };
 
     $("versionBtn").onclick = () => showUpdateModal(true);
+    $("topUpdateBtn").onclick = () => showUpdateModal(true);
     $("updatePill").onclick = () => showUpdateModal(false);
     $("closeUpdateBtn").onclick = () => $("updateBackdrop").classList.add("hidden");
     $("updateBackdrop").onclick = (e) => {
@@ -721,11 +1060,12 @@
         b.classList.toggle("active", b === btn)
       );
       renderSidebar();
-      if (state.activeConvo === "__stream__") renderTimeline(true);
+      renderTimeline(true);
     };
 
     $("liveStreamBtn").onclick = () => {
       state.activeConvo = "__stream__";
+      setReplyTarget(null);
       renderSidebar();
       renderTimeline(true);
     };
@@ -735,6 +1075,7 @@
       if (!row) return;
       state.activeConvo = row.dataset.convo;
       state.unreadByConvo.delete(state.activeConvo);
+      setReplyTarget(null);
       renderSidebar();
       renderTimeline(true);
     };
@@ -754,7 +1095,40 @@
 
     $("jumpBottomBtn").onclick = () => scrollToBottom(true);
 
-    $("timeline").onclick = (e) => {
+    $("timeline").onclick = async (e) => {
+      const replyBtn = e.target.closest("[data-reply-idx]");
+      if (replyBtn) {
+        const visible = getVisibleMessages();
+        const target = visible[Number(replyBtn.dataset.replyIdx)];
+        if (target) {
+          if (state.activeConvo === "__stream__") {
+            state.activeConvo = messageConvoKey(target);
+            renderSidebar();
+            renderTimeline(true);
+          }
+          setReplyTarget(target);
+        }
+        return;
+      }
+
+      const starBtn = e.target.closest("[data-star-id]");
+      if (starBtn) {
+        const tbl = starBtn.dataset.starTbl;
+        const id = Number(starBtn.dataset.starId);
+        const keys = await api().ToggleStar(tbl, id);
+        state.config.starredKeys = keys;
+        const keyStr = `${tbl}:${id}`;
+        const set = new Set(keys);
+        for (const m of state.messages) {
+          if (`${m.table}:${m.logId}` === keyStr) {
+            m.isStarred = set.has(keyStr);
+          }
+        }
+        renderSidebar();
+        renderTimeline(false);
+        return;
+      }
+
       const copyBtn = e.target.closest("[data-copy]");
       if (copyBtn) {
         navigator.clipboard?.writeText(copyBtn.dataset.copy || "").catch(() => {});
@@ -787,6 +1161,96 @@
       }
     };
 
+    // Composer wiring
+    $("sendBtn").onclick = () => executeSend("chat");
+    $("cancelReplyBtn").onclick = () => setReplyTarget(null);
+
+    $("composerInput").addEventListener("input", () => {
+      const el = $("composerInput");
+      el.style.height = "auto";
+      el.style.height = Math.min(el.scrollHeight, 120) + "px";
+    });
+
+    $("composerInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        executeSend("chat");
+      }
+    });
+
+    $("buzzBtn").onclick = () => executeSend("buzz");
+    $("ackSendBtn").onclick = () => {
+      const text = $("composerInput").value.trim() || "Acknowledged";
+      executeSend("ack", text);
+    };
+
+    $("attachFileBtn").onclick = async () => {
+      try {
+        const picked = await api().PickFileToSend();
+        if (picked) {
+          await executeSend("file", "", picked);
+        }
+      } catch (err) {
+        $("sendFeedback").textContent = String(err);
+      }
+    };
+
+    $("presetBtn").onclick = () => {
+      const pop = $("presetPopover");
+      $("statusPopover").classList.add("hidden");
+      if (!pop.classList.contains("hidden")) {
+        pop.classList.add("hidden");
+        return;
+      }
+      const list = state.presets.length
+        ? state.presets
+        : [
+            { text: "On it, checking now.", instantSend: false },
+            { text: "Noted, thank you!", instantSend: false },
+            { text: "Give me a few minutes.", instantSend: false },
+          ];
+      pop.innerHTML = list
+        .map(
+          (p, idx) =>
+            `<button data-preset-idx="${idx}">${esc(p.text)}${p.shortcut ? ` (${esc(p.shortcut)})` : ""}</button>`
+        )
+        .join("");
+      pop.classList.remove("hidden");
+    };
+
+    $("presetPopover").onclick = (e) => {
+      const btn = e.target.closest("[data-preset-idx]");
+      if (!btn) return;
+      const list = state.presets.length
+        ? state.presets
+        : [
+            { text: "On it, checking now.", instantSend: false },
+            { text: "Noted, thank you!", instantSend: false },
+            { text: "Give me a few minutes.", instantSend: false },
+          ];
+      const item = list[Number(btn.dataset.presetIdx)];
+      $("presetPopover").classList.add("hidden");
+      if (!item) return;
+      if (item.instantSend) {
+        executeSend("chat", item.text);
+      } else {
+        $("composerInput").value = item.text;
+        $("composerInput").focus();
+      }
+    };
+
+    $("presenceMenuBtn").onclick = () => {
+      $("presetPopover").classList.add("hidden");
+      $("statusPopover").classList.toggle("hidden");
+    };
+
+    $("statusPopover").onclick = (e) => {
+      const btn = e.target.closest("[data-status-val]");
+      if (!btn) return;
+      $("statusPopover").classList.add("hidden");
+      executeSend("status", "", "", btn.dataset.statusVal);
+    };
+
     // Keyboard shortcuts
     window.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -794,12 +1258,25 @@
         $("searchInput").focus();
         $("searchInput").select();
       } else if (e.key === "Escape") {
+        $("presetPopover").classList.add("hidden");
+        $("statusPopover").classList.add("hidden");
         if (!$("settingsBackdrop").classList.contains("hidden")) closeSettings(true);
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
+        if (!$("membersBackdrop").classList.contains("hidden")) $("membersBackdrop").classList.add("hidden");
       }
     });
 
-    // Settings live preview
+    // Settings live preview & bridge diagnostics
+    $("diagBridgeBtn").onclick = async () => {
+      $("diagOutput").textContent = "Inspecting OutputMessenger.exe windows…";
+      try {
+        const diag = await api().DiagnoseBridge();
+        $("diagOutput").textContent = `${diag.details} (PID ${diag.pid})\n${(diag.windows || []).join("\n")}`;
+      } catch (err) {
+        $("diagOutput").textContent = String(err);
+      }
+    };
+
     $("themePicker").onclick = (e) => {
       const btn = e.target.closest(".theme-card");
       if (!btn || !state.draftConfig) return;
@@ -875,7 +1352,12 @@
     state.status = data.status || state.status;
     state.config = { ...state.config, ...(data.config || {}) };
     state.messages = data.messages || [];
+    state.contacts = data.contacts || [];
+    state.chatrooms = data.chatrooms || [];
+    state.presets = data.presets || [];
     state.profiles = data.profiles || [];
+    state.availableMonths = data.availableMonths || [];
+    state.loadedMonths = data.loadedMonths || [];
     if (data.update) state.update = data.update;
     applyAppearance(state.config);
     renderAll(forceScrollBottom);
@@ -887,9 +1369,8 @@
     window.runtime.EventsOn("om:message", (msg) => {
       if (!msg) return;
       state.messages.push(msg);
-      if (state.messages.length > 800) state.messages.shift();
 
-      const key = convoKey(msg);
+      const key = messageConvoKey(msg);
       const freshKey = `${msg.table}:${msg.logId}`;
       state.freshIds.add(freshKey);
       setTimeout(() => state.freshIds.delete(freshKey), 2500);
@@ -913,6 +1394,13 @@
       }
     });
 
+    window.runtime.EventsOn("om:directory", (dir) => {
+      if (!dir) return;
+      if (dir.contacts) state.contacts = dir.contacts;
+      if (dir.chatrooms) state.chatrooms = dir.chatrooms;
+      renderSidebar();
+    });
+
     window.runtime.EventsOn("om:status", (status) => {
       state.status = status;
       renderStatus();
@@ -920,7 +1408,7 @@
 
     window.runtime.EventsOn("update:available", (info) => {
       state.update = info;
-      renderUpdatePill();
+      renderUpdateIndicators();
     });
 
     window.runtime.EventsOn("update:progress", (p) => {
