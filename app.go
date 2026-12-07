@@ -712,17 +712,32 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 
 	if mode == "status" {
+		presType := ""
 		show := ""
-		switch strings.ToLower(req.StatusText) {
-		case "away":
+		statusText := strings.TrimSpace(req.StatusText)
+		switch strings.ToLower(statusText) {
+		case "online", "available":
+			show = ""
+			statusText = ""
+		case "idle":
+			show = "xa"
+			statusText = "Idle"
+		case "away", "stepped out":
 			show = "away"
-		case "busy", "in a meeting", "do not disturb":
+		case "lunch":
+			show = "lunch"
+		case "meeting", "in a meeting":
+			show = "meet"
+		case "busy", "do not disturb", "dnd":
 			show = "dnd"
+		case "invisible":
+			presType = "invisible"
+			statusText = ""
 		}
-		if err := client.SendPresence(show, req.StatusText); err != nil {
+		if err := client.SendPresence(presType, show, statusText); err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
-		return SendResult{OK: true, Detail: "Status updated", Method: "xmpp"}, nil
+		return SendResult{OK: true, Detail: "Status set to " + req.StatusText, Method: "xmpp"}, nil
 	}
 
 	isRoom := req.TargetType == "room"

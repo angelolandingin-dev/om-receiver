@@ -453,14 +453,25 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 		return
 	}
 	status := "Online"
-	if p.Type == "unavailable" {
+	switch strings.ToLower(strings.TrimSpace(p.Type)) {
+	case "unavailable":
 		status = "Offline"
-	} else {
+	case "invisible":
+		status = "Invisible"
+	default:
 		switch strings.ToLower(strings.TrimSpace(p.Show)) {
-		case "away", "xa":
+		case "away":
 			status = "Away"
+		case "xa":
+			status = "Idle"
 		case "dnd":
 			status = "Busy"
+		case "lunch":
+			status = "Lunch"
+		case "meet":
+			status = "Meeting"
+		case "mobile":
+			status = "Mobile"
 		}
 	}
 	c.cb.OnPresence(XMPPPresenceEvent{
@@ -648,9 +659,13 @@ func (c *XMPPClient) SendAck(toJID, origMsgID, tableName string, isRoom bool) er
 	return c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendPresence(show, statusText string) error {
+func (c *XMPPClient) SendPresence(presenceType, show, statusText string) error {
 	var b strings.Builder
-	b.WriteString("<presence>")
+	if presenceType != "" {
+		fmt.Fprintf(&b, "<presence type='%s'>", xmlEscape(presenceType))
+	} else {
+		b.WriteString("<presence>")
+	}
 	if show != "" {
 		fmt.Fprintf(&b, "<show>%s</show>", xmlEscape(show))
 	}

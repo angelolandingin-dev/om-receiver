@@ -243,11 +243,27 @@
     return /\.(png|jpe?g|gif|webp)$/i.test(String(p || ""));
   }
 
+  function normalizeStatusLabel(s) {
+    const raw = String(s || "").trim();
+    const v = raw.toLowerCase();
+    if (!v) return "";
+    if (v === "f" || v === "available" || v === "online" || v === "chat") return "Online";
+    if (v === "xa" || v === "idle") return "Idle";
+    if (v === "away" || v.includes("step")) return "Away";
+    if (v === "lunch") return "Lunch";
+    if (v === "meet" || v.includes("meeting")) return "Meeting";
+    if (v === "dnd" || v === "busy" || v.includes("disturb")) return "Busy";
+    if (v === "mobile") return "Mobile";
+    if (v === "invisible") return "Invisible";
+    if (v === "offline" || v === "unavailable") return "Offline";
+    return raw;
+  }
+
   function statusClass(s) {
-    const v = String(s || "").toLowerCase();
-    if (v.includes("online") || v.includes("avail")) return "online";
-    if (v.includes("away") || v.includes("idle")) return "away";
-    if (v.includes("dnd") || v.includes("busy") || v.includes("disturb")) return "dnd";
+    const v = normalizeStatusLabel(s).toLowerCase();
+    if (v === "online" || v === "mobile") return "online";
+    if (v === "away" || v === "idle" || v === "lunch") return "away";
+    if (v === "busy" || v === "meeting") return "dnd";
     return "";
   }
 
@@ -633,9 +649,10 @@
     }
     $("headerSubtitle").textContent = subParts.join(" · ") || "Direct message";
 
-    const sc = !cur.isRoom ? statusClass(cur.status) : "";
-    if (cur.status && !cur.isRoom) {
-      presence.textContent = cur.status;
+    const statusLabel = !cur.isRoom ? normalizeStatusLabel(cur.status) : "";
+    const sc = statusLabel ? statusClass(statusLabel) : "";
+    if (statusLabel && !cur.isRoom) {
+      presence.textContent = statusLabel;
       presence.className = `presence-pill ${sc}`;
       presence.classList.remove("hidden");
       if (sc) {
