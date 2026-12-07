@@ -15,7 +15,7 @@ var assets embed.FS
 
 // Build-time variables overridden via -ldflags in CI releases.
 var (
-	AppVersion = "0.4.3"
+	AppVersion = "0.5.0"
 	RepoOwner  = "angelolandingin-dev"
 	RepoName   = "om-receiver"
 )
@@ -26,7 +26,7 @@ func main() {
 	app := NewApp()
 
 	err := wails.Run(&options.App{
-		Title:            "OM Receiver",
+		Title:            "Outpost",
 		Width:            1140,
 		Height:           760,
 		MinWidth:         820,
@@ -35,6 +35,7 @@ func main() {
 		AssetServer:      &assetserver.Options{Assets: assets},
 		BackgroundColour: &options.RGBA{R: 12, G: 13, B: 16, A: 255},
 		OnStartup:        app.startup,
+		OnBeforeClose:    app.beforeClose,
 		OnShutdown:       app.shutdown,
 		Bind: []interface{}{
 			app,

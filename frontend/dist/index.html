@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OM Receiver</title>
+  <title>Outpost</title>
   <link rel="stylesheet" href="./styles.css" />
   <style id="customUserCss"></style>
 </head>
@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.4.2</span>
+        <span class="login-ver" id="loginVersionBadge">v0.5.0</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -31,10 +31,13 @@
       <form class="login-card" id="loginForm" autocomplete="off">
         <div class="login-header">
           <div class="login-logo">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+              <path d="M19 13.5a2.2 2.2 0 0 1-2.2 2.2H8.4L5 19V6.8A2.2 2.2 0 0 1 7.2 4.6h6.6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="18.2" cy="5.8" r="2.6" fill="currentColor"/>
+            </svg>
           </div>
-          <h1>Sign in to OM Receiver</h1>
-          <p>Connect directly to your Output Messenger server</p>
+          <h1>Sign in to Outpost</h1>
+          <p>Fast, customizable desktop client for Output Messenger</p>
         </div>
 
         <div class="login-error hidden" id="loginError"></div>
@@ -84,9 +87,12 @@
   <div class="app-shell hidden" id="appShell">
     <!-- 1. Slim Left Workspace Rail -->
     <nav class="rail" aria-label="Primary navigation">
-      <div class="rail-brand" title="OM Receiver">
+      <div class="rail-brand" title="Outpost">
         <div class="brand-mark">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+            <path d="M19 13.5a2.2 2.2 0 0 1-2.2 2.2H8.4L5 19V6.8A2.2 2.2 0 0 1 7.2 4.6h6.6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="18.2" cy="5.8" r="2.7" fill="currentColor"/>
+          </svg>
         </div>
         <span class="live-dot" id="statusDot" title="Connecting…"></span>
       </div>
@@ -139,6 +145,7 @@
         <div class="sidebar-title-row">
           <h2 id="sidebarTitle">Messages</h2>
           <button class="chip-toggle" id="unreadOnlyBtn" title="Show unread conversations only">Unread</button>
+          <button class="chip-toggle hidden active" id="onlineOnlyBtn" title="Show online contacts only">Online</button>
         </div>
 
         <div class="search-wrap">
@@ -155,7 +162,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.4.2</span>
+          <span id="versionBadge">v0.5.0</span>
           <span class="dot-sep">·</span>
           <span id="loadedMonthsLabel">—</span>
         </button>
@@ -498,11 +505,11 @@
           <div class="setting-row">
             <div>
               <div class="setting-title">Message max width</div>
-              <div class="setting-desc">Bubble width cap (55% – 90%)</div>
+              <div class="setting-desc">Bubble width cap (55% – 100%)</div>
             </div>
             <div class="range-wrap">
-              <input type="range" id="msgWidthRange" min="55" max="90" step="1" />
-              <span class="value-tag" id="msgWidthVal">74%</span>
+              <input type="range" id="msgWidthRange" min="55" max="100" step="1" />
+              <span class="value-tag" id="msgWidthVal">86%</span>
             </div>
           </div>
 
@@ -550,6 +557,22 @@
 
           <div class="setting-row">
             <div>
+              <div class="setting-title">Desktop &amp; persistent alerts</div>
+              <div class="setting-desc">Show Windows Action Center toasts and persistent in-app cards on new messages</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="desktopNotifToggle" /><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Keep running in system tray</div>
+              <div class="setting-desc">Closing the window minimizes Outpost to the Windows taskbar chevron</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="closeToTrayToggle" /><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div>
               <div class="setting-title">Inline image previews</div>
               <div class="setting-desc">Render local image attachments directly in chat</div>
             </div>
@@ -588,7 +611,10 @@
               <div class="setting-title" id="settingsAccountTitle">Not signed in</div>
               <div class="setting-desc" id="settingsAccountSub">Standalone XMPP session</div>
             </div>
-            <button class="btn-ghost" id="settingsLogoutBtn">Sign Out</button>
+            <div class="inline-actions">
+              <button class="btn-ghost" id="settingsLogoutBtn">Sign Out</button>
+              <button class="btn-ghost" id="quitAppBtn">Quit Outpost</button>
+            </div>
           </div>
         </div>
       </div>
@@ -624,6 +650,9 @@
       </div>
     </div>
   </div>
+
+  <!-- Persistent In-App Notification Stack -->
+  <div class="notif-stack" id="notifStack" aria-live="polite"></div>
 
   <script src="./app.js"></script>
 </body>

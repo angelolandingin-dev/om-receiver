@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
@@ -28,6 +29,7 @@ type Contact struct {
 	PinMessage      string `json:"pinMessage"`
 	DraftMessage    string `json:"draftMessage"`
 	Rank            int    `json:"rank"`
+	AvatarURL       string `json:"avatarUrl"`
 }
 
 type ChatroomMember struct {
@@ -117,22 +119,75 @@ type MetadataCache struct {
 	UsersByName      map[string]Contact
 	RoomsByKey       map[string]Chatroom
 	RoomCanonicalKey map[string]string
-	SelfName         string
-	StarredMsgIDs    map[string]bool
+	SelfName            string
+	StarredMsgIDs       map[string]bool
+	PhotoKeysByServerID map[int64]string
 }
 
 func newMetadataCache() *MetadataCache {
 	return &MetadataCache{
-		Contacts:         []Contact{},
-		Chatrooms:        []Chatroom{},
-		Presets:          []PresetMessage{},
-		UsersByServerID:  make(map[int64]Contact),
-		UsersByLocalID:   make(map[int64]Contact),
-		UsersByName:      make(map[string]Contact),
-		RoomsByKey:       make(map[string]Chatroom),
-		RoomCanonicalKey: make(map[string]string),
-		StarredMsgIDs:    make(map[string]bool),
+		Contacts:            []Contact{},
+		Chatrooms:           []Chatroom{},
+		Presets:             []PresetMessage{},
+		UsersByServerID:     make(map[int64]Contact),
+		UsersByLocalID:      make(map[int64]Contact),
+		UsersByName:         make(map[string]Contact),
+		RoomsByKey:          make(map[string]Chatroom),
+		RoomCanonicalKey:    make(map[string]string),
+		StarredMsgIDs:       make(map[string]bool),
+		PhotoKeysByServerID: make(map[int64]string),
 	}
+}
+
+func detectImageMIME(data []byte) string {
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg"
+	}
+	if len(data) >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 {
+		return "image/png"
+	}
+	if len(data) >= 6 && string(data[:3]) == "GIF" {
+		return "image/gif"
+	}
+	if len(data) >= 2 && data[0] == 0x42 && data[1] == 0x4D {
+		return "image/bmp"
+	}
+	return "image/jpeg"
+}
+
+func loadAvatarDataURL(photoKey string, serverUserID int64) string {
+	progData := os.Getenv("PROGRAMDATA")
+	if progData == "" {
+		progData = `C:\ProgramData`
+	}
+	base := filepath.Join(progData, "Output Messenger", "Profile")
+	var candidates []string
+	key := strings.TrimSpace(photoKey)
+	if key != "" {
+		candidates = append(candidates,
+			filepath.Join(base, "Small", key),
+			filepath.Join(base, "Small", key+".jpg"),
+			filepath.Join(base, "Small", key+".png"),
+			filepath.Join(base, key),
+			filepath.Join(base, key+".jpg"),
+			filepath.Join(base, key+".png"),
+			filepath.Join(base, "Big", key+".jpg"),
+			filepath.Join(base, "Big", key+".png"),
+		)
+	}
+	for _, p := range candidates {
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 512*1024 {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		mime := detectImageMIME(data)
+		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+	}
+	return ""
 }
 
 func listProfileDirs() []string {
@@ -250,6 +305,21 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 	}
 
 	err := withDBSnapshot(mainDB, "main", func(db *sql.DB) error {
+		// 0. User profile photo keys (om_user_photo)
+		if pRows, pErr := db.Query(`
+			SELECT COALESCE(server_user_id, 0), CAST(COALESCE(photo_key, '') AS TEXT)
+			FROM om_user_photo
+		`); pErr == nil {
+			for pRows.Next() {
+				var sid int64
+				var key string
+				if pRows.Scan(&sid, &key) == nil && sid > 0 && strings.TrimSpace(key) != "" {
+					cache.PhotoKeysByServerID[sid] = strings.TrimSpace(key)
+				}
+			}
+			pRows.Close()
+		}
+
 		// 1. Contacts (om_user_master)
 		rows, err := db.Query(`
 			SELECT
@@ -296,6 +366,9 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 					c.Status = strings.TrimSpace(c.Status)
 					c.IsActive = toBool(isAct)
 					c.IsHidden = toBool(isHid)
+					if key := cache.PhotoKeysByServerID[c.ServerUserID]; key != "" {
+						c.AvatarURL = loadAvatarDataURL(key, c.ServerUserID)
+					}
 
 					if c.DisplayName != "" {
 						cache.Contacts = append(cache.Contacts, c)

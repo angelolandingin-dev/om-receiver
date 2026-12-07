@@ -27,8 +27,11 @@ type AppConfig struct {
 	ShowAvatars      bool     `json:"showAvatars"`
 	Use24Hour        bool     `json:"use24Hour"`
 	CustomCSS        string   `json:"customCss"`
-	AlwaysOnTop      bool     `json:"alwaysOnTop"`
-	SoundEnabled     bool     `json:"soundEnabled"`
+	AlwaysOnTop          bool     `json:"alwaysOnTop"`
+	CloseToTray          bool     `json:"closeToTray"`
+	DesktopNotifications bool     `json:"desktopNotifications"`
+	PeopleOnlineOnly     bool     `json:"peopleOnlineOnly"`
+	SoundEnabled         bool     `json:"soundEnabled"`
 	ShowInlineImages bool     `json:"showInlineImages"`
 	AlertTypes       []string `json:"alertTypes"`
 	StarredKeys      []string `json:"starredKeys"`
@@ -54,13 +57,16 @@ func defaultConfig() AppConfig {
 		Density:          "comfortable",
 		FontSize:         14,
 		BubbleRadius:     15,
-		SidebarWidth:     292,
-		MessageMaxWidth:  74,
-		ShowAvatars:      true,
-		Use24Hour:        false,
-		CustomCSS:        "",
-		AlwaysOnTop:      false,
-		SoundEnabled:     true,
+		SidebarWidth:         292,
+		MessageMaxWidth:      86,
+		ShowAvatars:          true,
+		Use24Hour:            false,
+		CustomCSS:            "",
+		AlwaysOnTop:          false,
+		CloseToTray:          true,
+		DesktopNotifications: true,
+		PeopleOnlineOnly:     true,
+		SoundEnabled:         true,
 		ShowInlineImages: true,
 		AlertTypes:       []string{},
 		StarredKeys:      []string{},
@@ -120,8 +126,8 @@ func normalizeConfig(cfg *AppConfig) {
 	if cfg.SidebarWidth < 240 || cfg.SidebarWidth > 360 {
 		cfg.SidebarWidth = 292
 	}
-	if cfg.MessageMaxWidth < 55 || cfg.MessageMaxWidth > 90 {
-		cfg.MessageMaxWidth = 74
+	if cfg.MessageMaxWidth < 55 || cfg.MessageMaxWidth > 100 {
+		cfg.MessageMaxWidth = 86
 	}
 	if cfg.AlertTypes == nil {
 		cfg.AlertTypes = []string{}

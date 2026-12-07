@@ -1,6 +1,6 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "om-receiver",
+  "name": "Outpost",
   "outputfilename": "om-receiver",
   "frontend:dir": "frontend",
   "frontend:build": "",

@@ -76,5 +76,5 @@ jobs:
           gh release create "$TAG" \
             dist/om-receiver-windows-amd64.exe \
             dist/SHA256SUMS.txt \
-            --title "OM Receiver ${TAG}" \
+            --title "Outpost ${TAG}" \
             --generate-notes

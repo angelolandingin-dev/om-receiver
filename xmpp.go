@@ -668,6 +668,24 @@ func (c *XMPPClient) SendAck(toJID, origMsgID, tableName string, isRoom bool) er
 	return c.sendRaw(stanza)
 }
 
+func (c *XMPPClient) SendReadReceipt(toJID, origMsgID string, isRoom bool) error {
+	if toJID == "" || origMsgID == "" {
+		return nil
+	}
+	msgType := "chat"
+	extra := ""
+	if isRoom {
+		msgType = "groupchat"
+		extra = ` chatroom='1'`
+	}
+	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	stanza := fmt.Sprintf(
+		`<message to='%s' from='%s' type='%s'%s dt='%s'><x xmlns='jabber:x:event'><displayed/><id>%s</id></x></message>`,
+		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(dt), xmlEscape(origMsgID),
+	)
+	return c.sendRaw(stanza)
+}
+
 func (c *XMPPClient) SendPresence(presenceType, show, statusText string) error {
 	var b strings.Builder
 	if presenceType != "" {

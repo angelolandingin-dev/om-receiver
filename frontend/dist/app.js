@@ -115,11 +115,14 @@
       fontSize: 14,
       bubbleRadius: 15,
       sidebarWidth: 292,
-      messageMaxWidth: 74,
+      messageMaxWidth: 86,
       showAvatars: true,
       use24Hour: false,
       customCss: "",
       alwaysOnTop: false,
+      closeToTray: true,
+      desktopNotifications: true,
+      peopleOnlineOnly: true,
       soundEnabled: true,
       showInlineImages: true,
       alertTypes: [],
@@ -129,15 +132,17 @@
       autoCheckUpdates: true,
     },
     draftConfig: null,
-    status: { version: "0.4.2", repoUrl: "", selfName: "", myStatus: "Online", serverAddr: "" },
+    status: { version: "0.5.0", repoUrl: "", selfName: "", myStatus: "Online", serverAddr: "" },
     profiles: [],
     update: null,
     tab: "all",
     unreadOnly: false,
+    onlineOnly: true,
     activeConvo: "",
     search: "",
     replyTo: null,
     unreadByConvo: new Map(),
+    readSentIds: new Set(),
     freshIds: new Set(),
     imageCache: new Map(),
     pendingNewInView: 0,
@@ -195,6 +200,80 @@
     const parts = clean.split(/\s+/).filter(Boolean);
     if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
     return clean.slice(0, 2).toUpperCase();
+  }
+
+  function getContactAvatar(name) {
+    if (!name) return "";
+    const low = String(name).trim().toLowerCase();
+    const c = state.contacts.find((u) => (u.displayName || "").trim().toLowerCase() === low);
+    return (c && c.avatarUrl) ? c.avatarUrl : "";
+  }
+
+  function avatarInner(name, isRoom = false, explicitUrl = "") {
+    if (isRoom) return ICONS.hash;
+    const url = explicitUrl || getContactAvatar(name);
+    if (url) {
+      return `<img src="${url}" alt="" loading="lazy" />`;
+    }
+    return esc(initials(name));
+  }
+
+  function pushPersistentNotif({ convoKey = "", sender = "Outpost", text = "", urgent = false }) {
+    if (state.config.desktopNotifications !== false || urgent) {
+      api()?.NotifyUser(urgent ? `⚡ BUZZ from ${sender}` : sender, text || (urgent ? "Sent you a Buzz!" : "New message"), urgent);
+    }
+    if (!urgent && state.config.desktopNotifications === false) return;
+    if (!urgent && convoKey && state.activeConvo === convoKey && document.hasFocus()) return;
+
+    const stack = $("notifStack");
+    if (!stack) return;
+
+    // Limit stack to 4 visible persistent cards
+    while (stack.children.length >= 4) {
+      stack.removeChild(stack.firstElementChild);
+    }
+
+    const [fg, bg] = hashColor(sender);
+    const card = document.createElement("div");
+    card.className = `notif-card${urgent ? " urgent" : ""}`;
+    card.innerHTML = `
+      <div class="avatar" style="color:${fg};background:${bg};width:34px;height:34px;">${avatarInner(sender, false)}</div>
+      <div class="notif-body">
+        <div class="notif-title">${urgent ? "⚡ BUZZ · " : ""}${esc(sender)}</div>
+        <div class="notif-text">${esc(text || (urgent ? "Sent you an urgent Buzz!" : "New message"))}</div>
+      </div>
+      <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
+    `;
+    card.querySelector(".notif-close").onclick = (e) => {
+      e.stopPropagation();
+      card.remove();
+    };
+    card.onclick = () => {
+      if (convoKey) {
+        selectConversation(convoKey);
+      }
+      card.remove();
+    };
+    stack.appendChild(card);
+  }
+
+  function sendReadReceiptsForConvo(key) {
+    if (!key) return;
+    const cur = getActiveConversationObj();
+    if (!cur || cur.key !== key) return;
+    const unreadIds = [];
+    for (const m of state.messages) {
+      if (messageConvoKey(m) !== key) continue;
+      if (m.isOutgoing || !m.messageId) continue;
+      if (state.readSentIds.has(m.messageId)) continue;
+      if (m.isUnread || !m.seenDate) {
+        unreadIds.push(m.messageId);
+      }
+    }
+    if (!unreadIds.length) return;
+    const batch = unreadIds.slice(-25);
+    for (const id of batch) state.readSentIds.add(id);
+    api()?.MarkMessagesRead(cur.chatKey || "", cur.title, cur.isRoom, batch).catch(() => {});
   }
 
   function stripHtmlText(raw, isHtml = false) {
@@ -654,13 +733,14 @@
         ? "Disconnected"
         : "Connecting…";
 
-    $("versionBadge").textContent = "v" + (s.version || "0.4.2").replace(/^v/, "");
+    $("versionBadge").textContent = "v" + (s.version || "0.5.0").replace(/^v/, "");
     $("loadedMonthsLabel").textContent = state.loadedMonths.length
       ? `${state.loadedMonths.length}mo`
       : s.activeTable || "—";
 
     const meName = s.selfName || state.auth.displayName || state.auth.username || "Me";
-    $("myAvatarInitials").textContent = initials(meName);
+    const meAvatar = getContactAvatar(meName);
+    $("myAvatarInitials").innerHTML = meAvatar ? `<img src="${meAvatar}" alt="" />` : esc(initials(meName));
     $("statusPopoverUser").textContent = `${meName} · ${normalizeStatusLabel(s.myStatus || "Online")}`;
     const mySc = statusClass(s.myStatus || "Online");
     $("myStatusDot").className = `avatar-presence ${mySc}`;
@@ -699,10 +779,16 @@
     $("sidebarTitle").textContent = TAB_TITLES[state.tab] || "Messages";
     $("unreadOnlyBtn").classList.toggle("active", state.unreadOnly);
     $("unreadOnlyBtn").classList.toggle("hidden", state.tab === "directory" || state.tab === "starred");
+    $("onlineOnlyBtn").classList.toggle("hidden", state.tab !== "directory");
+    $("onlineOnlyBtn").classList.toggle("active", state.onlineOnly);
 
     if (state.tab === "directory") {
-      const people = state.contacts.filter((c) => {
-        if (c.isHidden) return false;
+      const visibleContacts = state.contacts.filter((c) => !c.isHidden);
+      const onlineTotal = visibleContacts.filter((c) => Boolean(statusClass(c.status))).length;
+      $("onlineOnlyBtn").textContent = state.onlineOnly ? `Online (${onlineTotal})` : `All (${visibleContacts.length})`;
+
+      const people = visibleContacts.filter((c) => {
+        if (state.onlineOnly && !statusClass(c.status)) return false;
         if (!q) return true;
         return (
           (c.displayName || "").toLowerCase().includes(q) ||
@@ -712,20 +798,49 @@
       });
 
       if (!people.length) {
-        $("convoList").innerHTML = `<div class="sidebar-empty">No contacts match "${esc(state.search)}"</div>`;
+        $("convoList").innerHTML = `<div class="sidebar-empty">${
+          q
+            ? `No contacts match "${esc(state.search)}"`
+            : state.onlineOnly
+              ? `No contacts online right now`
+              : `No contacts available`
+        }</div>`;
         return;
       }
 
-      $("convoList").innerHTML = people
-        .map((c) => {
+      // Segregate by role / department (groupName)
+      const groups = new Map();
+      for (const c of people) {
+        const role = (c.groupName || "").trim() || "General";
+        if (!groups.has(role)) groups.set(role, []);
+        groups.get(role).push(c);
+      }
+      const sortedRoles = Array.from(groups.keys()).sort((a, b) => {
+        if (a === "General") return 1;
+        if (b === "General") return -1;
+        return a.localeCompare(b);
+      });
+
+      const chunks = [];
+      for (const role of sortedRoles) {
+        const list = groups.get(role).sort((a, b) => {
+          const oa = statusClass(a.status) ? 0 : 1;
+          const ob = statusClass(b.status) ? 0 : 1;
+          if (oa !== ob) return oa - ob;
+          return (a.displayName || "").localeCompare(b.displayName || "");
+        });
+        chunks.push(
+          `<div class="dir-group-header"><span>${esc(role)}</span><span class="dir-group-count">${list.length}</span></div>`
+        );
+        for (const c of list) {
           const key = "dm:" + c.displayName.toLowerCase();
           const active = state.activeConvo === key ? "active" : "";
           const [fg, bg] = hashColor(c.displayName);
           const sc = statusClass(c.status);
-          return `
+          chunks.push(`
             <button class="convo-row ${active}" data-convo="${esc(key)}">
               <div class="avatar-wrap">
-                <div class="avatar" style="color:${fg};background:${bg};">${esc(initials(c.displayName))}</div>
+                <div class="avatar" style="color:${fg};background:${bg};">${avatarInner(c.displayName, false, c.avatarUrl)}</div>
                 ${sc ? `<span class="avatar-presence ${sc}"></span>` : ""}
               </div>
               <div class="convo-main">
@@ -733,12 +848,13 @@
                   <span class="convo-title">${esc(c.displayName)}</span>
                 </div>
                 <div class="convo-bottom">
-                  <span class="convo-preview">${esc(c.personalMessage || c.groupName || c.status || "Direct message")}</span>
+                  <span class="convo-preview">${esc(c.personalMessage || normalizeStatusLabel(c.status) || "Offline")}</span>
                 </div>
               </div>
-            </button>`;
-        })
-        .join("");
+            </button>`);
+        }
+      }
+      $("convoList").innerHTML = chunks.join("");
       return;
     }
 
@@ -792,7 +908,7 @@
           <button class="convo-row ${active} ${unread > 0 ? "unread" : ""}" data-convo="${esc(c.key)}">
             <div class="avatar-wrap">
               <div class="avatar" style="color:${fg};background:${bg};">
-                ${c.isRoom ? ICONS.hash : esc(initials(c.title))}
+                ${avatarInner(c.title, c.isRoom)}
               </div>
               ${sc ? `<span class="avatar-presence ${sc}"></span>` : ""}
             </div>
@@ -824,7 +940,7 @@
     if (!cur) {
       $("headerTitle").textContent = "Select a conversation";
       $("headerSubtitle").textContent = "Choose a person or room from the sidebar";
-      $("headerAvatar").textContent = "OM";
+      $("headerAvatar").textContent = "OP";
       $("headerAvatar").style.cssText = "";
       presence.classList.add("hidden");
       presenceDot.classList.add("hidden");
@@ -835,7 +951,7 @@
 
     const [fg, bg] = hashColor(cur.title);
     $("headerTitle").textContent = cur.title;
-    $("headerAvatar").innerHTML = cur.isRoom ? ICONS.hash : esc(initials(cur.title));
+    $("headerAvatar").innerHTML = avatarInner(cur.title, cur.isRoom);
     $("headerAvatar").style.color = fg;
     $("headerAvatar").style.background = bg;
 
@@ -902,7 +1018,7 @@
     let html = `
       <div class="inspector-hero">
         <div class="inspector-avatar" style="color:${fg};background:${bg};">
-          ${cur.isRoom ? ICONS.hash : esc(initials(cur.title))}
+          ${avatarInner(cur.title, cur.isRoom)}
         </div>
         <div class="inspector-name">${esc(cur.title)}</div>
         <div class="inspector-sub">${esc(cur.isRoom ? `${cur.members.length} members` : (cur.group || statusLabel || "Direct message"))}</div>
@@ -1015,7 +1131,7 @@
 
     const avatarHtml = sameSender
       ? ""
-      : `<div class="msg-avatar" style="color:${fg};background:${bg};">${esc(initials(m.from))}</div>`;
+      : `<div class="msg-avatar" style="color:${fg};background:${bg};">${avatarInner(m.isOutgoing ? (state.status.selfName || m.from) : m.from, false)}</div>`;
 
     let receiptHtml = "";
     if (m.isOutgoing) {
@@ -1287,6 +1403,7 @@
     setReplyTarget(null);
     renderSidebar();
     renderTimeline(!jumpMsgId && !jumpMsgKey);
+    sendReadReceiptsForConvo(key);
     if (jumpMsgId || jumpMsgKey) {
       setTimeout(() => jumpToMessage(jumpMsgId, jumpMsgKey), 40);
     }
@@ -1652,11 +1769,13 @@
     $("bubbleRadiusVal").textContent = (cfg.bubbleRadius || 15) + "px";
     $("sidebarWidthRange").value = String(cfg.sidebarWidth || 292);
     $("sidebarWidthVal").textContent = (cfg.sidebarWidth || 292) + "px";
-    $("msgWidthRange").value = String(cfg.messageMaxWidth || 74);
-    $("msgWidthVal").textContent = (cfg.messageMaxWidth || 74) + "%";
+    $("msgWidthRange").value = String(cfg.messageMaxWidth || 86);
+    $("msgWidthVal").textContent = (cfg.messageMaxWidth || 86) + "%";
     $("showAvatarsToggle").checked = cfg.showAvatars !== false;
     $("use24HourToggle").checked = Boolean(cfg.use24Hour);
     $("customCssInput").value = cfg.customCss || "";
+    $("desktopNotifToggle").checked = cfg.desktopNotifications !== false;
+    $("closeToTrayToggle").checked = cfg.closeToTray !== false;
     $("inlineImagesToggle").checked = Boolean(cfg.showInlineImages);
     $("alwaysOnTopToggle").checked = Boolean(cfg.alwaysOnTop);
     $("soundSettingToggle").checked = Boolean(cfg.soundEnabled);
@@ -1706,7 +1825,7 @@
     }
 
     if (info.hasUpdate) {
-      $("updateTitle").textContent = `OM Receiver v${info.latestVersion}`;
+      $("updateTitle").textContent = `Outpost v${info.latestVersion}`;
       $("updateMeta").textContent = `Current v${info.currentVersion} → New v${info.latestVersion}`;
       $("updateNotes").textContent = info.releaseNotes || "New release ready to install.";
       if (info.downloadUrl) $("installUpdateBtn").classList.remove("hidden");
@@ -1810,6 +1929,23 @@
       state.unreadOnly = !state.unreadOnly;
       renderSidebar();
     };
+
+    $("onlineOnlyBtn").onclick = () => {
+      state.onlineOnly = !state.onlineOnly;
+      state.config.peopleOnlineOnly = state.onlineOnly;
+      renderSidebar();
+      api()?.SaveConfig(state.config).catch(() => {});
+    };
+
+    $("quitAppBtn").onclick = () => {
+      api()?.QuitApp();
+    };
+
+    window.addEventListener("focus", () => {
+      if (state.activeConvo) {
+        sendReadReceiptsForConvo(state.activeConvo);
+      }
+    });
 
     $("loadOlderBtn").onclick = async () => {
       const data = await api().LoadOlderMonth();
@@ -2483,6 +2619,8 @@
       state.draftConfig.showAvatars = $("showAvatarsToggle").checked;
       state.draftConfig.use24Hour = $("use24HourToggle").checked;
       state.draftConfig.customCss = $("customCssInput").value;
+      state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
+      state.draftConfig.closeToTray = $("closeToTrayToggle").checked;
       state.draftConfig.alwaysOnTop = $("alwaysOnTopToggle").checked;
       state.draftConfig.showInlineImages = $("inlineImagesToggle").checked;
       state.draftConfig.soundEnabled = $("soundSettingToggle").checked;
@@ -2502,6 +2640,7 @@
     if (data.auth) state.auth = data.auth;
     state.status = data.status || state.status;
     state.config = { ...state.config, ...(data.config || {}) };
+    state.onlineOnly = state.config.peopleOnlineOnly !== false;
     state.messages = data.messages || [];
     state.contacts = data.contacts || [];
     state.chatrooms = data.chatrooms || [];
@@ -2545,11 +2684,18 @@
       }
 
       if (!msg.isOutgoing && !isConvoMuted(key)) {
-        if (msg.isBuzz || cleanBody(msg).toUpperCase() === "BUZZ!") {
+        const bodyPreview = cleanBody(msg) || (msg.fileName ? `📎 ${msg.fileName}` : "New message");
+        if (msg.isBuzz || bodyPreview.toUpperCase() === "BUZZ!") {
           triggerBuzzAlert(msg.from);
+          pushPersistentNotif({ convoKey: key, sender: msg.from, text: "Sent you an urgent Buzz!", urgent: true });
         } else {
           playMessageSound();
+          pushPersistentNotif({ convoKey: key, sender: msg.from, text: bodyPreview, urgent: false });
         }
+      }
+
+      if (state.activeConvo === key && !msg.isOutgoing && document.hasFocus()) {
+        sendReadReceiptsForConvo(key);
       }
 
       const atBottom = isNearBottom();

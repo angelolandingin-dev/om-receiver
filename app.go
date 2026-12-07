@@ -68,6 +68,9 @@ type App struct {
 	messages        []Message
 	status          StatusInfo
 	lastUpdate      *UpdateInfo
+	tray            *TrayManager
+	quitting        bool
+	sentReadIDs     map[string]bool
 }
 
 func detectLastServerHost() string {
@@ -101,6 +104,7 @@ func NewApp() *App {
 		config:       cfg,
 		meta:         newMetadataCache(),
 		monthsToLoad: 2,
+		sentReadIDs:  make(map[string]bool),
 		auth: AuthState{
 			Authenticated: false,
 			Host:          cfg.ServerHost,
@@ -127,6 +131,13 @@ func (a *App) startup(ctx context.Context) {
 	// Load local history cache (read-only) so UI has metadata ready
 	a.loadLocalHistory()
 
+	// Start Windows system tray icon & apply window icon
+	a.tray = StartTray(a.ShowWindow, a.setStatusFromTray, a.QuitApp)
+	go func() {
+		time.Sleep(450 * time.Millisecond)
+		ApplyAppWindowIcon("Outpost")
+	}()
+
 	// Attempt automatic sign-in if saved credentials exist
 	if a.config.RememberLogin && a.config.ServerHost != "" && a.config.Username != "" && a.config.SavedPassword != "" {
 		go func() {
@@ -137,11 +148,41 @@ func (a *App) startup(ctx context.Context) {
 	go a.updateLoop()
 }
 
+func (a *App) beforeClose(ctx context.Context) bool {
+	a.mu.RLock()
+	quitting := a.quitting
+	closeToTray := a.config.CloseToTray
+	a.mu.RUnlock()
+	if !quitting && closeToTray {
+		runtime.WindowHide(ctx)
+		return true
+	}
+	return false
+}
+
+func (a *App) setStatusFromTray(status string) {
+	_, _ = a.SendMessage(SendRequest{Mode: "status", StatusText: status})
+}
+
+func (a *App) ShowWindow() {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
+	runtime.Show(a.ctx)
+}
+
 func (a *App) shutdown(ctx context.Context) {
 	a.mu.Lock()
 	client := a.xmpp
 	a.xmpp = nil
+	tray := a.tray
+	a.tray = nil
 	a.mu.Unlock()
+	if tray != nil {
+		tray.Close()
+	}
 	if client != nil {
 		client.Close()
 	}
@@ -343,7 +384,8 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	if a.meta == nil {
 		a.meta = newMetadataCache()
 	}
-	for _, c := range items {
+	for i := range items {
+		c := items[i]
 		if existing, ok := a.meta.UsersByServerID[c.ServerUserID]; ok && c.ServerUserID > 0 {
 			if c.DisplayName == "" {
 				c.DisplayName = existing.DisplayName
@@ -351,7 +393,25 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			if c.GroupName == "" {
 				c.GroupName = existing.GroupName
 			}
+			if c.Email == "" {
+				c.Email = existing.Email
+			}
+			if c.Phone == "" {
+				c.Phone = existing.Phone
+			}
+			if c.PersonalMessage == "" {
+				c.PersonalMessage = existing.PersonalMessage
+			}
+			if c.AvatarURL == "" {
+				c.AvatarURL = existing.AvatarURL
+			}
 		}
+		if c.AvatarURL == "" && c.ServerUserID > 0 {
+			if key := a.meta.PhotoKeysByServerID[c.ServerUserID]; key != "" {
+				c.AvatarURL = loadAvatarDataURL(key, c.ServerUserID)
+			}
+		}
+		items[i] = c
 		if c.ServerUserID > 0 {
 			a.meta.UsersByServerID[c.ServerUserID] = c
 		}
@@ -957,6 +1017,75 @@ func (a *App) GetImageDataURL(filePath string) (string, error) {
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
+func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs []string) int {
+	if len(msgIDs) == 0 {
+		return 0
+	}
+	a.mu.RLock()
+	client := a.xmpp
+	a.mu.RUnlock()
+	if client == nil || !client.IsConnected() {
+		return 0
+	}
+	targetType := "dm"
+	if isRoom {
+		targetType = "room"
+	}
+	toJID, ok := a.resolveTargetJID(targetKey, targetName, targetType)
+	if !ok {
+		return 0
+	}
+	// Cap to most recent 25 IDs per batch to avoid flooding on old threads
+	if len(msgIDs) > 25 {
+		msgIDs = msgIDs[len(msgIDs)-25:]
+	}
+	sent := 0
+	var toSend []string
+	a.mu.Lock()
+	if a.sentReadIDs == nil {
+		a.sentReadIDs = make(map[string]bool)
+	}
+	idSet := make(map[string]bool, len(msgIDs))
+	for _, id := range msgIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || a.sentReadIDs[id] {
+			continue
+		}
+		a.sentReadIDs[id] = true
+		idSet[id] = true
+		toSend = append(toSend, id)
+	}
+	if len(idSet) > 0 {
+		for i := range a.messages {
+			if idSet[a.messages[i].MessageID] {
+				a.messages[i].IsUnread = false
+			}
+		}
+	}
+	a.mu.Unlock()
+
+	for _, id := range toSend {
+		if err := client.SendReadReceipt(toJID, id, isRoom); err == nil {
+			sent++
+		}
+	}
+	return sent
+}
+
+func (a *App) NotifyUser(title, body string, urgent bool) {
+	a.mu.RLock()
+	tray := a.tray
+	enabled := a.config.DesktopNotifications
+	a.mu.RUnlock()
+	if !enabled && !urgent {
+		return
+	}
+	if tray != nil {
+		tray.Notify(title, body, urgent)
+	}
+	FlashAppWindow("Outpost", urgent)
+}
+
 func (a *App) ShakeWindow() {
 	if a.ctx == nil {
 		return
@@ -964,6 +1093,8 @@ func (a *App) ShakeWindow() {
 	go func() {
 		runtime.WindowUnminimise(a.ctx)
 		runtime.WindowShow(a.ctx)
+		runtime.Show(a.ctx)
+		FlashAppWindow("Outpost", true)
 		x, y := runtime.WindowGetPosition(a.ctx)
 		offsets := []int{-12, 12, -10, 10, -7, 7, -4, 4, 0}
 		for _, dx := range offsets {
@@ -986,6 +1117,23 @@ func (a *App) ToggleMaximizeWindow() {
 }
 
 func (a *App) CloseApp() {
+	if a.ctx == nil {
+		return
+	}
+	a.mu.RLock()
+	closeToTray := a.config.CloseToTray
+	a.mu.RUnlock()
+	if closeToTray {
+		runtime.WindowHide(a.ctx)
+		return
+	}
+	a.QuitApp()
+}
+
+func (a *App) QuitApp() {
+	a.mu.Lock()
+	a.quitting = true
+	a.mu.Unlock()
 	if a.ctx != nil {
 		runtime.Quit(a.ctx)
 	}
