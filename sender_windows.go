@@ -4,14 +4,12 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
-	"unicode/utf16"
 )
 
 type SendRequest struct {
@@ -37,25 +35,30 @@ type BridgeDiagnostics struct {
 	Details      string   `json:"details"`
 }
 
-func encodePowerShellUTF16LE(script string) string {
-	u16 := utf16.Encode([]rune(script))
-	b := make([]byte, len(u16)*2)
-	for i, v := range u16 {
-		b[i*2] = byte(v)
-		b[i*2+1] = byte(v >> 8)
-	}
-	return base64.StdEncoding.EncodeToString(b)
-}
-
 func runHiddenPowerShell(script string, extraEnv []string) (string, error) {
-	encoded := encodePowerShellUTF16LE(script)
+	tmpFile, err := os.CreateTemp("", "om-bridge-*.ps1")
+	if err != nil {
+		return "", fmt.Errorf("failed to create temp bridge script: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := tmpFile.WriteString("\xef\xbb\xbf" + script); err != nil {
+		tmpFile.Close()
+		return "", fmt.Errorf("failed to write temp bridge script: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", fmt.Errorf("failed to close temp bridge script: %w", err)
+	}
+
 	cmd := exec.Command(
 		"powershell.exe",
 		"-NoProfile",
 		"-NonInteractive",
+		"-ExecutionPolicy", "Bypass",
 		"-WindowStyle", "Hidden",
 		"-STA",
-		"-EncodedCommand", encoded,
+		"-File", tmpPath,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Env = append(os.Environ(), extraEnv...)
