@@ -157,6 +157,7 @@ var (
 	procGetWindowLongPtrW       = modUser32.NewProc("GetWindowLongPtrW")
 	procSetClassLongPtrW        = modUser32.NewProc("SetClassLongPtrW")
 	procSetWindowPos            = modUser32.NewProc("SetWindowPos")
+	procGetSystemMetrics        = modUser32.NewProc("GetSystemMetrics")
 	procFlashWindowEx           = modUser32.NewProc("FlashWindowEx")
 	procCreateIconFromResEx     = modUser32.NewProc("CreateIconFromResourceEx")
 	procDestroyIcon             = modUser32.NewProc("DestroyIcon")
@@ -536,8 +537,11 @@ func smoothstepIcon(e0, e1, x float64) float64 {
 }
 
 func renderDynamicIconPNG(size int, theme, accentHex string) []byte {
-	ss := 3
+	ss := 4
 	w := size * ss
+	pxSize := 2.0 / float64(size)
+	aa := pxSize * 0.45
+	rimW := math.Max(pxSize*1.1, 0.035)
 	ar, ag, ab := parseHexColor(accentHex)
 	r1, g1, b1, r2, g2, b2, isLight := themeTileRGB(theme)
 	// Slightly tint top-left tile surface with accent for depth
@@ -568,10 +572,10 @@ func renderDynamicIconPNG(size int, theme, accentHex string) []byte {
 					qx := math.Abs(u) - 0.50
 					qy := math.Abs(v) - 0.50
 					sdfBg := math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - 0.44
-					if sdfBg > 0.03 {
+					if sdfBg > aa {
 						continue
 					}
-					bgAlpha := 1.0 - smoothstepIcon(-0.025, 0.03, sdfBg)
+					bgAlpha := 1.0 - smoothstepIcon(-aa, aa, sdfBg)
 
 					t := (u*0.6 + v*0.8 + 1.2) / 2.4
 					if t < 0 {
@@ -583,9 +587,12 @@ func renderDynamicIconPNG(size int, theme, accentHex string) []byte {
 					g := g1*(1-t) + g2*t
 					b := b1*(1-t) + b2*t
 
-					// Crisp accent-tinted outer rim
-					if sdfBg > -0.065 && sdfBg < 0.0 {
-						rim := (1.0 - math.Abs(sdfBg+0.03)/0.035) * 0.48
+					// Crisp 1px accent-tinted inner rim without outer halo blur
+					if sdfBg > -rimW && sdfBg < 0.0 {
+						rim := 0.28
+						if !isLight {
+							rim = 0.36
+						}
 						r = r*(1-rim) + ar*rim
 						g = g*(1-rim) + ag*rim
 						b = b*(1-rim) + ab*rim
@@ -604,10 +611,10 @@ func renderDynamicIconPNG(size int, theme, accentHex string) []byte {
 					if !inGap {
 						glyphSdf = math.Min(glyphSdf, ringSdf)
 					}
-					if glyphSdf < 0.035 {
-						ga := 1.0 - smoothstepIcon(-0.025, 0.035, glyphSdf)
+					if glyphSdf < aa {
+						ga := 1.0 - smoothstepIcon(-aa, aa, glyphSdf)
 						gr, gg, gb := ar, ag, ab
-						if nodeSdf < 0.035 {
+						if nodeSdf < aa {
 							gr, gg, gb = dr, dg, db
 						}
 						r = r*(1-ga) + gr*ga
@@ -668,7 +675,7 @@ func InitWindowsAppIdentity() {
 }
 
 func buildDynamicICO(theme, accentHex string) []byte {
-	sizes := []int{16, 32, 48, 128}
+	sizes := []int{16, 20, 24, 32, 40, 48, 64, 256}
 	frames := make([][]byte, 0, len(sizes))
 	validSizes := make([]int, 0, len(sizes))
 	for _, sz := range sizes {
@@ -784,8 +791,16 @@ func findMainAppHWND(windowTitle string, excludeHWND uintptr) uintptr {
 }
 
 func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
-	hBig := createDynamicHIcon(48, theme, accentHex)
-	hSm := createDynamicHIcon(16, theme, accentHex)
+	bigSize := 48
+	if v, _, _ := procGetSystemMetrics.Call(11); v >= 24 && v <= 256 { // SM_CXICON
+		bigSize = int(v)
+	}
+	smSize := 16
+	if v, _, _ := procGetSystemMetrics.Call(49); v >= 16 && v <= 128 { // SM_CXSMICON
+		smSize = int(v)
+	}
+	hBig := createDynamicHIcon(bigSize, theme, accentHex)
+	hSm := createDynamicHIcon(smSize, theme, accentHex)
 	go syncInstalledICO(theme, accentHex)
 
 	var trayHWND uintptr
