@@ -345,44 +345,75 @@
     return /\.(md|markdown|mdown|mkd)$/i.test(String(p || ""));
   }
 
+  const mdHtmlCache = new Map();
+  const INLINE_MD_HINT = /[`*_~[\]:]/;
+
   function renderInlineMd(raw) {
+    const str = String(raw || "");
+    if (!str) return "";
+    if (!INLINE_MD_HINT.test(str)) return esc(str);
+
     const codeTokens = [];
-    let s = String(raw || "").replace(/`([^`\n]+)`/g, (_, code) => {
-      const idx = codeTokens.length;
-      codeTokens.push(`<code class="md-inline-code">${esc(code)}</code>`);
-      return `\u0000CODE${idx}\u0000`;
-    });
+    let s = str.includes("`")
+      ? str.replace(/`([^`\n]+)`/g, (_, code) => {
+          const idx = codeTokens.length;
+          codeTokens.push(`<code class="md-inline-code">${esc(code)}</code>`);
+          return `\u0000CODE${idx}\u0000`;
+        })
+      : str;
     s = esc(s);
-    // Markdown links [label](https://...)
-    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, '<a href="$2" data-ext-url="$2">$1</a>');
-    // Bare URLs not already inside href="..." or >...</a>
-    s = s.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/gi, '$1<a href="$2" data-ext-url="$2">$2</a>');
-    // Bold + Italic, Bold, Italic, Strikethrough
-    s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>");
-    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
-    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
-    s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-    // Restore inline code tokens
-    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+    if (s.includes("http")) {
+      // Markdown links [label](https://...)
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, '<a href="$2" data-ext-url="$2">$1</a>');
+      // Bare URLs not already inside href="..." or >...</a>
+      s = s.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/gi, '$1<a href="$2" data-ext-url="$2">$2</a>');
+    }
+    if (s.includes("*")) {
+      s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>");
+      s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+      s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    }
+    if (s.includes("__")) {
+      s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+    }
+    if (s.includes("~~")) {
+      s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    }
+    if (codeTokens.length) {
+      s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+    }
     return s;
   }
 
   function renderMarkdown(raw) {
-    const text = String(raw || "").replace(/\r\n/g, "\n");
-    if (!text.trim()) return "";
+    const rawStr = String(raw || "");
+    if (!rawStr.trim()) return "";
+    const cached = mdHtmlCache.get(rawStr);
+    if (cached !== undefined) return cached;
 
-    // Extract fenced code blocks first
+    const text = rawStr.includes("\r") ? rawStr.replace(/\r\n/g, "\n") : rawStr;
+
+    // Fast path for plain single-line messages with no block markdown markers
+    if (!text.includes("\n") && !/^(?:#|>|\s*[-*+]|\s*\d+\.|```)/.test(text)) {
+      const quick = `<p>${renderInlineMd(text)}</p>`;
+      if (mdHtmlCache.size > 600) mdHtmlCache.clear();
+      mdHtmlCache.set(rawStr, quick);
+      return quick;
+    }
+
+    // Extract fenced code blocks first (no giant data attribute — copy reads <code> textContent)
     const blocks = [];
-    const placeholderText = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
-      const idx = blocks.length;
-      const cleanCode = code.replace(/\n$/, "");
-      const langLabel = lang ? esc(lang) : "code";
-      blocks.push(
-        `<div class="md-code-block"><div class="md-code-head"><span>${langLabel}</span><button type="button" class="md-code-copy" data-copy-code="${esc(cleanCode)}">Copy</button></div><pre><code>${esc(cleanCode)}</code></pre></div>`
-      );
-      return `\n\u0000BLOCK${idx}\u0000\n`;
-    });
+    const placeholderText = text.includes("```")
+      ? text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+          const idx = blocks.length;
+          const cleanCode = code.replace(/\n$/, "");
+          const langLabel = lang ? esc(lang) : "code";
+          blocks.push(
+            `<div class="md-code-block"><div class="md-code-head"><span>${langLabel}</span><button type="button" class="md-code-copy" data-copy-code="1">Copy</button></div><pre><code>${esc(cleanCode)}</code></pre></div>`
+          );
+          return `\n\u0000BLOCK${idx}\u0000\n`;
+        })
+      : text;
 
     const lines = placeholderText.split("\n");
     const out = [];
@@ -502,7 +533,10 @@
       }
     }
 
-    return out.join("");
+    const result = out.join("");
+    if (mdHtmlCache.size > 600) mdHtmlCache.clear();
+    mdHtmlCache.set(rawStr, result);
+    return result;
   }
 
   function openMdPreviewModal(path, name, rawText) {
@@ -2443,7 +2477,8 @@
 
       const copyCodeBtn = e.target.closest("[data-copy-code]");
       if (copyCodeBtn) {
-        navigator.clipboard?.writeText(copyCodeBtn.dataset.copyCode || "");
+        const codeText = copyCodeBtn.closest(".md-code-block")?.querySelector("code")?.textContent || "";
+        navigator.clipboard?.writeText(codeText);
         const prev = copyCodeBtn.textContent;
         copyCodeBtn.textContent = "Copied";
         setTimeout(() => (copyCodeBtn.textContent = prev), 1200);
@@ -3193,7 +3228,42 @@
       if (ev.delivered) msg.isDelivered = true;
       if (ev.serverDelivered) msg.isServerDelivered = true;
       if (ev.displayed) msg.seenDate = new Date().toTimeString().slice(0, 5);
-      renderTimeline(false);
+
+      // Patch receipt state in-place without re-rendering the entire timeline
+      const rowEl = document.querySelector(`.msg-group[data-msg-id="${CSS.escape(ev.messageId)}"]`);
+      if (!rowEl) return;
+      const bub = rowEl.querySelector(".bubble");
+      if (bub) {
+        bub.classList.remove("receipt-sending", "receipt-sent", "receipt-delivered", "receipt-seen");
+        if (msg.seenDate || msg.messageReadDate) bub.classList.add("receipt-seen");
+        else if (msg.isDelivered) bub.classList.add("receipt-delivered");
+        else if (msg.isServerDelivered) bub.classList.add("receipt-sent");
+        else bub.classList.add("receipt-sending");
+      }
+      const sub = rowEl.querySelector(".msg-status-sub");
+      if (sub) {
+        if (msg.seenDate || msg.messageReadDate) {
+          const seenRaw = msg.seenDate || msg.messageReadDate;
+          const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
+          const seenLabel = /^00:00(:00)?$/.test(timePart.trim()) ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
+          let peerMiniAv = `<span class="st-pill-dot"></span>`;
+          if (!msg.isChatroom && msg.peerName) {
+            const [pfg, pbg] = hashColor(msg.peerName);
+            peerMiniAv = `<span class="seen-mini-av" style="color:${pfg};background:${pbg};">${avatarInner(msg.peerName, false)}</span>`;
+          }
+          sub.className = "msg-status-sub seen";
+          sub.title = `Seen ${seenRaw}`;
+          sub.innerHTML = `${peerMiniAv}<span>${esc(seenLabel)}</span>`;
+        } else if (msg.isDelivered) {
+          sub.className = "msg-status-sub delivered";
+          sub.title = "Delivered to recipient";
+          sub.innerHTML = `<span>✓✓ Delivered</span>`;
+        } else if (msg.isServerDelivered) {
+          sub.className = "msg-status-sub";
+          sub.title = "Sent to server";
+          sub.innerHTML = `<span>✓ Sent</span>`;
+        }
+      }
     });
 
     window.runtime.EventsOn("om:typing", (ev) => {
