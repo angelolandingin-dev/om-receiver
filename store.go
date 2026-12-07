@@ -69,6 +69,7 @@ type Message struct {
 	PeerGroup         string `json:"peerGroup"`
 	PeerStatus        string `json:"peerStatus"`
 	ConvoKey          string `json:"convoKey"`
+	ChatKey           string `json:"chatKey"`
 	IsOutgoing        bool   `json:"isOutgoing"`
 	Room              string `json:"room"`
 	GroupChatKey      string `json:"groupChatKey"`
@@ -592,14 +593,17 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 			}
 			if canon, ok := meta.RoomCanonicalKey[gk]; ok && canon != "" {
 				m.ConvoKey = "room:" + canon
+				m.ChatKey = canon
 			} else {
 				m.ConvoKey = "room:" + gk
+				m.ChatKey = gk
 			}
 		} else {
 			if m.Room == "" {
 				m.Room = gk
 			}
 			m.ConvoKey = "room:" + gk
+			m.ChatKey = gk
 		}
 		if m.From == "" && meta != nil {
 			if c, ok := meta.UsersByServerID[m.UserID]; ok && c.DisplayName != "" {
@@ -667,6 +671,7 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 	if matchedContact != nil {
 		m.PeerGroup = matchedContact.GroupName
 		m.PeerStatus = matchedContact.Status
+		m.ChatKey = matchedContact.UserKey
 	}
 	if m.From == "" {
 		if m.IsOutgoing && selfName != "" {

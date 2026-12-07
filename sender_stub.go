@@ -6,11 +6,19 @@ import "fmt"
 
 type SendRequest struct {
 	TargetName string `json:"targetName"`
+	TargetKey  string `json:"targetKey"`
 	TargetType string `json:"targetType"`
 	Message    string `json:"message"`
 	Mode       string `json:"mode"`
 	FilePath   string `json:"filePath"`
 	StatusText string `json:"statusText"`
+}
+
+type ReactRequest struct {
+	ChatKey   string `json:"chatKey"`
+	MessageID string `json:"messageId"`
+	Emoji     string `json:"emoji"`
+	Date      string `json:"date"`
 }
 
 type SendResult struct {
@@ -29,6 +37,10 @@ type BridgeDiagnostics struct {
 
 func sendViaOutputMessenger(req SendRequest) (SendResult, error) {
 	return SendResult{OK: false, Detail: "Windows-only bridge"}, fmt.Errorf("sending bridge is only supported on Windows")
+}
+
+func reactViaOutputMessenger(req ReactRequest) (SendResult, error) {
+	return SendResult{OK: false, Detail: "Windows-only bridge"}, fmt.Errorf("reaction bridge is only supported on Windows")
 }
 
 func diagnoseOutputMessengerBridge() (BridgeDiagnostics, error) {

@@ -17,11 +17,19 @@ import (
 
 type SendRequest struct {
 	TargetName string `json:"targetName"`
+	TargetKey  string `json:"targetKey"`
 	TargetType string `json:"targetType"` // "dm" or "room"
 	Message    string `json:"message"`
 	Mode       string `json:"mode"` // "chat", "buzz", "ack", "file", "status", "open"
 	FilePath   string `json:"filePath"`
 	StatusText string `json:"statusText"`
+}
+
+type ReactRequest struct {
+	ChatKey   string `json:"chatKey"`
+	MessageID string `json:"messageId"`
+	Emoji     string `json:"emoji"` // empty string removes user's reaction
+	Date      string `json:"date"`
 }
 
 type SendResult struct {
@@ -39,7 +47,7 @@ type BridgeDiagnostics struct {
 }
 
 func resolvePowerShellExe() string {
-	// OutputMessenger.exe is 32-bit (x86); matching 32-bit PowerShell avoids cross-bitness WinForms UIA issues.
+	// OutputMessenger.exe is 32-bit (x86); matching 32-bit PowerShell avoids cross-bitness WinForms/COM issues.
 	sysRoot := os.Getenv("SystemRoot")
 	if sysRoot == "" {
 		sysRoot = `C:\Windows`
@@ -111,6 +119,7 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.For
 Add-Type @"
 using System;
 using System.Text;
+using System.Reflection;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
@@ -133,6 +142,9 @@ public class Win32Bridge {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string lpString);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+    [DllImport("oleacc.dll")] public static extern int ObjectFromLresult(UIntPtr lResult, ref Guid riid, IntPtr wParam, [MarshalAs(UnmanagedType.IDispatch)] out object ppvObject);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -181,19 +193,56 @@ public class Win32Bridge {
         return result;
     }
 
+    public static List<IntPtr> FindIEControls(IntPtr parent) {
+        var result = new List<IntPtr>();
+        EnumChildWindows(parent, (hWnd, lParam) => {
+            var sbCls = new StringBuilder(128);
+            GetClassName(hWnd, sbCls, 128);
+            if (sbCls.ToString() == "Internet Explorer_Server") {
+                result.Add(hWnd);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static string TryInvokeWebExternal(IntPtr ieHwnd, string methodName, object[] args) {
+        try {
+            uint msg = RegisterWindowMessage("WM_HTML_GETOBJECT");
+            UIntPtr lRes;
+            IntPtr sent = SendMessageTimeout(ieHwnd, msg, IntPtr.Zero, IntPtr.Zero, 2, 2000, out lRes);
+            if (sent == IntPtr.Zero || lRes == UIntPtr.Zero) return "no-object";
+
+            Guid iidDoc2 = new Guid("332C4425-26CB-11D0-B483-00C04FD90119"); // IID_IHTMLDocument2
+            object docObj = null;
+            int hr = ObjectFromLresult(lRes, ref iidDoc2, IntPtr.Zero, out docObj);
+            if (hr != 0 || docObj == null) return "oleacc-hr:" + hr;
+
+            object winObj = docObj.GetType().InvokeMember("parentWindow", BindingFlags.GetProperty, null, docObj, null);
+            if (winObj == null) return "no-parentWindow";
+
+            object extObj = winObj.GetType().InvokeMember("external", BindingFlags.GetProperty, null, winObj, null);
+            if (extObj == null) return "no-external";
+
+            extObj.GetType().InvokeMember(methodName, BindingFlags.InvokeMethod, null, extObj, args);
+            return "OK";
+        } catch (Exception ex) {
+            return "err:" + (ex.InnerException != null ? ex.InnerException.Message : ex.Message);
+        }
+    }
+
     public static List<WinInfo> EnumAllChildren(IntPtr parent) {
         var result = new List<WinInfo>();
         EnumChildWindows(parent, (hWnd, lParam) => {
             var sbCls = new StringBuilder(128);
             GetClassName(hWnd, sbCls, 128);
             string cls = sbCls.ToString();
-            // Skip embedded IE WebBrowser hosts completely to prevent COM/UIA hangs
             if (cls == "Internet Explorer_Server" || cls == "Shell Embedding" || cls == "Shell DocObject View") {
                 return true;
             }
             RECT r;
             GetWindowRect(hWnd, out r);
-            int style = GetWindowLong(hWnd, -16); // GWL_STYLE
+            int style = GetWindowLong(hWnd, -16);
             bool isReadOnly = (cls.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0) && ((style & 0x0800) != 0);
             result.Add(new WinInfo {
                 Hwnd = hWnd, ClassName = cls, Title = "",
@@ -207,28 +256,28 @@ public class Win32Bridge {
     }
 
     public static void SetEditText(IntPtr hWnd, string text) {
-        SendMessage(hWnd, 0x000C, IntPtr.Zero, text ?? ""); // WM_SETTEXT
+        SendMessage(hWnd, 0x000C, IntPtr.Zero, text ?? "");
     }
 
     public static void PasteHwnd(IntPtr hWnd) {
-        SendMessage(hWnd, 0x0302, IntPtr.Zero, IntPtr.Zero); // WM_PASTE
+        SendMessage(hWnd, 0x0302, IntPtr.Zero, IntPtr.Zero);
     }
 
     public static void PostKey(IntPtr hWnd, int vk, int scanCode, bool extended) {
         uint downL = (uint)(1 | (scanCode << 16) | (extended ? (1 << 24) : 0));
         uint upL   = (uint)(1 | (scanCode << 16) | (extended ? (1 << 24) : 0) | (1u << 30) | (1u << 31));
-        PostMessage(hWnd, 0x0100, (IntPtr)vk, unchecked((IntPtr)(int)downL)); // WM_KEYDOWN
-        PostMessage(hWnd, 0x0101, (IntPtr)vk, unchecked((IntPtr)(int)upL));   // WM_KEYUP
+        PostMessage(hWnd, 0x0100, (IntPtr)vk, unchecked((IntPtr)(int)downL));
+        PostMessage(hWnd, 0x0101, (IntPtr)vk, unchecked((IntPtr)(int)upL));
     }
 
     public static void ClickHwndClient(IntPtr hWnd, int x, int y, bool doubleClick) {
         IntPtr lParam = (IntPtr)((y << 16) | (x & 0xFFFF));
-        PostMessage(hWnd, 0x0201, (IntPtr)1, lParam); // WM_LBUTTONDOWN
-        PostMessage(hWnd, 0x0202, IntPtr.Zero, lParam); // WM_LBUTTONUP
+        PostMessage(hWnd, 0x0201, (IntPtr)1, lParam);
+        PostMessage(hWnd, 0x0202, IntPtr.Zero, lParam);
         if (doubleClick) {
             System.Threading.Thread.Sleep(45);
-            PostMessage(hWnd, 0x0203, (IntPtr)1, lParam); // WM_LBUTTONDBLCLK
-            PostMessage(hWnd, 0x0202, IntPtr.Zero, lParam); // WM_LBUTTONUP
+            PostMessage(hWnd, 0x0203, (IntPtr)1, lParam);
+            PostMessage(hWnd, 0x0202, IntPtr.Zero, lParam);
         }
     }
 
@@ -247,6 +296,22 @@ public class Win32Bridge {
     }
 }
 "@
+
+function Invoke-OMWebExternal([object[]]$topWins, [string]$methodName, [object[]]$methodArgs) {
+    $errors = @()
+    foreach ($w in $topWins) {
+        $ies = [Win32Bridge]::FindIEControls($w.Hwnd)
+        foreach ($ie in $ies) {
+            $status = [Win32Bridge]::TryInvokeWebExternal($ie, $methodName, $methodArgs)
+            if ($status -eq "OK") {
+                return @{ ok = $true; window = $w.Title; detail = "OK" }
+            }
+            $errors += $status
+        }
+    }
+    $errText = if ($errors.Count -gt 0) { ($errors | Select-Object -Unique) -join "; " } else { "no Internet Explorer_Server found" }
+    return @{ ok = $false; window = ""; detail = $errText }
+}
 
 function Get-ControlAutoId([IntPtr]$hwnd) {
     try {
@@ -296,7 +361,6 @@ function Find-EditControls([IntPtr]$parentHwnd, [switch]$IncludeHidden) {
 }
 
 function Pick-TxtSend($win) {
-    # Check all EDITs (including when parent window is minimized/hidden in tray)
     $edits = @(Find-EditControls $win.Hwnd -IncludeHidden)
     foreach ($e in $edits) {
         if ($e.AutoId -eq "txtSend") { return $e.Info }
@@ -325,10 +389,42 @@ function Pick-TxtSearch($win) {
 }
 `
 
+const psReactBridgeScript = psWin32Helper + `
+$ErrorActionPreference = 'Stop'
+
+$chatKey = ($env:OM_CHAT_KEY + "").Trim()
+$msgId   = ($env:OM_MSG_ID + "").Trim()
+$emoji   = $env:OM_EMOJI
+$msgDate = ($env:OM_MSG_DATE + "").Trim()
+
+if (-not $chatKey -or -not $msgId) {
+    @{ ok = $false; detail = "Missing chatKey or messageId for reaction." } | ConvertTo-Json -Compress
+    exit 0
+}
+
+$procs = @(Get-Process -Name "OutputMessenger" -ErrorAction SilentlyContinue)
+if ($procs.Count -eq 0) {
+    @{ ok = $false; detail = "OutputMessenger.exe is not running." } | ConvertTo-Json -Compress
+    exit 0
+}
+$pids = @($procs | ForEach-Object { $_.Id })
+$topWins = [Win32Bridge]::FindTopWindows($pids)
+
+$res = Invoke-OMWebExternal $topWins "SendReactMessage" @($chatKey, $msgId, $emoji, $msgDate, "0")
+if ($res.ok) {
+    $action = if ($emoji) { "Reacted $emoji" } else { "Removed reaction" }
+    @{ ok = $true; detail = $action; window = $res.window; method = "web-external" } | ConvertTo-Json -Compress
+    exit 0
+}
+
+@{ ok = $false; detail = "Could not invoke Output Messenger reaction handler ($($res.detail)). Open any chat tab once in Output Messenger so _webChat is initialized." } | ConvertTo-Json -Compress
+`
+
 const psSendBridgeScript = psWin32Helper + `
 $ErrorActionPreference = 'Stop'
 
 $target     = ($env:OM_TARGET + "").Trim()
+$targetKey  = ($env:OM_TARGET_KEY + "").Trim()
 $mode       = ($env:OM_MODE + "").Trim().ToLowerInvariant()
 $msgText    = $env:OM_MESSAGE
 $filePath   = $env:OM_FILE
@@ -416,7 +512,6 @@ function Select-RowInFilterGridBackground([IntPtr]$gridHwnd, [string]$name) {
             $r = $match.Current.BoundingRectangle
             $cx = [int]($r.Left + ($r.Width / 2))
             $cy = [int]($r.Top + ($r.Height / 2))
-            # Post client double-click directly to dgvFilterUsers HWND (no window focus/popup)
             [Win32Bridge]::ClickHwndScreenPoint($gridHwnd, $cx, $cy, $true)
             Start-Sleep -Milliseconds 300
             return $true
@@ -441,7 +536,6 @@ function Open-ChatInBackground($mainWin, [string]$name) {
     }
     if (-not $searchCtrl) { return $false }
 
-    # Pure background WM_SETTEXT into txtSearch (no ShowWindow / SetForegroundWindow)
     [Win32Bridge]::SetEditText($searchCtrl.Hwnd, $name)
     Start-Sleep -Milliseconds 350
 
@@ -451,10 +545,9 @@ function Open-ChatInBackground($mainWin, [string]$name) {
         $opened = Select-RowInFilterGridBackground $map["dgvFilterUsers"].Hwnd $name
     }
     if (-not $opened) {
-        # Fallback: post Down + Enter directly to txtSearch HWND
-        [Win32Bridge]::PostKey($searchCtrl.Hwnd, 0x28, 0x50, $true)  # VK_DOWN
+        [Win32Bridge]::PostKey($searchCtrl.Hwnd, 0x28, 0x50, $true)
         Start-Sleep -Milliseconds 80
-        [Win32Bridge]::PostKey($searchCtrl.Hwnd, 0x0D, 0x1C, $false) # VK_RETURN
+        [Win32Bridge]::PostKey($searchCtrl.Hwnd, 0x0D, 0x1C, $false)
         Start-Sleep -Milliseconds 300
     }
 
@@ -479,7 +572,15 @@ if (-not $mainWin) {
     exit 0
 }
 
-# Mode: status (background WM_SETTEXT + Enter on txtPersonalmsg)
+# Fast-path for plain chat messages: invoke Output Messenger's native ChatScriptHelper.SendMessage(key, msg) silently
+if ($mode -eq "chat" -and $targetKey -and $msgText) {
+    $webRes = Invoke-OMWebExternal $topWins "SendMessage" @($targetKey, $msgText)
+    if ($webRes.ok) {
+        @{ ok = $true; detail = "Sent silently via Output Messenger"; window = $webRes.window; method = "web-external" } | ConvertTo-Json -Compress
+        exit 0
+    }
+}
+
 if ($mode -eq "status") {
     $map = Build-ControlMap $mainWin.Hwnd @("txtPersonalmsg", "lblPersonalmsg")
     $pm = $map["txtPersonalmsg"]
@@ -519,7 +620,6 @@ if (-not $chatWin) {
     }
 }
 
-# Only "open" mode brings Output Messenger to the foreground
 if ($mode -eq "open") {
     Focus-Hwnd $chatWin.Hwnd
     @{ ok = $true; detail = "Opened chat in Output Messenger"; window = $chatWin.Title; method = $method } | ConvertTo-Json -Compress
@@ -576,7 +676,6 @@ if ($mode -eq "file") {
         }
     }
 } else {
-    # Silent background send: WM_SETTEXT + WM_KEYDOWN(VK_RETURN) — zero focus steal, zero clipboard touch
     [Win32Bridge]::SetEditText($sendCtrl.Hwnd, $msgText)
     Start-Sleep -Milliseconds 60
     [Win32Bridge]::PostKey($sendCtrl.Hwnd, 0x0D, 0x1C, $false)
@@ -598,12 +697,15 @@ $topWins = [Win32Bridge]::FindTopWindows($pids)
 $names = @()
 $found = @()
 $editLines = @()
+$ieCount = 0
 $wanted = @("txtSearch", "lblSearch", "dgvFilterUsers", "txtSend", "picBuzz", "picAcknowledgment", "txtPersonalmsg")
 foreach ($w in $topWins) {
     $t = ($w.Title + "").Trim()
     if ($w.Visible -or ($t.ToLowerInvariant() -like "*output messenger*")) {
+        $ies = [Win32Bridge]::FindIEControls($w.Hwnd)
+        $ieCount += $ies.Count
         $vState = if ($w.Visible) { "visible" } else { "tray/hidden" }
-        $names += ("{0} [{1}, {2}x{3}]" -f $w.Title, $vState, $w.Width, $w.Height)
+        $names += ("{0} [{1}, {2}x{3}, IE={4}]" -f $w.Title, $vState, $w.Width, $w.Height, $ies.Count)
         $map = Build-ControlMap $w.Hwnd $wanted
         foreach ($k in $wanted) {
             if ($map.ContainsKey($k)) {
@@ -620,7 +722,7 @@ foreach ($w in $topWins) {
 $allLines = @($names) + @($editLines)
 $arch = if ([IntPtr]::Size -eq 4) { "32-bit PS" } else { "64-bit PS" }
 $summary = if ($found.Count -gt 0) { "Controls: " + (($found | Select-Object -Unique) -join ", ") } else { "No named AutoIds ($($editLines.Count) EDITs)" }
-@{ processFound = $true; pid = $pids[0]; windows = $allLines; details = "[$arch] $($names.Count) main/visible window(s). $summary" } | ConvertTo-Json -Compress
+@{ processFound = $true; pid = $pids[0]; windows = $allLines; details = "[$arch] $($names.Count) window(s), $ieCount WebChat host(s). $summary" } | ConvertTo-Json -Compress
 `
 
 func sendViaOutputMessenger(req SendRequest) (SendResult, error) {
@@ -629,6 +731,7 @@ func sendViaOutputMessenger(req SendRequest) (SendResult, error) {
 	}
 	env := []string{
 		"OM_TARGET=" + req.TargetName,
+		"OM_TARGET_KEY=" + req.TargetKey,
 		"OM_MODE=" + req.Mode,
 		"OM_MESSAGE=" + req.Message,
 		"OM_FILE=" + req.FilePath,
@@ -637,6 +740,29 @@ func sendViaOutputMessenger(req SendRequest) (SendResult, error) {
 	}
 
 	raw, err := runHiddenPowerShell(psSendBridgeScript, env)
+	if err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+
+	var res SendResult
+	if jsonErr := json.Unmarshal([]byte(raw), &res); jsonErr != nil {
+		return SendResult{OK: false, Detail: "Unexpected bridge output: " + raw}, jsonErr
+	}
+	if !res.OK {
+		return res, fmt.Errorf("%s", res.Detail)
+	}
+	return res, nil
+}
+
+func reactViaOutputMessenger(req ReactRequest) (SendResult, error) {
+	env := []string{
+		"OM_CHAT_KEY=" + req.ChatKey,
+		"OM_MSG_ID=" + req.MessageID,
+		"OM_EMOJI=" + req.Emoji,
+		"OM_MSG_DATE=" + req.Date,
+	}
+
+	raw, err := runHiddenPowerShell(psReactBridgeScript, env)
 	if err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}

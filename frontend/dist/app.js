@@ -10,6 +10,7 @@
     check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
     reply: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>`,
     star: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    smile: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>`,
     megaphone: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 13v-2z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>`,
     mail: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
   };
@@ -24,6 +25,8 @@
     ["#d97757", "rgba(217,119,87,0.18)"],
     ["#2dd4bf", "rgba(45,212,191,0.16)"],
   ];
+
+  const QUICK_EMOJIS = ["❤️", "😂", "👍", "😮", "😢", "🔥", "🙏", "🎉"];
 
   const TAB_TITLES = {
     all: "Messages",
@@ -70,6 +73,7 @@
     lightboxPath: "",
     paletteItems: [],
     paletteIndex: 0,
+    reactPickerMsgKey: "",
     toastTimer: null,
   };
 
@@ -299,6 +303,7 @@
         const room = isRoom ? roomByKey.get(key) : null;
         entry = {
           key,
+          chatKey: room ? (room.key || room.newKey || "") : contact ? (contact.userKey || "") : (m.chatKey || ""),
           title: room ? room.name : contact ? contact.displayName : title,
           isRoom,
           group: contact ? contact.groupName : m.peerGroup || "",
@@ -325,6 +330,7 @@
       if (!map.has(key) && r.isActive) {
         map.set(key, {
           key,
+          chatKey: r.key || r.newKey || "",
           title: r.name || r.key,
           isRoom: true,
           group: "",
@@ -356,6 +362,7 @@
       if (contact) {
         return {
           key: state.activeConvo,
+          chatKey: contact.userKey || "",
           title: contact.displayName,
           isRoom: false,
           group: contact.groupName || "",
@@ -723,13 +730,13 @@
         </div>`;
     }
 
-    // Parsed emoji reaction chips
+    // Parsed emoji reaction chips (clickable to add/toggle/remove)
     const reactions = parseReactions(m.reactedUsers);
     const reactionsHtml = reactions.length
       ? `<div class="reactions-row">${reactions
           .map(
             (r) =>
-              `<span class="reaction-chip ${r.mine ? "mine" : ""}" title="${esc(r.users.join("\n"))}">${esc(r.emoji)}<span class="rx-count">${r.count}</span></span>`
+              `<button class="reaction-chip ${r.mine ? "mine" : ""}" data-react-key="${esc(freshKey)}" data-react-emoji="${esc(r.mine ? "" : r.emoji)}" title="${esc(r.users.join("\n"))}${r.mine ? "\n(Click to remove)" : "\n(Click to react)"}">${esc(r.emoji)}<span class="rx-count">${r.count}</span></button>`
           )
           .join("")}</div>`
       : "";
@@ -775,6 +782,7 @@
             </div>
             <div class="msg-actions">
               ${sameSender ? `<span class="hover-time">${esc(clock)}</span>` : ""}
+              ${m.messageId ? `<button class="mini-action" data-react-open="${esc(freshKey)}" title="Add reaction">${ICONS.smile}</button>` : ""}
               <button class="mini-action" data-reply-key="${esc(freshKey)}" title="Quote reply">${ICONS.reply}</button>
               <button class="mini-action ${m.isStarred ? "starred" : ""}" data-star-tbl="${esc(m.table)}" data-star-id="${m.logId}" title="Star message">${ICONS.star}</button>
               <button class="mini-action" data-copy="${esc(text || m.fileName)}" title="Copy text">${ICONS.copy}</button>
@@ -959,6 +967,7 @@
     try {
       const res = await api().SendMessage({
         targetName: cur ? cur.title : "",
+        targetKey: cur ? (cur.chatKey || "") : "",
         targetType: cur && cur.isRoom ? "room" : "dm",
         message: text,
         mode,
@@ -973,6 +982,79 @@
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 5000);
     } finally {
       $("sendBtn").disabled = false;
+    }
+  }
+
+  function closeReactPicker() {
+    state.reactPickerMsgKey = "";
+    $("reactPicker").classList.add("hidden");
+  }
+
+  function openReactPicker(msgKey, anchorEl) {
+    const msg = state.messages.find((m) => `${m.table}:${m.logId}` === msgKey);
+    if (!msg || !msg.messageId) return;
+    state.reactPickerMsgKey = msgKey;
+    const hasMyReact = parseReactions(msg.reactedUsers).some((r) => r.mine);
+    const picker = $("reactPicker");
+    picker.innerHTML =
+      QUICK_EMOJIS.map((em) => `<button data-pick-emoji="${esc(em)}" title="React ${esc(em)}">${em}</button>`).join("") +
+      (hasMyReact ? `<button class="react-clear-btn" data-pick-emoji="" title="Remove your reaction">✕</button>` : "");
+    picker.classList.remove("hidden");
+
+    const rect = anchorEl.getBoundingClientRect();
+    const pw = picker.offsetWidth || 260;
+    const ph = picker.offsetHeight || 40;
+    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, rect.left - pw / 2 + rect.width / 2));
+    const top = rect.top > ph + 16 ? rect.top - ph - 8 : rect.bottom + 8;
+    picker.style.left = `${left}px`;
+    picker.style.top = `${top}px`;
+  }
+
+  function applyLocalReaction(msg, emoji) {
+    const selfName = (state.status.selfName || "You").trim();
+    const selfLower = selfName.toLowerCase();
+    const entries = String(msg.reactedUsers || "")
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .filter((entry) => {
+        const u = (entry.split("||")[0] || "").trim().toLowerCase();
+        return !selfLower || u !== selfLower;
+      });
+    if (emoji) {
+      const now = new Date();
+      const ts = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+      entries.push(`${selfName}||${emoji}||${ts}`);
+    }
+    msg.reactedUsers = entries.join(";");
+  }
+
+  async function sendReaction(msgKey, emoji) {
+    const msg = state.messages.find((m) => `${m.table}:${m.logId}` === msgKey);
+    if (!msg || !msg.messageId) return;
+    const cur = getActiveConversationObj();
+    const chatKey = msg.chatKey || (cur ? cur.chatKey : "");
+    if (!chatKey) {
+      showToast("Cannot resolve Output Messenger chat key for this message.", "error", 3500);
+      return;
+    }
+
+    const prevRaw = msg.reactedUsers || "";
+    applyLocalReaction(msg, emoji);
+    renderTimeline(false);
+
+    try {
+      const res = await api().ReactToMessage({
+        chatKey,
+        messageId: msg.messageId,
+        emoji,
+        date: normalizeDateStr(msg.date),
+      });
+      showToast(res.detail || (emoji ? `Reacted ${emoji}` : "Removed reaction"), "success", 1800);
+    } catch (err) {
+      msg.reactedUsers = prevRaw;
+      renderTimeline(false);
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 4500);
     }
   }
 
@@ -1357,6 +1439,19 @@
     $("jumpBottomBtn").onclick = () => scrollToBottom(true);
 
     $("timeline").onclick = async (e) => {
+      const reactOpen = e.target.closest("[data-react-open]");
+      if (reactOpen) {
+        e.stopPropagation();
+        openReactPicker(reactOpen.dataset.reactOpen, reactOpen);
+        return;
+      }
+
+      const reactChip = e.target.closest("[data-react-key]");
+      if (reactChip) {
+        sendReaction(reactChip.dataset.reactKey, reactChip.dataset.reactEmoji || "");
+        return;
+      }
+
       const jumpReply = e.target.closest("[data-jump-msg]");
       if (jumpReply) {
         jumpToMessage(jumpReply.dataset.jumpMsg, "");
@@ -1506,6 +1601,21 @@
       executeSend("status", "", "", btn.dataset.statusVal);
     };
 
+    $("reactPicker").onclick = (e) => {
+      const btn = e.target.closest("[data-pick-emoji]");
+      if (!btn || !state.reactPickerMsgKey) return;
+      const key = state.reactPickerMsgKey;
+      const emoji = btn.dataset.pickEmoji;
+      closeReactPicker();
+      sendReaction(key, emoji);
+    };
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#reactPicker") && !e.target.closest("[data-react-open]")) {
+        closeReactPicker();
+      }
+    });
+
     // Global keyboard shortcuts
     window.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -1513,6 +1623,7 @@
         if ($("paletteBackdrop").classList.contains("hidden")) openPalette();
         else closePalette();
       } else if (e.key === "Escape") {
+        closeReactPicker();
         $("presetPopover").classList.add("hidden");
         $("statusPopover").classList.add("hidden");
         if (!$("paletteBackdrop").classList.contains("hidden")) closePalette();

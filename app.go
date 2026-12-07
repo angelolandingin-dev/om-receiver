@@ -415,6 +415,10 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	return res, err
 }
 
+func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
+	return reactViaOutputMessenger(req)
+}
+
 func (a *App) OpenInOutputMessenger(targetName string) (SendResult, error) {
 	return sendViaOutputMessenger(SendRequest{
 		TargetName: targetName,
