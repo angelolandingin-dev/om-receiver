@@ -345,6 +345,7 @@ type rawIQ struct {
 	Type     string    `xml:"type,attr"`
 	ID       string    `xml:"id,attr"`
 	From     string    `xml:"from,attr"`
+	To       string    `xml:"to,attr"`
 	Offline  string    `xml:"offline,attr"`
 	Bind     *rawBind  `xml:"bind"`
 	Query    *rawQuery `xml:"query"`
@@ -1048,11 +1049,11 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 		offlineAttr = ` offline='1'`
 	}
 
-	// 2. XEP-0065 StreamHosts offer
+	// 2. XEP-0065 StreamHosts offer (enc='0' = unencrypted raw bytes)
 	bsID := "bs_" + generateHexID(4)
 	bsStanza := fmt.Sprintf(
 		`<iq id='%s' type='set' to='%s' from='%s'>`+
-			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'%s>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s' enc='0'%s>`+
 			`<streamhost jid='%s' host='%s' port='%d'/>`+
 			`</query></iq>`,
 		xmlEscape(bsID), xmlEscape(targetJID), xmlEscape(c.myJID),
@@ -1136,6 +1137,12 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 	if _, err := io.Copy(sock, f); err != nil {
 		return "", fmt.Errorf("file upload interrupted: %w", err)
 	}
+	// Half-close write and wait briefly for proxy/peer EOF so final bytes flush cleanly
+	if tc, ok := sock.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	_ = sock.SetReadDeadline(time.Now().Add(8 * time.Second))
+	_, _ = io.Copy(io.Discard, sock)
 
 	return msgID, nil
 }
@@ -1191,8 +1198,12 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			conn.Close()
 			continue
 		}
-		// SOCKS5 CONNECT: SHA1(sid + initiatorJID + targetJID)
-		sum := sha1.Sum([]byte(sid + iq.From + c.myJID))
+		// SOCKS5 CONNECT: SHA1(sid + initiatorJID + targetJID) — use iq.To so hash matches sender's toJID exactly
+		targetForHash := strings.TrimSpace(iq.To)
+		if targetForHash == "" {
+			targetForHash = c.myJID
+		}
+		sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
 		dstHash := hex.EncodeToString(sum[:])
 		req := make([]byte, 0, 7+len(dstHash))
 		req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(dstHash)))
@@ -1264,6 +1275,10 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 	written, _ := io.Copy(f, reader)
 	_ = f.Close()
+	if written == 0 {
+		_ = os.Remove(outPath)
+		return
+	}
 
 	now := time.Now()
 	bareFrom := bareJID(pending.FromJID)
