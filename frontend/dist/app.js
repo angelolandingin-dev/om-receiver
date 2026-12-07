@@ -2440,11 +2440,13 @@
     // Composer wiring
     const handleSendAction = async () => {
       const text = $("composerInput").value.trim();
-      if (!text && state.pendingAttach) {
+      if (state.pendingAttach) {
         const att = state.pendingAttach;
-        const isMd = isMarkdownPath(att.name || att.path) || /\.txt$/i.test(att.name || att.path || "");
-        await executeSend("file", isMd ? "__SEND_MD_CONTENT__" : "", att.path);
-        if (isMd) setPendingAttachment(null);
+        await executeSend("file", "", att.path);
+        setPendingAttachment(null);
+        if (text) {
+          await executeSend("chat", text);
+        }
         return;
       }
       await executeSend("chat");

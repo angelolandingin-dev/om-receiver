@@ -849,7 +849,16 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			a.recordOutgoing(toJID, req.TargetName, body, msgID, req.ReplyToID, isRoom, selfName)
 			return SendResult{OK: true, Detail: "Sent Markdown content", Method: "xmpp"}, nil
 		}
-		return SendResult{OK: false, Detail: "Binary file upload over Output Messenger FileSocket is not yet captured; .md/.txt files can be sent as formatted Markdown"}, fmt.Errorf("binary file transfer requires OM FileSocket protocol capture")
+		info, statErr := os.Stat(clean)
+		if statErr != nil {
+			return SendResult{OK: false, Detail: "File not found: " + statErr.Error()}, statErr
+		}
+		msgID, err := client.SendFile(toJID, clean, isRoom)
+		if err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+		a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), msgID, isRoom, selfName)
+		return SendResult{OK: true, Detail: "Sent " + filepath.Base(clean), Method: "xmpp-bytestreams"}, nil
 	}
 
 	msgID, err := client.SendChat(toJID, req.Message, req.ReplyToID, isRoom)
@@ -879,6 +888,58 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 		Message:           body,
 		IsBuzz:            strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
 		IsServerDelivered: true,
+	}
+	if isRoom {
+		msg.Room = targetName
+		msg.GroupChatKey = toJID
+		msg.ConvoKey = "room:" + toJID
+	} else {
+		msg.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(targetName))
+	}
+
+	a.mu.Lock()
+	a.messages = append(a.messages, msg)
+	a.status.MessageCount = len(a.messages)
+	a.status.LastSync = now.Format("15:04:05")
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:message", msg)
+	}
+}
+
+func formatByteSize(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	case n >= 1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64, msgID string, isRoom bool, selfName string) {
+	now := time.Now()
+	msg := Message{
+		Table:             "M" + now.Format("200601"),
+		LogID:             now.UnixNano(),
+		Date:              now.Format("2006-01-02"),
+		Time:              now.Format("15:04:05"),
+		Type:              "S",
+		From:              selfName,
+		To:                targetName,
+		PeerName:          targetName,
+		ChatKey:           toJID,
+		IsOutgoing:        true,
+		IsChatroom:        isRoom,
+		IsFile:            true,
+		FileName:          filepath.Base(filePath),
+		FilePath:          filePath,
+		FileSize:          formatByteSize(size),
+		MessageID:         msgID,
+		IsServerDelivered: true,
+		IsDelivered:       true,
 	}
 	if isRoom {
 		msg.Room = targetName

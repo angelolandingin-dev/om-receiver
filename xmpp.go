@@ -3,12 +3,17 @@ package main
 import (
 	"bufio"
 	"crypto/rand"
+	"crypto/sha1"
+	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,6 +77,15 @@ type XMPPClient struct {
 	myJID    string
 	selfName string
 	cb       XMPPCallbacks
+
+	iqMu      sync.Mutex
+	iqWaiters map[string]chan rawIQ
+
+	streamMu    sync.RWMutex
+	streamerJID string
+	streamHost  string
+	streamPort  int
+	streamSSL   bool
 }
 
 func xmlEscape(s string) string {
@@ -138,13 +152,14 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 	}
 
 	c := &XMPPClient{
-		conn:     conn,
-		stopCh:   make(chan struct{}),
-		host:     host,
-		port:     port,
-		username: user,
-		selfName: user,
-		cb:       cb,
+		conn:      conn,
+		stopCh:    make(chan struct{}),
+		host:      host,
+		port:      port,
+		username:  user,
+		selfName:  user,
+		cb:        cb,
+		iqWaiters: make(map[string]chan rawIQ),
 	}
 
 	if err := c.handshake(user, creds.Password); err != nil {
@@ -154,6 +169,7 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 
 	go c.keepaliveLoop()
 	go c.readLoop()
+	go c.discoverStreamHost()
 
 	return c, nil
 }
@@ -312,12 +328,14 @@ func (c *XMPPClient) keepaliveLoop() {
 }
 
 type rawIQ struct {
-	Type  string   `xml:"type,attr"`
-	ID    string   `xml:"id,attr"`
-	From  string   `xml:"from,attr"`
-	Bind  *rawBind `xml:"bind"`
-	Query *rawQuery `xml:"query"`
-	Ping  *struct{} `xml:"ping"`
+	Type     string    `xml:"type,attr"`
+	ID       string    `xml:"id,attr"`
+	From     string    `xml:"from,attr"`
+	Offline  string    `xml:"offline,attr"`
+	Bind     *rawBind  `xml:"bind"`
+	Query    *rawQuery `xml:"query"`
+	Ping     *struct{} `xml:"ping"`
+	InnerXML string    `xml:",innerxml"`
 }
 
 type rawBind struct {
@@ -325,8 +343,28 @@ type rawBind struct {
 }
 
 type rawQuery struct {
-	XMLName xml.Name        `xml:"query"`
-	Items   []rawRosterItem `xml:"item"`
+	XMLName        xml.Name           `xml:"query"`
+	XMLNS          string             `xml:"xmlns,attr"`
+	Items          []rawRosterItem    `xml:"item"`
+	Features       []rawDiscoFeature  `xml:"feature"`
+	StreamHosts    []rawStreamHost    `xml:"streamhost"`
+	StreamHostUsed *rawStreamHostUsed `xml:"streamhost-used"`
+}
+
+type rawDiscoFeature struct {
+	Var string `xml:"var,attr"`
+}
+
+type rawStreamHost struct {
+	JID  string `xml:"jid,attr"`
+	Host string `xml:"host,attr"`
+	Port int    `xml:"port,attr"`
+	SSL  string `xml:"ssl,attr"`
+	SSL2 string `xml:"ssl2,attr"`
+}
+
+type rawStreamHostUsed struct {
+	JID string `xml:"jid,attr"`
 }
 
 type rawRosterItem struct {
@@ -409,6 +447,18 @@ func (c *XMPPClient) readLoop() {
 }
 
 func (c *XMPPClient) handleIQ(iq rawIQ) {
+	if iq.ID != "" {
+		c.iqMu.Lock()
+		ch, ok := c.iqWaiters[iq.ID]
+		if ok {
+			delete(c.iqWaiters, iq.ID)
+		}
+		c.iqMu.Unlock()
+		if ok {
+			ch <- iq
+			return
+		}
+	}
 	if iq.Type == "get" && iq.ID != "" {
 		// Reply cleanly to server pings/disco queries so session stays alive
 		toAttr := ""
@@ -418,7 +468,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		_ = c.sendRaw(fmt.Sprintf(`<iq type='result' id='%s'%s/>`, xmlEscape(iq.ID), toAttr))
 		return
 	}
-	if iq.Query != nil && len(iq.Query.Items) > 0 && c.cb.OnRoster != nil {
+	if iq.Query != nil && (iq.Query.XMLNS == "" || iq.Query.XMLNS == "jabber:iq:roster") && len(iq.Query.Items) > 0 && c.cb.OnRoster != nil {
 		contacts := make([]Contact, 0, len(iq.Query.Items))
 		for _, it := range iq.Query.Items {
 			jid := strings.TrimSpace(it.JID)
@@ -684,6 +734,291 @@ func (c *XMPPClient) SendReadReceipt(toJID, origMsgID string, isRoom bool) error
 		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(dt), xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
+}
+
+func generateHexID(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func jidDomain(jid string) string {
+	b := bareJID(jid)
+	if idx := strings.IndexByte(b, '@'); idx != -1 && idx+1 < len(b) {
+		return b[idx+1:]
+	}
+	return ""
+}
+
+func (c *XMPPClient) sendIQAndWait(id, stanza string, timeout time.Duration) (rawIQ, error) {
+	ch := make(chan rawIQ, 1)
+	c.iqMu.Lock()
+	if c.iqWaiters == nil {
+		c.iqWaiters = make(map[string]chan rawIQ)
+	}
+	c.iqWaiters[id] = ch
+	c.iqMu.Unlock()
+
+	cleanup := func() {
+		c.iqMu.Lock()
+		delete(c.iqWaiters, id)
+		c.iqMu.Unlock()
+	}
+
+	if err := c.sendRaw(stanza); err != nil {
+		cleanup()
+		return rawIQ{}, err
+	}
+	select {
+	case iq := <-ch:
+		return iq, nil
+	case <-time.After(timeout):
+		cleanup()
+		return rawIQ{}, fmt.Errorf("XMPP IQ timeout (%s)", id)
+	case <-c.stopCh:
+		cleanup()
+		return rawIQ{}, errors.New("connection closed")
+	}
+}
+
+func (c *XMPPClient) discoverStreamHost() {
+	domain := jidDomain(c.myJID)
+	targets := []string{}
+	if domain != "" {
+		targets = append(targets, domain)
+	}
+	if c.host != "" && c.host != domain {
+		targets = append(targets, c.host)
+	}
+
+	for _, dom := range targets {
+		itemsID := "di_" + generateHexID(4)
+		resp, err := c.sendIQAndWait(itemsID, fmt.Sprintf(
+			`<iq type='get' id='%s' to='%s'><query xmlns='http://jabber.org/protocol/disco#items'/></iq>`,
+			xmlEscape(itemsID), xmlEscape(dom),
+		), 6*time.Second)
+		if err != nil || resp.Query == nil {
+			continue
+		}
+		for _, item := range resp.Query.Items {
+			jid := strings.TrimSpace(item.JID)
+			if jid == "" {
+				continue
+			}
+			infoID := "df_" + generateHexID(4)
+			infoResp, err := c.sendIQAndWait(infoID, fmt.Sprintf(
+				`<iq type='get' id='%s' to='%s'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>`,
+				xmlEscape(infoID), xmlEscape(jid),
+			), 5*time.Second)
+			if err != nil || infoResp.Query == nil {
+				continue
+			}
+			hasBS := false
+			for _, f := range infoResp.Query.Features {
+				if f.Var == "http://jabber.org/protocol/bytestreams" {
+					hasBS = true
+					break
+				}
+			}
+			if !hasBS {
+				continue
+			}
+
+			bsID := "bsq_" + generateHexID(4)
+			bsResp, err := c.sendIQAndWait(bsID, fmt.Sprintf(
+				`<iq type='get' id='%s' to='%s'><query xmlns='http://jabber.org/protocol/bytestreams'/></iq>`,
+				xmlEscape(bsID), xmlEscape(jid),
+			), 5*time.Second)
+			if err != nil || bsResp.Query == nil || len(bsResp.Query.StreamHosts) == 0 {
+				continue
+			}
+			sh := bsResp.Query.StreamHosts[0]
+			host := strings.TrimSpace(sh.Host)
+			if host == "" || host == "0.0.0.0" || host == "127.0.0.1" {
+				host = c.host
+			}
+			ssl := sh.SSL != "" || sh.SSL2 != ""
+			c.streamMu.Lock()
+			c.streamerJID = jid
+			c.streamHost = host
+			c.streamPort = sh.Port
+			c.streamSSL = ssl
+			c.streamMu.Unlock()
+			return
+		}
+	}
+}
+
+func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, error) {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", errors.New("cannot send a folder")
+	}
+
+	c.streamMu.RLock()
+	streamerJID, streamHost, streamPort, streamSSL := c.streamerJID, c.streamHost, c.streamPort, c.streamSSL
+	c.streamMu.RUnlock()
+	if streamerJID == "" || streamPort == 0 {
+		c.discoverStreamHost()
+		c.streamMu.RLock()
+		streamerJID, streamHost, streamPort, streamSSL = c.streamerJID, c.streamHost, c.streamPort, c.streamSSL
+		c.streamMu.RUnlock()
+	}
+	if streamerJID == "" || streamPort == 0 {
+		return "", errors.New("server did not advertise a SOCKS5 file streamhost")
+	}
+
+	fileName := filepath.Base(filePath)
+	fileSize := info.Size()
+	msgID := generateMessageID()
+	sid := "ft_" + generateHexID(8)
+	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+
+	extraSI := ""
+	if isRoom {
+		extraSI = fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(toJID))
+	}
+
+	// 1. XEP-0096 SI File Transfer offer
+	siID := "si_" + generateHexID(4)
+	siStanza := fmt.Sprintf(
+		`<iq id='%s' type='set' to='%s' from='%s'>`+
+			`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer' messageid='%s' dt='%s'%s>`+
+			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'><range/></file>`+
+			`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
+			`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
+			`</x></feature></si></iq>`,
+		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID),
+		xmlEscape(sid), xmlEscape(msgID), xmlEscape(dt), extraSI,
+		xmlEscape(fileName), xmlEscape(fileName), fileSize,
+	)
+	siResp, err := c.sendIQAndWait(siID, siStanza, 20*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("file offer failed: %w", err)
+	}
+	if siResp.Type == "error" {
+		return "", errors.New("recipient or server rejected file offer")
+	}
+
+	targetJID := toJID
+	if strings.TrimSpace(siResp.From) != "" {
+		targetJID = strings.TrimSpace(siResp.From)
+	}
+	offlineAttr := ""
+	if siResp.Offline == "1" || strings.EqualFold(siResp.Offline, "true") || strings.Contains(siResp.InnerXML, `offline="1"`) || strings.Contains(siResp.InnerXML, `offline='1'`) {
+		offlineAttr = ` offline='1'`
+	}
+
+	// 2. XEP-0065 StreamHosts offer
+	bsID := "bs_" + generateHexID(4)
+	bsStanza := fmt.Sprintf(
+		`<iq id='%s' type='set' to='%s' from='%s'>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'%s>`+
+			`<streamhost jid='%s' host='%s' port='%d'/>`+
+			`</query></iq>`,
+		xmlEscape(bsID), xmlEscape(targetJID), xmlEscape(c.myJID),
+		xmlEscape(sid), offlineAttr,
+		xmlEscape(streamerJID), xmlEscape(streamHost), streamPort,
+	)
+	bsResp, err := c.sendIQAndWait(bsID, bsStanza, 20*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("streamhost negotiation failed: %w", err)
+	}
+	if bsResp.Type == "error" {
+		return "", errors.New("recipient or server rejected bytestream")
+	}
+
+	// 3. Connect to SOCKS5 proxy streamhost
+	dialHost := streamHost
+	addr := net.JoinHostPort(dialHost, strconv.Itoa(streamPort))
+	var sock net.Conn
+	if streamSSL {
+		sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	} else {
+		sock, err = net.DialTimeout("tcp", addr, 10*time.Second)
+	}
+	if err != nil && dialHost != c.host && c.host != "" {
+		addr2 := net.JoinHostPort(c.host, strconv.Itoa(streamPort))
+		if streamSSL {
+			sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr2, &tls.Config{InsecureSkipVerify: true})
+		} else {
+			sock, err = net.DialTimeout("tcp", addr2, 10*time.Second)
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("could not connect to file streamhost %s: %w", addr, err)
+	}
+	defer sock.Close()
+	_ = sock.SetDeadline(time.Now().Add(60 * time.Second))
+
+	// SOCKS5 greeting: version 5, 1 method, no-auth (0x00)
+	if _, err := sock.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return "", fmt.Errorf("SOCKS5 greeting write failed: %w", err)
+	}
+	greetResp := make([]byte, 2)
+	if _, err := io.ReadFull(sock, greetResp); err != nil || greetResp[0] != 0x05 || greetResp[1] != 0x00 {
+		return "", fmt.Errorf("SOCKS5 auth failed (%v)", err)
+	}
+
+	// SOCKS5 CONNECT with DST.ADDR = SHA1(sid + initiatorJID + targetJID)
+	sum := sha1.Sum([]byte(sid + c.myJID + targetJID))
+	dstHash := hex.EncodeToString(sum[:])
+	req := make([]byte, 0, 7+len(dstHash))
+	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(dstHash)))
+	req = append(req, []byte(dstHash)...)
+	req = append(req, 0x00, 0x00)
+	if _, err := sock.Write(req); err != nil {
+		return "", fmt.Errorf("SOCKS5 connect write failed: %w", err)
+	}
+	hdr := make([]byte, 4)
+	if _, err := io.ReadFull(sock, hdr); err != nil || hdr[0] != 0x05 || hdr[1] != 0x00 {
+		return "", fmt.Errorf("SOCKS5 proxy rejected stream (code=%d, err=%v)", hdr[1], err)
+	}
+	// Drain bound address + port from SOCKS5 reply
+	switch hdr[3] {
+	case 0x01:
+		_, _ = io.ReadFull(sock, make([]byte, 6))
+	case 0x03:
+		lb := make([]byte, 1)
+		if _, err := io.ReadFull(sock, lb); err == nil {
+			_, _ = io.ReadFull(sock, make([]byte, int(lb[0])+2))
+		}
+	case 0x04:
+		_, _ = io.ReadFull(sock, make([]byte, 18))
+	}
+
+	// 4. Activate Bytestream on StreamHost proxy
+	actID := "act_" + generateHexID(4)
+	actStanza := fmt.Sprintf(
+		`<iq id='%s' type='set' to='%s' from='%s'>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'>`+
+			`<activate>%s</activate></query></iq>`,
+		xmlEscape(actID), xmlEscape(streamerJID), xmlEscape(c.myJID),
+		xmlEscape(sid), xmlEscape(targetJID),
+	)
+	actResp, err := c.sendIQAndWait(actID, actStanza, 15*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("bytestream activation failed: %w", err)
+	}
+	if actResp.Type == "error" {
+		return "", errors.New("streamhost proxy rejected activation")
+	}
+
+	// 5. Stream file bytes
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	_ = sock.SetDeadline(time.Now().Add(5 * time.Minute))
+	if _, err := io.Copy(sock, f); err != nil {
+		return "", fmt.Errorf("file upload interrupted: %w", err)
+	}
+
+	return msgID, nil
 }
 
 func (c *XMPPClient) SendPresence(presenceType, show, statusText string) error {
