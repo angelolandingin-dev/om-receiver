@@ -69,6 +69,7 @@ type App struct {
 	status          StatusInfo
 	lastUpdate      *UpdateInfo
 	tray            *TrayManager
+	localDB         *LocalHistoryStore
 	quitting        bool
 	wasMaximized    bool
 	sentReadIDs     map[string]bool
@@ -104,6 +105,7 @@ func NewApp() *App {
 	return &App{
 		config:       cfg,
 		meta:         newMetadataCache(),
+		localDB:      openLocalHistoryStore(),
 		monthsToLoad: 2,
 		sentReadIDs:  make(map[string]bool),
 		auth: AuthState{
@@ -209,12 +211,17 @@ func (a *App) shutdown(ctx context.Context) {
 	a.xmpp = nil
 	tray := a.tray
 	a.tray = nil
+	ldb := a.localDB
+	a.localDB = nil
 	a.mu.Unlock()
 	if tray != nil {
 		tray.Close()
 	}
 	if client != nil {
 		client.Close()
+	}
+	if ldb != nil {
+		ldb.Close()
 	}
 	if a.stopCh != nil {
 		select {
@@ -248,15 +255,25 @@ func (a *App) loadLocalHistory() {
 	a.mu.RUnlock()
 
 	profileDir := resolveProfileDir(preferred)
-	if profileDir == "" {
-		return
+	var meta *MetadataCache
+	var allMonths, loadedMonths []string
+	var omMsgs []Message
+	if profileDir != "" {
+		meta, _ = loadMetadataSnapshot(profileDir)
+		allMonths, loadedMonths, omMsgs, _ = fetchMonthsMessages(profileDir, meta, monthCount)
+	}
+	if meta == nil {
+		meta = newMetadataCache()
 	}
 
-	meta, _ := loadMetadataSnapshot(profileDir)
-	allMonths, loadedMonths, msgs, err := fetchMonthsMessages(profileDir, meta, monthCount)
-	if err != nil {
-		return
+	var localMsgs []Message
+	if a.localDB != nil {
+		localMsgs = a.localDB.LoadAll()
+		for i := range localMsgs {
+			resolveMessageIdentity(&localMsgs[i], meta, meta.SelfName)
+		}
 	}
+	msgs := mergeMessages(omMsgs, localMsgs)
 
 	a.mu.Lock()
 	a.profileDir = profileDir
@@ -499,7 +516,12 @@ func (a *App) handleXMPPMessage(msg Message) {
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = time.Now().Format("15:04:05")
 	statusCopy := a.status
+	ldb := a.localDB
 	a.mu.Unlock()
+
+	if ldb != nil {
+		ldb.UpsertMessage(msg)
+	}
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
@@ -538,6 +560,9 @@ func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
 				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, ev.Emoji, nowTS))
 			}
 			a.messages[i].ReactedUsers = strings.Join(kept, ";")
+			if a.localDB != nil {
+				a.localDB.UpsertMessage(a.messages[i])
+			}
 			break
 		}
 	}
@@ -606,6 +631,9 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 			}
 			if ev.Displayed {
 				a.messages[i].SeenDate = time.Now().Format("15:04")
+			}
+			if a.localDB != nil {
+				a.localDB.UpsertMessage(a.messages[i])
 			}
 			break
 		}
@@ -931,7 +959,12 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 	a.messages = append(a.messages, msg)
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = now.Format("15:04:05")
+	ldb := a.localDB
 	a.mu.Unlock()
+
+	if ldb != nil {
+		ldb.UpsertMessage(msg)
+	}
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
@@ -983,7 +1016,12 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 	a.messages = append(a.messages, msg)
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = now.Format("15:04:05")
+	ldb := a.localDB
 	a.mu.Unlock()
+
+	if ldb != nil {
+		ldb.UpsertMessage(msg)
+	}
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
