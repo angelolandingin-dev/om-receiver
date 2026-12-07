@@ -115,13 +115,18 @@ func fetchLatestReleaseInfo() UpdateInfo {
 
 	for _, asset := range rel.Assets {
 		lower := strings.ToLower(asset.Name)
-		if strings.HasSuffix(lower, ".exe") {
-			info.DownloadURL = asset.BrowserDownloadURL
-			info.AssetName = asset.Name
-			info.AssetSize = asset.Size
-			if strings.Contains(lower, "amd64") || strings.Contains(lower, "windows") {
-				break
-			}
+		if !strings.HasSuffix(lower, ".exe") {
+			continue
+		}
+		// Never pick the NSIS installer for in-app binary self-update
+		if strings.Contains(lower, "setup") || strings.Contains(lower, "installer") {
+			continue
+		}
+		info.DownloadURL = asset.BrowserDownloadURL
+		info.AssetName = asset.Name
+		info.AssetSize = asset.Size
+		if strings.Contains(lower, "amd64") || strings.Contains(lower, "windows") {
+			break
 		}
 	}
 

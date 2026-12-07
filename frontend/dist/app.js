@@ -3115,11 +3115,17 @@
         state.activeConvo = key;
       }
 
-      if (state.activeConvo !== key && !msg.isOutgoing) {
+      const isHistorical = (() => {
+        if (!msg.date || !msg.time) return false;
+        const parsed = new Date(`${msg.date}T${msg.time}`);
+        return !isNaN(parsed.getTime()) && (Date.now() - parsed.getTime() > 90000);
+      })();
+
+      if (state.activeConvo !== key && !msg.isOutgoing && !isHistorical) {
         state.unreadByConvo.set(key, (state.unreadByConvo.get(key) || 0) + 1);
       }
 
-      if (!msg.isOutgoing && !isConvoMuted(key)) {
+      if (!msg.isOutgoing && !isConvoMuted(key) && !isHistorical) {
         const bodyPreview = cleanBody(msg) || (msg.fileName ? `📎 ${msg.fileName}` : "New message");
         if (msg.isBuzz || bodyPreview.toUpperCase() === "BUZZ!") {
           triggerBuzzAlert(msg.from);

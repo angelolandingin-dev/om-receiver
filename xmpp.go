@@ -378,12 +378,17 @@ type rawRosterItem struct {
 
 type rawMessage struct {
 	ID             string       `xml:"id,attr"`
+	MessageIDAttr  string       `xml:"messageid,attr"`
 	From           string       `xml:"from,attr"`
 	To             string       `xml:"to,attr"`
 	Type           string       `xml:"type,attr"`
 	Chatroom       string       `xml:"chatroom,attr"`
 	Buzz           string       `xml:"buzz,attr"`
 	ReplyMessageID string       `xml:"reply_message_id,attr"`
+	RID            string       `xml:"rid,attr"`
+	DT             string       `xml:"dt,attr"`
+	IsHTML         string       `xml:"ishtml,attr"`
+	FileAttr       string       `xml:"file,attr"`
 	MTable         string       `xml:"mtable,attr"`
 	RM             string       `xml:"rm,attr"`
 	Priority       string       `xml:"priority,attr"`
@@ -601,11 +606,35 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		body = "BUZZ!"
 	}
 
-	now := time.Now()
-	msgID := rm.ID
+	msgTime := time.Now()
+	isBacklog := false
+	if dtStr := strings.TrimSpace(rm.DT); dtStr != "" {
+		for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339, "2006-01-02T15:04:05"} {
+			if parsed, err := time.ParseInLocation(layout, dtStr, time.UTC); err == nil {
+				msgTime = parsed.Local()
+				if time.Since(msgTime) > 90*time.Second {
+					isBacklog = true
+				}
+				break
+			}
+		}
+	}
+
+	msgID := strings.TrimSpace(rm.MessageIDAttr)
+	if msgID == "" {
+		msgID = strings.TrimSpace(rm.ID)
+	}
 	if msgID == "" {
 		msgID = generateMessageID()
 	}
+
+	replyID := strings.TrimSpace(rm.ReplyMessageID)
+	if replyID == "" {
+		replyID = strings.TrimSpace(rm.RID)
+	}
+
+	bareTo := bareJID(strings.TrimSpace(rm.To))
+	isOutgoing := strings.EqualFold(bareFrom, bareJID(c.myJID))
 
 	// For MUC groupchat, sender resource is after '/'
 	senderName := jidLocalPart(rm.From)
@@ -614,35 +643,54 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 			senderName = rm.From[idx+1:]
 		}
 	}
+	if isOutgoing {
+		senderName = c.selfName
+	}
 
-	srvID, _ := strconv.ParseInt(jidLocalPart(rm.From), 10, 64)
+	peerJID := bareFrom
+	if isOutgoing && !isRoom && bareTo != "" {
+		peerJID = bareTo
+	}
+	srvID, _ := strconv.ParseInt(jidLocalPart(peerJID), 10, 64)
+
 	msg := Message{
-		Table:          "M" + now.Format("200601"),
-		LogID:          now.UnixNano(),
-		Date:           now.Format("2006-01-02"),
-		Time:           now.Format("15:04:05"),
-		UserID:         srvID,
-		Type:           "R",
-		From:           senderName,
-		To:             c.selfName,
-		ChatKey:        bareFrom,
-		GroupChatKey:   "",
-		IsChatroom:     isRoom,
-		IsOutgoing:     strings.EqualFold(bareFrom, bareJID(c.myJID)),
-		MessageID:      msgID,
-		ReplyMessageID: rm.ReplyMessageID,
-		Message:        body,
-		Subject:        rm.Subject,
-		Priority:       rm.Priority,
-		IsBuzz:         rm.Buzz == "1" || strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
+		Table:             "M" + msgTime.Format("200601"),
+		LogID:             msgTime.UnixNano(),
+		Date:              msgTime.Format("2006-01-02"),
+		Time:              msgTime.Format("15:04:05"),
+		UserID:            srvID,
+		Type:              "R",
+		From:              senderName,
+		To:                c.selfName,
+		ChatKey:           peerJID,
+		GroupChatKey:      "",
+		IsChatroom:        isRoom,
+		IsOutgoing:        isOutgoing,
+		IsHTML:            rm.IsHTML == "1",
+		IsFile:            rm.FileAttr == "1",
+		MessageID:         msgID,
+		ReplyMessageID:    replyID,
+		Message:           body,
+		Subject:           rm.Subject,
+		Priority:          rm.Priority,
+		IsBuzz:            rm.Buzz == "1" || strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
+		IsServerDelivered: isOutgoing,
+	}
+	if isOutgoing {
+		msg.Type = "S"
 	}
 	if isRoom {
-		msg.GroupChatKey = bareFrom
-		msg.ConvoKey = "room:" + bareFrom
+		roomKey := bareFrom
+		if !strings.Contains(roomKey, "@conference.") && strings.Contains(bareTo, "@conference.") {
+			roomKey = bareTo
+		}
+		msg.ChatKey = roomKey
+		msg.GroupChatKey = roomKey
+		msg.ConvoKey = "room:" + roomKey
 	}
 
-	// Send delivery receipt back for incoming DMs
-	if !msg.IsOutgoing && !isRoom && msgID != "" {
+	// Send delivery receipt back for live incoming DMs (skip for historical backlog)
+	if !msg.IsOutgoing && !isRoom && !isBacklog && msgID != "" {
 		_ = c.sendRaw(fmt.Sprintf(
 			`<message to='%s' from='%s' type='chat'><x xmlns='jabber:x:event'><delivered/><id>%s</id></x></message>`,
 			xmlEscape(bareFrom), xmlEscape(c.myJID), xmlEscape(msgID),
@@ -734,6 +782,20 @@ func (c *XMPPClient) SendReadReceipt(toJID, origMsgID string, isRoom bool) error
 		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(dt), xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
+}
+
+func (c *XMPPClient) RequestBacklogSync(lastMsgID, lastUTC string, days int) error {
+	if days <= 0 {
+		days = 3
+	}
+	attrs := fmt.Sprintf(`type='custom' from='%s' mt='15' mcnt='0' synclog='1' mday='%d' os='win' offline='1'`, xmlEscape(c.myJID), days)
+	if strings.TrimSpace(lastMsgID) != "" {
+		attrs += fmt.Sprintf(` mid='%s'`, xmlEscape(strings.TrimSpace(lastMsgID)))
+	}
+	if strings.TrimSpace(lastUTC) != "" {
+		attrs += fmt.Sprintf(` tdt='%s'`, xmlEscape(strings.TrimSpace(lastUTC)))
+	}
+	return c.sendRaw(fmt.Sprintf(`<message %s/>`, attrs))
 }
 
 func generateHexID(nBytes int) string {

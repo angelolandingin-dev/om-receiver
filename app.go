@@ -395,6 +395,12 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 	}
 
+	// Request missed message backlog from server once roster settles
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		_ = a.SyncBacklog(3)
+	}()
+
 	return a.GetBootstrap(), nil
 }
 
@@ -501,7 +507,11 @@ func (a *App) handleXMPPMessage(msg Message) {
 	if a.meta != nil {
 		if !msg.IsChatroom {
 			if c, ok := a.meta.UsersByServerID[msg.UserID]; ok && c.DisplayName != "" {
-				msg.From = c.DisplayName
+				if !msg.IsOutgoing {
+					msg.From = c.DisplayName
+				} else {
+					msg.To = c.DisplayName
+				}
 				msg.PeerName = c.DisplayName
 				msg.PeerGroup = c.GroupName
 				msg.PeerStatus = c.Status
@@ -511,6 +521,15 @@ func (a *App) handleXMPPMessage(msg Message) {
 			}
 		}
 		resolveMessageIdentity(&msg, a.meta, a.status.SelfName)
+	}
+	// Deduplicate by MessageID so server backlog sync never creates duplicate rows
+	if id := strings.TrimSpace(msg.MessageID); id != "" {
+		for i := len(a.messages) - 1; i >= 0; i-- {
+			if a.messages[i].MessageID == id {
+				a.mu.Unlock()
+				return
+			}
+		}
 	}
 	a.messages = append(a.messages, msg)
 	a.status.MessageCount = len(a.messages)
@@ -777,7 +796,30 @@ func (a *App) GetBootstrap() BootstrapData {
 
 func (a *App) RefreshNow() BootstrapData {
 	a.loadLocalHistory()
+	_ = a.SyncBacklog(3)
 	return a.GetBootstrap()
+}
+
+func (a *App) SyncBacklog(days int) error {
+	a.mu.RLock()
+	client := a.xmpp
+	connected := a.status.Connected
+	var lastMsgID, lastUTC string
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		m := a.messages[i]
+		if strings.TrimSpace(m.MessageID) != "" {
+			lastMsgID = strings.TrimSpace(m.MessageID)
+			if parsed, err := time.ParseInLocation("2006-01-02 15:04:05", m.Date+" "+m.Time, time.Local); err == nil {
+				lastUTC = parsed.UTC().Format("2006-01-02 15:04:05")
+			}
+			break
+		}
+	}
+	a.mu.RUnlock()
+	if client == nil || !connected {
+		return nil
+	}
+	return client.RequestBacklogSync(lastMsgID, lastUTC, days)
 }
 
 func (a *App) LoadOlderMonth() BootstrapData {
