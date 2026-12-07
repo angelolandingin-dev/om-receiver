@@ -3,6 +3,10 @@
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 38%, transparent);
   --font-size: 14px;
+  --font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+  --bubble-radius: 15px;
+  --sidebar-width: 292px;
+  --msg-max-width: 74%;
 
   /* Obsidian (default) */
   --bg-rail: #090a0d;
@@ -71,6 +75,38 @@ html[data-theme="warm"] {
   --text-3: #787067;
 }
 
+html[data-theme="nord"] {
+  --bg-rail: #1e222a;
+  --bg-sidebar: #242933;
+  --bg-canvas: #2e3440;
+  --bg-surface: #3b4252;
+  --bg-elevated: #434c5e;
+  --bubble-in: #3b4252;
+  --bubble-in-border: rgba(216, 222, 233, 0.08);
+  --bubble-out: color-mix(in srgb, var(--accent) 24%, #2e3440);
+  --border: rgba(216, 222, 233, 0.1);
+  --border-strong: rgba(216, 222, 233, 0.2);
+  --text-1: #eceff4;
+  --text-2: #d8dee9;
+  --text-3: #8892a4;
+}
+
+html[data-theme="rosepine"] {
+  --bg-rail: #12101c;
+  --bg-sidebar: #191724;
+  --bg-canvas: #1f1d2e;
+  --bg-surface: #26233a;
+  --bg-elevated: #2e2a45;
+  --bubble-in: #26233a;
+  --bubble-in-border: rgba(224, 222, 244, 0.08);
+  --bubble-out: color-mix(in srgb, var(--accent) 24%, #1f1d2e);
+  --border: rgba(224, 222, 244, 0.09);
+  --border-strong: rgba(224, 222, 244, 0.18);
+  --text-1: #e0def4;
+  --text-2: #908caa;
+  --text-3: #6e6a86;
+}
+
 html[data-theme="light"] {
   --bg-rail: #f0f2f6;
   --bg-sidebar: #f7f8fb;
@@ -103,13 +139,33 @@ html[data-density="compact"] {
   padding: 0;
 }
 
+html[data-avatars="false"] .msg-avatar-col {
+  display: none;
+}
+
+html[data-pattern="dots"] .timeline {
+  background-image: radial-gradient(rgba(128, 138, 160, 0.16) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+html[data-pattern="grid"] .timeline {
+  background-image:
+    linear-gradient(to right, rgba(128, 138, 160, 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(128, 138, 160, 0.07) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+html[data-pattern="gradient"] .timeline {
+  background-image: radial-gradient(680px 420px at 50% 0%, var(--accent-soft), transparent 72%);
+}
+
 html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
   background: var(--bg-canvas);
   color: var(--text-1);
-  font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+  font-family: var(--font-family);
   font-size: var(--font-size);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -368,7 +424,7 @@ button {
 /* ================= APP SHELL ================= */
 .app-shell {
   display: grid;
-  grid-template-columns: 60px 292px 1fr;
+  grid-template-columns: 60px var(--sidebar-width) 1fr;
   width: 100vw;
   height: 100vh;
   overflow: hidden;
@@ -376,7 +432,7 @@ button {
 }
 
 .app-shell.with-inspector {
-  grid-template-columns: 60px 292px 1fr 292px;
+  grid-template-columns: 60px var(--sidebar-width) 1fr 292px;
 }
 
 .app-shell.buzzing {
@@ -1446,7 +1502,7 @@ button {
 
 .msg-col {
   min-width: 0;
-  max-width: min(74%, 640px);
+  max-width: min(var(--msg-max-width), 720px);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1494,7 +1550,7 @@ button {
 .bubble {
   background: var(--bubble-in);
   border: 1px solid var(--bubble-in-border);
-  border-radius: 15px 15px 15px 4px;
+  border-radius: var(--bubble-radius) var(--bubble-radius) var(--bubble-radius) 4px;
   padding: 9px 13px;
   word-break: break-word;
   max-width: 100%;
@@ -1504,11 +1560,11 @@ button {
 .msg-group.outgoing .bubble {
   background: var(--bubble-out);
   border-color: var(--bubble-out-border);
-  border-radius: 15px 15px 4px 15px;
+  border-radius: var(--bubble-radius) var(--bubble-radius) 4px var(--bubble-radius);
 }
 
 .msg-group.tight .bubble {
-  border-radius: 14px;
+  border-radius: var(--bubble-radius);
 }
 
 .msg-text {
@@ -2299,7 +2355,7 @@ html[data-style="thread"] .msg-group:hover {
 
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
 }
 
@@ -2330,7 +2386,104 @@ html[data-style="thread"] .msg-group:hover {
 .swatch-obsidian { background: linear-gradient(135deg, #0e1015 50%, #1a1d26 50%); }
 .swatch-midnight { background: linear-gradient(135deg, #090e1a 50%, #1a2540 50%); }
 .swatch-warm { background: linear-gradient(135deg, #181715 50%, #2e2a26 50%); }
+.swatch-nord { background: linear-gradient(135deg, #242933 50%, #3b4252 50%); }
+.swatch-rosepine { background: linear-gradient(135deg, #191724 50%, #26233a 50%); }
 .swatch-light { background: linear-gradient(135deg, #f3f5f9 50%, #ffffff 50%); }
+
+.custom-css-area {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-rail);
+  border: 1px solid var(--border);
+  color: var(--text-1);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  user-select: text;
+}
+.custom-css-area:focus {
+  border-color: var(--accent-border);
+}
+
+.convo-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.convo-flag {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+/* ================= UNIFIED CONTEXT MENU ================= */
+.ctx-menu {
+  position: fixed;
+  min-width: 204px;
+  max-width: 260px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  z-index: 120;
+}
+
+.ctx-react-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 4px 5px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ctx-react-strip button {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 15px;
+  display: grid;
+  place-items: center;
+}
+
+.ctx-react-strip button:hover {
+  background: var(--bg-hover);
+  transform: scale(1.14);
+}
+
+.ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text-1);
+  text-align: left;
+}
+
+.ctx-item:hover {
+  background: var(--bg-hover);
+}
+
+.ctx-item.danger {
+  color: var(--red);
+}
+
+.ctx-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 4px;
+}
 
 .accent-row {
   display: flex;

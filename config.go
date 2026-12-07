@@ -15,14 +15,25 @@ type AppConfig struct {
 	ProfileDir       string   `json:"profileDir"`
 	Theme            string   `json:"theme"`
 	Accent           string   `json:"accent"`
+	OutgoingColor    string   `json:"outgoingColor"`
+	ChatPattern      string   `json:"chatPattern"`
+	FontFamily       string   `json:"fontFamily"`
 	ChatStyle        string   `json:"chatStyle"`
 	Density          string   `json:"density"`
 	FontSize         int      `json:"fontSize"`
+	BubbleRadius     int      `json:"bubbleRadius"`
+	SidebarWidth     int      `json:"sidebarWidth"`
+	MessageMaxWidth  int      `json:"messageMaxWidth"`
+	ShowAvatars      bool     `json:"showAvatars"`
+	Use24Hour        bool     `json:"use24Hour"`
+	CustomCSS        string   `json:"customCss"`
 	AlwaysOnTop      bool     `json:"alwaysOnTop"`
 	SoundEnabled     bool     `json:"soundEnabled"`
 	ShowInlineImages bool     `json:"showInlineImages"`
 	AlertTypes       []string `json:"alertTypes"`
 	StarredKeys      []string `json:"starredKeys"`
+	PinnedConvos     []string `json:"pinnedConvos"`
+	MutedConvos      []string `json:"mutedConvos"`
 	AutoCheckUpdates bool     `json:"autoCheckUpdates"`
 }
 
@@ -36,14 +47,25 @@ func defaultConfig() AppConfig {
 		ProfileDir:       "",
 		Theme:            "obsidian",
 		Accent:           "#638cff",
+		OutgoingColor:    "",
+		ChatPattern:      "none",
+		FontFamily:       "system",
 		ChatStyle:        "bubbles",
 		Density:          "comfortable",
 		FontSize:         14,
+		BubbleRadius:     15,
+		SidebarWidth:     292,
+		MessageMaxWidth:  74,
+		ShowAvatars:      true,
+		Use24Hour:        false,
+		CustomCSS:        "",
 		AlwaysOnTop:      false,
 		SoundEnabled:     true,
 		ShowInlineImages: true,
 		AlertTypes:       []string{},
 		StarredKeys:      []string{},
+		PinnedConvos:     []string{},
+		MutedConvos:      []string{},
 		AutoCheckUpdates: true,
 	}
 }
@@ -58,10 +80,60 @@ func configFilePath() string {
 
 func normalizeTheme(t string) string {
 	switch t {
-	case "obsidian", "warm", "midnight", "light":
+	case "obsidian", "warm", "midnight", "nord", "rosepine", "light":
 		return t
 	default:
 		return "obsidian"
+	}
+}
+
+func normalizeConfig(cfg *AppConfig) {
+	cfg.Theme = normalizeTheme(cfg.Theme)
+	if cfg.ServerPort <= 0 {
+		cfg.ServerPort = 14121
+	}
+	if cfg.Accent == "" {
+		cfg.Accent = "#638cff"
+	}
+	switch cfg.ChatPattern {
+	case "none", "dots", "grid", "gradient":
+	default:
+		cfg.ChatPattern = "none"
+	}
+	switch cfg.FontFamily {
+	case "system", "sans", "mono", "serif":
+	default:
+		cfg.FontFamily = "system"
+	}
+	if cfg.ChatStyle != "bubbles" && cfg.ChatStyle != "thread" {
+		cfg.ChatStyle = "bubbles"
+	}
+	if cfg.Density != "compact" && cfg.Density != "comfortable" {
+		cfg.Density = "comfortable"
+	}
+	if cfg.FontSize < 12 || cfg.FontSize > 18 {
+		cfg.FontSize = 14
+	}
+	if cfg.BubbleRadius < 6 || cfg.BubbleRadius > 22 {
+		cfg.BubbleRadius = 15
+	}
+	if cfg.SidebarWidth < 240 || cfg.SidebarWidth > 360 {
+		cfg.SidebarWidth = 292
+	}
+	if cfg.MessageMaxWidth < 55 || cfg.MessageMaxWidth > 90 {
+		cfg.MessageMaxWidth = 74
+	}
+	if cfg.AlertTypes == nil {
+		cfg.AlertTypes = []string{}
+	}
+	if cfg.StarredKeys == nil {
+		cfg.StarredKeys = []string{}
+	}
+	if cfg.PinnedConvos == nil {
+		cfg.PinnedConvos = []string{}
+	}
+	if cfg.MutedConvos == nil {
+		cfg.MutedConvos = []string{}
 	}
 }
 
@@ -74,28 +146,7 @@ func loadConfig() AppConfig {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return defaultConfig()
 	}
-	cfg.Theme = normalizeTheme(cfg.Theme)
-	if cfg.ServerPort <= 0 {
-		cfg.ServerPort = 14121
-	}
-	if cfg.Accent == "" {
-		cfg.Accent = "#638cff"
-	}
-	if cfg.ChatStyle != "bubbles" && cfg.ChatStyle != "thread" {
-		cfg.ChatStyle = "bubbles"
-	}
-	if cfg.Density != "compact" && cfg.Density != "comfortable" {
-		cfg.Density = "comfortable"
-	}
-	if cfg.FontSize < 12 || cfg.FontSize > 18 {
-		cfg.FontSize = 14
-	}
-	if cfg.AlertTypes == nil {
-		cfg.AlertTypes = []string{}
-	}
-	if cfg.StarredKeys == nil {
-		cfg.StarredKeys = []string{}
-	}
+	normalizeConfig(&cfg)
 	return cfg
 }
 

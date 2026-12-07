@@ -482,8 +482,16 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 }
 
 func (c *XMPPClient) handleMessage(rm rawMessage) {
+	bareFrom := bareJID(strings.TrimSpace(rm.From))
+	// Ignore server-internal sync/control stanzas (no user/room JID or non-chat type like headline/normal/error)
+	if bareFrom == "" || !strings.Contains(bareFrom, "@") {
+		return
+	}
+	if rm.Type != "" && rm.Type != "chat" && rm.Type != "groupchat" {
+		return
+	}
+
 	isRoom := rm.Type == "groupchat" || rm.Chatroom == "1" || strings.Contains(rm.From, "@conference.")
-	bareFrom := bareJID(rm.From)
 
 	// Handle x:event stanzas (reactions, receipts, typing)
 	if rm.XEvent != nil {

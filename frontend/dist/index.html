@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OM Receiver</title>
   <link rel="stylesheet" href="./styles.css" />
+  <style id="customUserCss"></style>
 </head>
 <body>
   <!-- Standalone Login Screen -->
@@ -303,6 +304,9 @@
     <div class="emoji-grid" id="emojiGrid"></div>
   </div>
 
+  <!-- Unified Right-Click Context Menu -->
+  <div class="ctx-menu hidden" id="contextMenu" role="menu"></div>
+
   <!-- Transient Toast -->
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
@@ -362,6 +366,14 @@
               <span class="swatch-preview swatch-warm"></span>
               <span>Warm Slate</span>
             </button>
+            <button class="theme-card" data-theme-val="nord">
+              <span class="swatch-preview swatch-nord"></span>
+              <span>Nord</span>
+            </button>
+            <button class="theme-card" data-theme-val="rosepine">
+              <span class="swatch-preview swatch-rosepine"></span>
+              <span>Rosé Pine</span>
+            </button>
             <button class="theme-card" data-theme-val="light">
               <span class="swatch-preview swatch-light"></span>
               <span>Daylight</span>
@@ -370,7 +382,7 @@
         </div>
 
         <div class="setting-section">
-          <div class="section-label">Accent Color</div>
+          <div class="section-label">Colors &amp; Canvas</div>
           <div class="accent-row">
             <div class="accent-swatches" id="accentSwatches">
               <button class="accent-dot" data-color="#638cff" style="background:#638cff" title="Cobalt"></button>
@@ -379,16 +391,55 @@
               <button class="accent-dot" data-color="#a78bfa" style="background:#a78bfa" title="Violet"></button>
               <button class="accent-dot" data-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
               <button class="accent-dot" data-color="#f43f5e" style="background:#f43f5e" title="Rose"></button>
+              <button class="accent-dot" data-color="#06b6d4" style="background:#06b6d4" title="Cyan"></button>
+              <button class="accent-dot" data-color="#ec4899" style="background:#ec4899" title="Pink"></button>
             </div>
             <label class="custom-color-wrap">
-              <span>Custom</span>
+              <span>Accent</span>
               <input type="color" id="accentInput" />
             </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Outgoing bubble tint</div>
+              <div class="setting-desc">Override your sent bubble color or use theme default</div>
+            </div>
+            <div class="inline-actions">
+              <input type="color" id="outgoingColorInput" />
+              <button class="btn-ghost" id="clearOutgoingColorBtn">Auto</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Chat background pattern</div>
+              <div class="setting-desc">Subtle canvas texture behind messages</div>
+            </div>
+            <div class="segmented" id="patternPicker">
+              <button data-pattern-val="none">Solid</button>
+              <button data-pattern-val="dots">Dots</button>
+              <button data-pattern-val="grid">Grid</button>
+              <button data-pattern-val="gradient">Glow</button>
+            </div>
           </div>
         </div>
 
         <div class="setting-section">
-          <div class="section-label">Chat Layout</div>
+          <div class="section-label">Typography &amp; Layout</div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Font family</div>
+              <div class="setting-desc">Switch overall interface &amp; chat typography</div>
+            </div>
+            <div class="segmented" id="fontPicker">
+              <button data-font-val="system">System</button>
+              <button data-font-val="sans">Clean</button>
+              <button data-font-val="mono">Mono</button>
+              <button data-font-val="serif">Serif</button>
+            </div>
+          </div>
+
           <div class="setting-row">
             <div>
               <div class="setting-title">Message style</div>
@@ -403,7 +454,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-title">Density</div>
-              <div class="setting-desc">Adjust vertical spacing</div>
+              <div class="setting-desc">Adjust vertical message spacing</div>
             </div>
             <div class="segmented" id="densityPicker">
               <button data-density-val="comfortable">Comfortable</button>
@@ -420,6 +471,65 @@
               <input type="range" id="fontSizeRange" min="12" max="18" step="1" />
               <span class="value-tag" id="fontSizeVal">14px</span>
             </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Bubble corner radius</div>
+              <div class="setting-desc">Sharp (6px) to pill-rounded (22px)</div>
+            </div>
+            <div class="range-wrap">
+              <input type="range" id="bubbleRadiusRange" min="6" max="22" step="1" />
+              <span class="value-tag" id="bubbleRadiusVal">15px</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Sidebar width</div>
+              <div class="setting-desc">Conversation list width (240px – 360px)</div>
+            </div>
+            <div class="range-wrap">
+              <input type="range" id="sidebarWidthRange" min="240" max="360" step="4" />
+              <span class="value-tag" id="sidebarWidthVal">292px</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Message max width</div>
+              <div class="setting-desc">Bubble width cap (55% – 90%)</div>
+            </div>
+            <div class="range-wrap">
+              <input type="range" id="msgWidthRange" min="55" max="90" step="1" />
+              <span class="value-tag" id="msgWidthVal">74%</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Show message avatars</div>
+              <div class="setting-desc">Display sender initials beside message groups</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="showAvatarsToggle" /><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">24-hour clock</div>
+              <div class="setting-desc">Format timestamps as 14:30 instead of 2:30 PM</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="use24HourToggle" /><span class="slider"></span></label>
+          </div>
+        </div>
+
+        <div class="setting-section">
+          <div class="section-label">Advanced Styling (Custom CSS)</div>
+          <textarea id="customCssInput" class="custom-css-area" rows="4" placeholder="/* Override any CSS variable or selector, e.g. :root { --bg-canvas: #0b0d12; } */"></textarea>
+          <div class="inline-actions">
+            <button class="btn-ghost" id="exportThemeBtn">Copy Theme JSON</button>
+            <button class="btn-ghost" id="importThemeBtn">Import Theme JSON</button>
+            <button class="btn-ghost" id="resetThemeBtn">Reset Appearance</button>
           </div>
         </div>
 

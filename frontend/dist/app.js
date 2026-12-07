@@ -88,6 +88,13 @@
     starred: "Starred",
   };
 
+  const FONT_STACKS = {
+    system: '"Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif',
+    sans: '"Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif',
+    mono: '"JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace',
+    serif: 'Georgia, "Cambria", "Times New Roman", serif',
+  };
+
   const state = {
     auth: { authenticated: false, host: "", port: 14121, username: "", myJid: "", displayName: "", remember: true, error: "" },
     messages: [],
@@ -100,14 +107,25 @@
       profileDir: "",
       theme: "obsidian",
       accent: "#638cff",
+      outgoingColor: "",
+      chatPattern: "none",
+      fontFamily: "system",
       chatStyle: "bubbles",
       density: "comfortable",
       fontSize: 14,
+      bubbleRadius: 15,
+      sidebarWidth: 292,
+      messageMaxWidth: 74,
+      showAvatars: true,
+      use24Hour: false,
+      customCss: "",
       alwaysOnTop: false,
       soundEnabled: true,
       showInlineImages: true,
       alertTypes: [],
       starredKeys: [],
+      pinnedConvos: [],
+      mutedConvos: [],
       autoCheckUpdates: true,
     },
     draftConfig: null,
@@ -281,6 +299,14 @@
     if (!m) return s;
     let h = parseInt(m[1], 10);
     const min = m[2];
+    if (state.config.use24Hour) {
+      if (m[3]) {
+        const up = m[3].toUpperCase();
+        if (up === "PM" && h < 12) h += 12;
+        if (up === "AM" && h === 12) h = 0;
+      }
+      return `${String(h).padStart(2, "0")}:${min}`;
+    }
     if (m[3]) return `${h}:${min} ${m[3].toUpperCase()}`;
     const ampm = h >= 12 ? "PM" : "AM";
     h = h % 12 || 12;
@@ -426,15 +452,60 @@
   }
 
   function applyAppearance(cfg) {
-    document.documentElement.setAttribute("data-theme", cfg.theme || "obsidian");
-    document.documentElement.setAttribute("data-density", cfg.density || "comfortable");
-    document.documentElement.setAttribute("data-style", cfg.chatStyle || "bubbles");
-    document.documentElement.style.setProperty("--accent", cfg.accent || "#638cff");
-    document.documentElement.style.setProperty("--font-size", (cfg.fontSize || 14) + "px");
+    const root = document.documentElement;
+    root.setAttribute("data-theme", cfg.theme || "obsidian");
+    root.setAttribute("data-density", cfg.density || "comfortable");
+    root.setAttribute("data-style", cfg.chatStyle || "bubbles");
+    root.setAttribute("data-pattern", cfg.chatPattern || "none");
+    root.setAttribute("data-avatars", cfg.showAvatars === false ? "false" : "true");
+
+    root.style.setProperty("--accent", cfg.accent || "#638cff");
+    root.style.setProperty("--font-size", (cfg.fontSize || 14) + "px");
+    root.style.setProperty("--font-family", FONT_STACKS[cfg.fontFamily] || FONT_STACKS.system);
+    root.style.setProperty("--bubble-radius", (cfg.bubbleRadius || 15) + "px");
+    root.style.setProperty("--sidebar-width", (cfg.sidebarWidth || 292) + "px");
+    root.style.setProperty("--msg-max-width", (cfg.messageMaxWidth || 74) + "%");
+
+    if (cfg.outgoingColor) {
+      root.style.setProperty("--bubble-out", `color-mix(in srgb, ${cfg.outgoingColor} 28%, var(--bg-surface))`);
+      root.style.setProperty("--bubble-out-border", `color-mix(in srgb, ${cfg.outgoingColor} 48%, transparent)`);
+    } else {
+      root.style.removeProperty("--bubble-out");
+      root.style.removeProperty("--bubble-out-border");
+    }
+
+    const customStyleEl = $("customUserCss");
+    if (customStyleEl) customStyleEl.textContent = cfg.customCss || "";
 
     $("soundToggleBtn").innerHTML = cfg.soundEnabled ? ICONS.soundOn : ICONS.soundOff;
     $("soundToggleBtn").classList.toggle("active", Boolean(cfg.soundEnabled));
     $("pinBtn").classList.toggle("active", Boolean(cfg.alwaysOnTop));
+  }
+
+  function isConvoPinned(key) {
+    return (state.config.pinnedConvos || []).includes(key);
+  }
+
+  function isConvoMuted(key) {
+    return (state.config.mutedConvos || []).includes(key);
+  }
+
+  async function togglePinConvo(key) {
+    const list = new Set(state.config.pinnedConvos || []);
+    if (list.has(key)) list.delete(key);
+    else list.add(key);
+    state.config.pinnedConvos = Array.from(list);
+    renderSidebar();
+    await api()?.SaveConfig(state.config);
+  }
+
+  async function toggleMuteConvo(key) {
+    const list = new Set(state.config.mutedConvos || []);
+    if (list.has(key)) list.delete(key);
+    else list.add(key);
+    state.config.mutedConvos = Array.from(list);
+    renderSidebar();
+    await api()?.SaveConfig(state.config);
   }
 
   function buildConversations() {
@@ -503,7 +574,12 @@
       }
     }
 
-    return Array.from(map.values()).sort((a, b) => b.lastIndex - a.lastIndex);
+    return Array.from(map.values()).sort((a, b) => {
+      const pa = isConvoPinned(a.key) ? 1 : 0;
+      const pb = isConvoPinned(b.key) ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      return b.lastIndex - a.lastIndex;
+    });
   }
 
   function getActiveConversationObj() {
@@ -727,7 +803,11 @@
               </div>
               <div class="convo-bottom">
                 <span class="convo-preview">${esc(preview)}</span>
-                ${unread > 0 ? `<span class="unread-pill">${unread}</span>` : ""}
+                <span class="convo-badges">
+                  ${isConvoPinned(c.key) ? `<span class="convo-flag" title="Pinned">📌</span>` : ""}
+                  ${isConvoMuted(c.key) ? `<span class="convo-flag" title="Muted">🔇</span>` : ""}
+                  ${unread > 0 ? `<span class="unread-pill">${unread}</span>` : ""}
+                </span>
               </div>
             </div>
           </button>`;
@@ -1510,6 +1590,40 @@
     }
   }
 
+  // ================= UNIFIED CONTEXT MENU =================
+  function closeContextMenu() {
+    $("contextMenu").classList.add("hidden");
+  }
+
+  function showContextMenu(x, y, items, reactStripMsgKey = "") {
+    closeReactPicker();
+    closeEmojiPanel();
+    const menu = $("contextMenu");
+    let html = "";
+    if (reactStripMsgKey) {
+      const quick = state.recentEmojis.slice(0, 6);
+      html += `<div class="ctx-react-strip">${quick
+        .map((em) => `<button data-ctx-react="${esc(em)}" data-ctx-msg="${esc(reactStripMsgKey)}" title="React ${esc(em)}">${em}</button>`)
+        .join("")}</div>`;
+    }
+    html += items
+      .map((it, idx) => {
+        if (it.sep) return `<div class="ctx-sep"></div>`;
+        return `<button class="ctx-item ${it.danger ? "danger" : ""}" data-ctx-idx="${idx}"><span>${esc(it.label)}</span></button>`;
+      })
+      .join("");
+    menu.innerHTML = html;
+    menu._ctxItems = items;
+    menu.classList.remove("hidden");
+
+    const mw = menu.offsetWidth || 215;
+    const mh = menu.offsetHeight || 200;
+    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, x));
+    const top = Math.max(8, Math.min(window.innerHeight - mh - 8, y));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
   // ================= SETTINGS & UPDATES =================
   function syncSettingsUI(cfg) {
     document.querySelectorAll("#themePicker .theme-card").forEach((b) =>
@@ -1521,12 +1635,28 @@
     document.querySelectorAll("#densityPicker button").forEach((b) =>
       b.classList.toggle("active", b.dataset.densityVal === cfg.density)
     );
+    document.querySelectorAll("#patternPicker button").forEach((b) =>
+      b.classList.toggle("active", b.dataset.patternVal === (cfg.chatPattern || "none"))
+    );
+    document.querySelectorAll("#fontPicker button").forEach((b) =>
+      b.classList.toggle("active", b.dataset.fontVal === (cfg.fontFamily || "system"))
+    );
     document.querySelectorAll("#accentSwatches button").forEach((b) =>
       b.classList.toggle("active", b.dataset.color.toLowerCase() === (cfg.accent || "").toLowerCase())
     );
     $("accentInput").value = cfg.accent || "#638cff";
+    $("outgoingColorInput").value = cfg.outgoingColor || cfg.accent || "#638cff";
     $("fontSizeRange").value = String(cfg.fontSize || 14);
     $("fontSizeVal").textContent = (cfg.fontSize || 14) + "px";
+    $("bubbleRadiusRange").value = String(cfg.bubbleRadius || 15);
+    $("bubbleRadiusVal").textContent = (cfg.bubbleRadius || 15) + "px";
+    $("sidebarWidthRange").value = String(cfg.sidebarWidth || 292);
+    $("sidebarWidthVal").textContent = (cfg.sidebarWidth || 292) + "px";
+    $("msgWidthRange").value = String(cfg.messageMaxWidth || 74);
+    $("msgWidthVal").textContent = (cfg.messageMaxWidth || 74) + "%";
+    $("showAvatarsToggle").checked = cfg.showAvatars !== false;
+    $("use24HourToggle").checked = Boolean(cfg.use24Hour);
+    $("customCssInput").value = cfg.customCss || "";
     $("inlineImagesToggle").checked = Boolean(cfg.showInlineImages);
     $("alwaysOnTopToggle").checked = Boolean(cfg.alwaysOnTop);
     $("soundSettingToggle").checked = Boolean(cfg.soundEnabled);
@@ -2008,7 +2138,152 @@
       }
     };
 
+    $("contextMenu").onclick = (e) => {
+      const rx = e.target.closest("[data-ctx-react]");
+      if (rx) {
+        const em = rx.dataset.ctxReact;
+        const mKey = rx.dataset.ctxMsg;
+        closeContextMenu();
+        sendReaction(mKey, em);
+        return;
+      }
+      const btn = e.target.closest("[data-ctx-idx]");
+      if (!btn) return;
+      const items = $("contextMenu")._ctxItems || [];
+      const item = items[Number(btn.dataset.ctxIdx)];
+      closeContextMenu();
+      if (item && typeof item.action === "function") item.action();
+    };
+
+    // Universal right-click context menus across all surfaces
+    document.addEventListener("contextmenu", (e) => {
+      if (!$("loginScreen").classList.contains("hidden")) return;
+
+      // 1. Message bubble right-click
+      const msgEl = e.target.closest(".msg-group[data-msg-key]");
+      if (msgEl) {
+        e.preventDefault();
+        const key = msgEl.dataset.msgKey;
+        const m = state.messages.find((x) => `${x.table}:${x.logId}` === key);
+        if (!m) return;
+        const text = cleanBody(m);
+        const items = [
+          ...(m.messageId ? [{ label: "Add Custom Emote…", action: () => openEmojiPanel("react", msgEl, key) }] : []),
+          { label: "Quote Reply", action: () => setReplyTarget(m) },
+          { label: "Copy Text", action: () => { navigator.clipboard?.writeText(text || m.fileName || ""); showToast("Copied", "success", 1200); } },
+          { label: m.isStarred ? "Unstar Message" : "Star Message", action: async () => {
+            const keys = await api().ToggleStar(m.table, m.logId);
+            state.config.starredKeys = keys;
+            m.isStarred = new Set(keys).has(key);
+            renderSidebar(); renderTimeline(false);
+          }},
+        ];
+        if (m.filePath) {
+          items.push({ sep: true });
+          items.push({ label: "Open File", action: () => api()?.OpenFile(m.filePath).catch((err) => showToast(String(err), "error")) });
+          items.push({ label: "Show in Folder", action: () => api()?.OpenFileLocation(m.filePath).catch((err) => showToast(String(err), "error")) });
+        }
+        items.push({ sep: true });
+        items.push({ label: "Copy Timestamp", action: () => { navigator.clipboard?.writeText(`${m.date} ${m.time}`); showToast("Timestamp copied", "success", 1200); } });
+        if (m.messageId) {
+          items.push({ label: "Copy Message ID", action: () => { navigator.clipboard?.writeText(m.messageId); showToast("Message ID copied", "success", 1200); } });
+        }
+        showContextMenu(e.clientX, e.clientY, items, m.messageId ? key : "");
+        return;
+      }
+
+      // 2. Sidebar conversation row right-click
+      const convoRow = e.target.closest(".convo-row[data-convo]");
+      if (convoRow) {
+        e.preventDefault();
+        const key = convoRow.dataset.convo;
+        const convos = buildConversations();
+        const c = convos.find((x) => x.key === key);
+        const title = c ? c.title : key.replace(/^(dm|room):/, "");
+        const isRoom = key.startsWith("room:");
+        const unread = state.unreadByConvo.get(key) || 0;
+        const items = [
+          { label: "Open Conversation", action: () => selectConversation(key) },
+          { label: unread > 0 ? "Mark as Read" : "Mark as Unread", action: () => {
+            if (unread > 0) state.unreadByConvo.delete(key);
+            else state.unreadByConvo.set(key, 1);
+            renderSidebar();
+          }},
+          { label: isConvoPinned(key) ? "Unpin Conversation" : "Pin to Top", action: () => togglePinConvo(key) },
+          { label: isConvoMuted(key) ? "Unmute Notifications" : "Mute Notifications", action: () => toggleMuteConvo(key) },
+          { sep: true },
+          ...(!isRoom ? [{ label: "Send Buzz ⚡", action: () => { selectConversation(key); executeSend("buzz"); } }] : []),
+          { label: "Inspect Details", action: () => { selectConversation(key); state.inspectorOpen = true; renderInspector(); } },
+          { label: "Copy Name", action: () => { navigator.clipboard?.writeText(title); showToast("Copied name", "success", 1200); } },
+        ];
+        showContextMenu(e.clientX, e.clientY, items);
+        return;
+      }
+
+      // 3. Chat header right-click
+      if (e.target.closest(".chat-header")) {
+        e.preventDefault();
+        const cur = getActiveConversationObj();
+        const items = [
+          { label: state.inspectorOpen ? "Hide Details Inspector" : "Show Details Inspector", action: () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); } },
+          ...(cur ? [
+            { label: isConvoPinned(cur.key) ? "Unpin Conversation" : "Pin to Top", action: () => togglePinConvo(cur.key) },
+            { label: isConvoMuted(cur.key) ? "Unmute Notifications" : "Mute Notifications", action: () => toggleMuteConvo(cur.key) },
+            { label: "Copy Conversation Name", action: () => { navigator.clipboard?.writeText(cur.title); showToast("Copied", "success", 1200); } },
+          ] : []),
+          { sep: true },
+          { label: "Load Older Month", action: async () => { const d = await api().LoadOlderMonth(); hydrate(d, false); } },
+          { label: "Settings & Themes…", action: openSettings },
+        ];
+        showContextMenu(e.clientX, e.clientY, items);
+        return;
+      }
+
+      // 4. Composer textarea right-click
+      if (e.target.closest("#composerInput")) {
+        e.preventDefault();
+        const inp = $("composerInput");
+        const sel = inp.value.slice(inp.selectionStart, inp.selectionEnd);
+        const items = [
+          ...(sel ? [
+            { label: "Cut", action: () => { navigator.clipboard?.writeText(sel); inp.setRangeText("", inp.selectionStart, inp.selectionEnd, "end"); } },
+            { label: "Copy", action: () => navigator.clipboard?.writeText(sel) },
+          ] : []),
+          { label: "Paste", action: async () => {
+            try {
+              const clip = await navigator.clipboard.readText();
+              inp.setRangeText(clip, inp.selectionStart, inp.selectionEnd, "end");
+              inp.focus();
+            } catch (_) {}
+          }},
+          { sep: true },
+          { label: "Insert Emote…", action: () => openEmojiPanel("compose", $("emojiComposerBtn")) },
+          ...(inp.value ? [{ label: "Clear Draft", danger: true, action: () => { inp.value = ""; inp.style.height = "auto"; } }] : []),
+        ];
+        showContextMenu(e.clientX, e.clientY, items);
+        return;
+      }
+
+      // 5. Empty timeline canvas right-click
+      if (e.target.closest("#timeline")) {
+        e.preventDefault();
+        const items = [
+          { label: "Scroll to Latest", action: () => scrollToBottom(true) },
+          { label: state.config.chatStyle === "bubbles" ? "Switch to Thread View" : "Switch to Bubbles View", action: async () => {
+            state.config.chatStyle = state.config.chatStyle === "bubbles" ? "thread" : "bubbles";
+            applyAppearance(state.config);
+            await api()?.SaveConfig(state.config);
+          }},
+          { label: "Load Older Month", action: async () => { const d = await api().LoadOlderMonth(); hydrate(d, false); } },
+          { sep: true },
+          { label: "Customize Appearance…", action: openSettings },
+        ];
+        showContextMenu(e.clientX, e.clientY, items);
+      }
+    });
+
     document.addEventListener("click", (e) => {
+      if (!e.target.closest("#contextMenu")) closeContextMenu();
       if (!e.target.closest("#reactPicker") && !e.target.closest("[data-react-open]")) {
         closeReactPicker();
       }
@@ -2027,6 +2302,7 @@
         if ($("paletteBackdrop").classList.contains("hidden")) openPalette();
         else closePalette();
       } else if (e.key === "Escape") {
+        closeContextMenu();
         closeReactPicker();
         closeEmojiPanel();
         $("presetPopover").classList.add("hidden");
@@ -2078,11 +2354,124 @@
       applyAppearance(state.draftConfig);
     };
 
+    $("outgoingColorInput").oninput = (e) => {
+      if (!state.draftConfig) return;
+      state.draftConfig.outgoingColor = e.target.value;
+      applyAppearance(state.draftConfig);
+    };
+
+    $("clearOutgoingColorBtn").onclick = () => {
+      if (!state.draftConfig) return;
+      state.draftConfig.outgoingColor = "";
+      syncSettingsUI(state.draftConfig);
+      applyAppearance(state.draftConfig);
+    };
+
+    $("patternPicker").onclick = (e) => {
+      const btn = e.target.closest("button");
+      if (!btn || !state.draftConfig) return;
+      state.draftConfig.chatPattern = btn.dataset.patternVal;
+      syncSettingsUI(state.draftConfig);
+      applyAppearance(state.draftConfig);
+    };
+
+    $("fontPicker").onclick = (e) => {
+      const btn = e.target.closest("button");
+      if (!btn || !state.draftConfig) return;
+      state.draftConfig.fontFamily = btn.dataset.fontVal;
+      syncSettingsUI(state.draftConfig);
+      applyAppearance(state.draftConfig);
+    };
+
     $("fontSizeRange").oninput = (e) => {
       if (!state.draftConfig) return;
       state.draftConfig.fontSize = Number(e.target.value);
       $("fontSizeVal").textContent = state.draftConfig.fontSize + "px";
       applyAppearance(state.draftConfig);
+    };
+
+    $("bubbleRadiusRange").oninput = (e) => {
+      if (!state.draftConfig) return;
+      state.draftConfig.bubbleRadius = Number(e.target.value);
+      $("bubbleRadiusVal").textContent = state.draftConfig.bubbleRadius + "px";
+      applyAppearance(state.draftConfig);
+    };
+
+    $("sidebarWidthRange").oninput = (e) => {
+      if (!state.draftConfig) return;
+      state.draftConfig.sidebarWidth = Number(e.target.value);
+      $("sidebarWidthVal").textContent = state.draftConfig.sidebarWidth + "px";
+      applyAppearance(state.draftConfig);
+    };
+
+    $("msgWidthRange").oninput = (e) => {
+      if (!state.draftConfig) return;
+      state.draftConfig.messageMaxWidth = Number(e.target.value);
+      $("msgWidthVal").textContent = state.draftConfig.messageMaxWidth + "%";
+      applyAppearance(state.draftConfig);
+    };
+
+    $("showAvatarsToggle").onchange = (e) => {
+      if (!state.draftConfig) return;
+      state.draftConfig.showAvatars = e.target.checked;
+      applyAppearance(state.draftConfig);
+    };
+
+    $("use24HourToggle").onchange = (e) => {
+      if (!state.draftConfig) return;
+      state.draftConfig.use24Hour = e.target.checked;
+      state.config.use24Hour = e.target.checked;
+      renderTimeline(false);
+    };
+
+    $("customCssInput").oninput = (e) => {
+      if (!state.draftConfig) return;
+      state.draftConfig.customCss = e.target.value;
+      applyAppearance(state.draftConfig);
+    };
+
+    $("exportThemeBtn").onclick = () => {
+      if (!state.draftConfig) return;
+      const { theme, accent, outgoingColor, chatPattern, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss } = state.draftConfig;
+      const json = JSON.stringify({ theme, accent, outgoingColor, chatPattern, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss }, null, 2);
+      navigator.clipboard?.writeText(json).then(() => showToast("Theme JSON copied to clipboard", "success", 2200));
+    };
+
+    $("importThemeBtn").onclick = async () => {
+      if (!state.draftConfig) return;
+      try {
+        const text = await navigator.clipboard.readText();
+        const imported = JSON.parse(text);
+        Object.assign(state.draftConfig, imported);
+        syncSettingsUI(state.draftConfig);
+        applyAppearance(state.draftConfig);
+        showToast("Imported theme from clipboard", "success", 2200);
+      } catch (_) {
+        showToast("Clipboard does not contain valid theme JSON", "error", 3000);
+      }
+    };
+
+    $("resetThemeBtn").onclick = () => {
+      if (!state.draftConfig) return;
+      Object.assign(state.draftConfig, {
+        theme: "obsidian",
+        accent: "#638cff",
+        outgoingColor: "",
+        chatPattern: "none",
+        fontFamily: "system",
+        chatStyle: "bubbles",
+        density: "comfortable",
+        fontSize: 14,
+        bubbleRadius: 15,
+        sidebarWidth: 292,
+        messageMaxWidth: 74,
+        showAvatars: true,
+        use24Hour: false,
+        customCss: "",
+      });
+      syncSettingsUI(state.draftConfig);
+      applyAppearance(state.draftConfig);
+      showToast("Appearance reset to defaults", "success", 1800);
     };
 
     $("testSoundBtn").onclick = () => playMessageSound(true);
@@ -2091,6 +2480,9 @@
     $("saveSettingsBtn").onclick = async () => {
       if (!state.draftConfig) return;
       state.draftConfig.profileDir = $("profileSelect").value;
+      state.draftConfig.showAvatars = $("showAvatarsToggle").checked;
+      state.draftConfig.use24Hour = $("use24HourToggle").checked;
+      state.draftConfig.customCss = $("customCssInput").value;
       state.draftConfig.alwaysOnTop = $("alwaysOnTopToggle").checked;
       state.draftConfig.showInlineImages = $("inlineImagesToggle").checked;
       state.draftConfig.soundEnabled = $("soundSettingToggle").checked;
@@ -2152,7 +2544,7 @@
         state.unreadByConvo.set(key, (state.unreadByConvo.get(key) || 0) + 1);
       }
 
-      if (!msg.isOutgoing) {
+      if (!msg.isOutgoing && !isConvoMuted(key)) {
         if (msg.isBuzz || cleanBody(msg).toUpperCase() === "BUZZ!") {
           triggerBuzzAlert(msg.from);
         } else {

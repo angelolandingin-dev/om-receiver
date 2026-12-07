@@ -855,19 +855,7 @@ func (a *App) PickFileToSend() (string, error) {
 }
 
 func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
-	cfg.Theme = normalizeTheme(cfg.Theme)
-	if cfg.ChatStyle != "bubbles" && cfg.ChatStyle != "thread" {
-		cfg.ChatStyle = "bubbles"
-	}
-	if cfg.Density != "compact" && cfg.Density != "comfortable" {
-		cfg.Density = "comfortable"
-	}
-	if cfg.FontSize < 12 || cfg.FontSize > 18 {
-		cfg.FontSize = 14
-	}
-	if cfg.AlertTypes == nil {
-		cfg.AlertTypes = []string{}
-	}
+	normalizeConfig(&cfg)
 
 	a.mu.Lock()
 	// Preserve stored auth fields not edited in Appearance settings
@@ -878,6 +866,12 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	cfg.RememberLogin = a.config.RememberLogin
 	if cfg.StarredKeys == nil {
 		cfg.StarredKeys = append([]string{}, a.config.StarredKeys...)
+	}
+	if cfg.PinnedConvos == nil {
+		cfg.PinnedConvos = append([]string{}, a.config.PinnedConvos...)
+	}
+	if cfg.MutedConvos == nil {
+		cfg.MutedConvos = append([]string{}, a.config.MutedConvos...)
 	}
 	profileChanged := cfg.ProfileDir != a.config.ProfileDir
 	a.config = cfg
