@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.6.10</span>
+        <span class="login-ver" id="loginVersionBadge">v0.6.11</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -159,7 +159,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.6.10</span>
+          <span id="versionBadge">v0.6.11</span>
           <span class="dot-sep">·</span>
           <span id="loadedMonthsLabel">—</span>
         </button>
@@ -364,282 +364,308 @@
     </div>
   </div>
 
-  <!-- Settings Modal -->
+  <!-- Settings Modal (Wide Categorized Tabs) -->
   <div class="modal-backdrop hidden" id="settingsBackdrop">
-    <div class="modal">
+    <div class="modal modal-settings">
       <div class="modal-head">
         <div>
           <h2>Settings</h2>
-          <p>Appearance, sounds, alerts, and account</p>
+          <p>Customize Outpost's look, layout, alerts, and connection</p>
         </div>
         <button class="icon-btn" id="closeSettingsBtn">✕</button>
       </div>
 
-      <div class="modal-body">
-        <div class="setting-section">
-          <div class="section-label">Theme</div>
-          <div class="theme-grid" id="themePicker">
-            <button class="theme-card" data-theme-val="obsidian">
-              <span class="swatch-preview swatch-obsidian"></span>
-              <span>Obsidian</span>
-            </button>
-            <button class="theme-card" data-theme-val="midnight">
-              <span class="swatch-preview swatch-midnight"></span>
-              <span>Midnight</span>
-            </button>
-            <button class="theme-card" data-theme-val="warm">
-              <span class="swatch-preview swatch-warm"></span>
-              <span>Warm Slate</span>
-            </button>
-            <button class="theme-card" data-theme-val="nord">
-              <span class="swatch-preview swatch-nord"></span>
-              <span>Nord</span>
-            </button>
-            <button class="theme-card" data-theme-val="rosepine">
-              <span class="swatch-preview swatch-rosepine"></span>
-              <span>Rosé Pine</span>
-            </button>
-            <button class="theme-card" data-theme-val="light">
-              <span class="swatch-preview swatch-light"></span>
-              <span>Daylight</span>
-            </button>
-          </div>
-        </div>
+      <div class="settings-shell">
+        <nav class="settings-nav" id="settingsNav" aria-label="Settings categories">
+          <button type="button" class="settings-nav-btn active" data-stab="appearance">Appearance</button>
+          <button type="button" class="settings-nav-btn" data-stab="layout">Layout &amp; Text</button>
+          <button type="button" class="settings-nav-btn" data-stab="alerts">Alerts &amp; App</button>
+          <button type="button" class="settings-nav-btn" data-stab="advanced">Advanced</button>
+        </nav>
 
-        <div class="setting-section">
-          <div class="section-label">Colors &amp; Canvas</div>
-          <div class="accent-row">
-            <div class="accent-swatches" id="accentSwatches">
-              <button class="accent-dot" data-color="#638cff" style="background:#638cff" title="Cobalt"></button>
-              <button class="accent-dot" data-color="#d97757" style="background:#d97757" title="Terracotta"></button>
-              <button class="accent-dot" data-color="#10b981" style="background:#10b981" title="Emerald"></button>
-              <button class="accent-dot" data-color="#a78bfa" style="background:#a78bfa" title="Violet"></button>
-              <button class="accent-dot" data-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
-              <button class="accent-dot" data-color="#f43f5e" style="background:#f43f5e" title="Rose"></button>
-              <button class="accent-dot" data-color="#06b6d4" style="background:#06b6d4" title="Cyan"></button>
-              <button class="accent-dot" data-color="#ec4899" style="background:#ec4899" title="Pink"></button>
+        <div class="modal-body settings-panes">
+          <!-- Tab 1: Appearance -->
+          <div class="settings-pane active" data-spane="appearance">
+            <div class="setting-section">
+              <div class="section-label">Theme</div>
+              <div class="theme-grid" id="themePicker">
+                <button class="theme-card" data-theme-val="obsidian">
+                  <span class="swatch-preview swatch-obsidian"></span>
+                  <span>Obsidian</span>
+                </button>
+                <button class="theme-card" data-theme-val="midnight">
+                  <span class="swatch-preview swatch-midnight"></span>
+                  <span>Midnight</span>
+                </button>
+                <button class="theme-card" data-theme-val="warm">
+                  <span class="swatch-preview swatch-warm"></span>
+                  <span>Warm Slate</span>
+                </button>
+                <button class="theme-card" data-theme-val="nord">
+                  <span class="swatch-preview swatch-nord"></span>
+                  <span>Nord</span>
+                </button>
+                <button class="theme-card" data-theme-val="rosepine">
+                  <span class="swatch-preview swatch-rosepine"></span>
+                  <span>Rosé Pine</span>
+                </button>
+                <button class="theme-card" data-theme-val="light">
+                  <span class="swatch-preview swatch-light"></span>
+                  <span>Daylight</span>
+                </button>
+              </div>
             </div>
-            <label class="custom-color-wrap">
-              <span>Accent</span>
-              <input type="color" id="accentInput" />
-            </label>
-          </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Outgoing bubble tint</div>
-              <div class="setting-desc">Override your sent bubble color or use theme default</div>
-            </div>
-            <div class="inline-actions">
-              <input type="color" id="outgoingColorInput" />
-              <button class="btn-ghost" id="clearOutgoingColorBtn">Auto</button>
-            </div>
-          </div>
+            <div class="setting-section">
+              <div class="section-label">Colors &amp; Canvas</div>
+              <div class="accent-row">
+                <div class="accent-swatches" id="accentSwatches">
+                  <button class="accent-dot" data-color="#638cff" style="background:#638cff" title="Cobalt"></button>
+                  <button class="accent-dot" data-color="#d97757" style="background:#d97757" title="Terracotta"></button>
+                  <button class="accent-dot" data-color="#10b981" style="background:#10b981" title="Emerald"></button>
+                  <button class="accent-dot" data-color="#a78bfa" style="background:#a78bfa" title="Violet"></button>
+                  <button class="accent-dot" data-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
+                  <button class="accent-dot" data-color="#f43f5e" style="background:#f43f5e" title="Rose"></button>
+                  <button class="accent-dot" data-color="#06b6d4" style="background:#06b6d4" title="Cyan"></button>
+                  <button class="accent-dot" data-color="#ec4899" style="background:#ec4899" title="Pink"></button>
+                </div>
+                <label class="custom-color-wrap">
+                  <span>Accent</span>
+                  <input type="color" id="accentInput" />
+                </label>
+              </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Chat background pattern</div>
-              <div class="setting-desc">Subtle canvas texture behind messages</div>
-            </div>
-            <div class="segmented" id="patternPicker">
-              <button data-pattern-val="none">Solid</button>
-              <button data-pattern-val="dots">Dots</button>
-              <button data-pattern-val="grid">Grid</button>
-              <button data-pattern-val="gradient">Glow</button>
-            </div>
-          </div>
-        </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Outgoing bubble tint</div>
+                  <div class="setting-desc">Override your sent bubble color or use theme default</div>
+                </div>
+                <div class="inline-actions">
+                  <input type="color" id="outgoingColorInput" />
+                  <button class="btn-ghost" id="clearOutgoingColorBtn">Auto</button>
+                </div>
+              </div>
 
-        <div class="setting-section">
-          <div class="section-label">Typography &amp; Layout</div>
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Font family</div>
-              <div class="setting-desc">Switch overall interface &amp; chat typography</div>
-            </div>
-            <div class="segmented" id="fontPicker">
-              <button data-font-val="system">System</button>
-              <button data-font-val="sans">Clean</button>
-              <button data-font-val="mono">Mono</button>
-              <button data-font-val="serif">Serif</button>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Chat background pattern</div>
+                  <div class="setting-desc">Subtle canvas texture behind messages</div>
+                </div>
+                <div class="segmented" id="patternPicker">
+                  <button data-pattern-val="none">Solid</button>
+                  <button data-pattern-val="dots">Dots</button>
+                  <button data-pattern-val="grid">Grid</button>
+                  <button data-pattern-val="gradient">Glow</button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Message style</div>
-              <div class="setting-desc">Messenger bubbles or compact left-aligned thread</div>
+          <!-- Tab 2: Layout & Text -->
+          <div class="settings-pane" data-spane="layout">
+            <div class="setting-section">
+              <div class="section-label">Typography &amp; Message Style</div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Font family</div>
+                  <div class="setting-desc">Switch overall interface &amp; chat typography</div>
+                </div>
+                <div class="segmented" id="fontPicker">
+                  <button data-font-val="system">System</button>
+                  <button data-font-val="sans">Clean</button>
+                  <button data-font-val="mono">Mono</button>
+                  <button data-font-val="serif">Serif</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Message style</div>
+                  <div class="setting-desc">Messenger bubbles or compact left-aligned thread</div>
+                </div>
+                <div class="segmented" id="stylePicker">
+                  <button data-style-val="bubbles">Bubbles</button>
+                  <button data-style-val="thread">Thread</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Density</div>
+                  <div class="setting-desc">Adjust vertical message spacing</div>
+                </div>
+                <div class="segmented" id="densityPicker">
+                  <button data-density-val="comfortable">Comfortable</button>
+                  <button data-density-val="compact">Compact</button>
+                </div>
+              </div>
             </div>
-            <div class="segmented" id="stylePicker">
-              <button data-style-val="bubbles">Bubbles</button>
-              <button data-style-val="thread">Thread</button>
+
+            <div class="setting-section">
+              <div class="section-label">Sizing &amp; Display</div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Text size</div>
+                  <div class="setting-desc">Message body size (12px – 18px)</div>
+                </div>
+                <div class="range-wrap">
+                  <input type="range" id="fontSizeRange" min="12" max="18" step="1" />
+                  <span class="value-tag" id="fontSizeVal">14px</span>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Bubble corner radius</div>
+                  <div class="setting-desc">Sharp (6px) to pill-rounded (22px)</div>
+                </div>
+                <div class="range-wrap">
+                  <input type="range" id="bubbleRadiusRange" min="6" max="22" step="1" />
+                  <span class="value-tag" id="bubbleRadiusVal">15px</span>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Sidebar width</div>
+                  <div class="setting-desc">Conversation list width (240px – 360px)</div>
+                </div>
+                <div class="range-wrap">
+                  <input type="range" id="sidebarWidthRange" min="240" max="360" step="4" />
+                  <span class="value-tag" id="sidebarWidthVal">292px</span>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Message max width</div>
+                  <div class="setting-desc">Bubble width cap (55% – 100%)</div>
+                </div>
+                <div class="range-wrap">
+                  <input type="range" id="msgWidthRange" min="55" max="100" step="1" />
+                  <span class="value-tag" id="msgWidthVal">86%</span>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Show message avatars</div>
+                  <div class="setting-desc">Display sender profile pictures beside message groups</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="showAvatarsToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">24-hour clock</div>
+                  <div class="setting-desc">Format timestamps as 14:30 instead of 2:30 PM</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="use24HourToggle" /><span class="slider"></span></label>
+              </div>
             </div>
           </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Density</div>
-              <div class="setting-desc">Adjust vertical message spacing</div>
+          <!-- Tab 3: Alerts & App -->
+          <div class="settings-pane" data-spane="alerts">
+            <div class="setting-section">
+              <div class="section-label">Notifications</div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Message &amp; Buzz sounds</div>
+                  <div class="setting-desc">Crisp chime for messages; urgent buzzer + alert for Buzz</div>
+                </div>
+                <div class="inline-actions">
+                  <button class="btn-ghost" id="testSoundBtn">Test Msg</button>
+                  <button class="btn-ghost" id="testBuzzBtn">Test Buzz</button>
+                  <label class="switch"><input type="checkbox" id="soundSettingToggle" /><span class="slider"></span></label>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Desktop &amp; persistent alerts</div>
+                  <div class="setting-desc">Windows toasts when unfocused; in-app cards when focused</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="desktopNotifToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Show message preview in alerts</div>
+                  <div class="setting-desc">Off shows a minimal "You have a new message" alert</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="notifPreviewToggle" /><span class="slider"></span></label>
+              </div>
             </div>
-            <div class="segmented" id="densityPicker">
-              <button data-density-val="comfortable">Comfortable</button>
-              <button data-density-val="compact">Compact</button>
+
+            <div class="setting-section">
+              <div class="section-label">Desktop Behavior</div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Keep running in system tray</div>
+                  <div class="setting-desc">Closing the window minimizes Outpost to the taskbar chevron</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="closeToTrayToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Inline image previews</div>
+                  <div class="setting-desc">Render local image attachments directly in chat</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="inlineImagesToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Always on top</div>
+                  <div class="setting-desc">Keep window above other desktop apps</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="alwaysOnTopToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Automatic GitHub updates</div>
+                  <div class="setting-desc">Check for new releases every 15 minutes</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="autoUpdateToggle" /><span class="slider"></span></label>
+              </div>
             </div>
           </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Text size</div>
-              <div class="setting-desc">Message body size (12px – 18px)</div>
+          <!-- Tab 4: Advanced & Account -->
+          <div class="settings-pane" data-spane="advanced">
+            <div class="setting-section">
+              <div class="section-label">Custom CSS &amp; Theme Sharing</div>
+              <textarea id="customCssInput" class="custom-css-area" rows="5" placeholder="/* Override any CSS variable or selector, e.g. :root { --bg-canvas: #0b0d12; } */"></textarea>
+              <div class="inline-actions">
+                <button class="btn-ghost" id="exportThemeBtn">Copy Theme JSON</button>
+                <button class="btn-ghost" id="importThemeBtn">Import Theme JSON</button>
+                <button class="btn-ghost" id="resetThemeBtn">Reset Appearance</button>
+              </div>
             </div>
-            <div class="range-wrap">
-              <input type="range" id="fontSizeRange" min="12" max="18" step="1" />
-              <span class="value-tag" id="fontSizeVal">14px</span>
-            </div>
-          </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Bubble corner radius</div>
-              <div class="setting-desc">Sharp (6px) to pill-rounded (22px)</div>
-            </div>
-            <div class="range-wrap">
-              <input type="range" id="bubbleRadiusRange" min="6" max="22" step="1" />
-              <span class="value-tag" id="bubbleRadiusVal">15px</span>
-            </div>
-          </div>
+            <div class="setting-section">
+              <div class="section-label">History &amp; Account</div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Local history source</div>
+                  <div class="setting-desc">Optional Output Messenger profile for past chat history</div>
+                </div>
+                <select id="profileSelect"></select>
+              </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Sidebar width</div>
-              <div class="setting-desc">Conversation list width (240px – 360px)</div>
-            </div>
-            <div class="range-wrap">
-              <input type="range" id="sidebarWidthRange" min="240" max="360" step="4" />
-              <span class="value-tag" id="sidebarWidthVal">292px</span>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Message max width</div>
-              <div class="setting-desc">Bubble width cap (55% – 100%)</div>
-            </div>
-            <div class="range-wrap">
-              <input type="range" id="msgWidthRange" min="55" max="100" step="1" />
-              <span class="value-tag" id="msgWidthVal">86%</span>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Show message avatars</div>
-              <div class="setting-desc">Display sender initials beside message groups</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="showAvatarsToggle" /><span class="slider"></span></label>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">24-hour clock</div>
-              <div class="setting-desc">Format timestamps as 14:30 instead of 2:30 PM</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="use24HourToggle" /><span class="slider"></span></label>
-          </div>
-        </div>
-
-        <div class="setting-section">
-          <div class="section-label">Advanced Styling (Custom CSS)</div>
-          <textarea id="customCssInput" class="custom-css-area" rows="4" placeholder="/* Override any CSS variable or selector, e.g. :root { --bg-canvas: #0b0d12; } */"></textarea>
-          <div class="inline-actions">
-            <button class="btn-ghost" id="exportThemeBtn">Copy Theme JSON</button>
-            <button class="btn-ghost" id="importThemeBtn">Import Theme JSON</button>
-            <button class="btn-ghost" id="resetThemeBtn">Reset Appearance</button>
-          </div>
-        </div>
-
-        <div class="setting-section">
-          <div class="section-label">Notifications &amp; Behavior</div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Message &amp; Buzz alerts</div>
-              <div class="setting-desc">Crisp chime for messages; urgent buzzer + window shake for Buzz</div>
-            </div>
-            <div class="inline-actions">
-              <button class="btn-ghost" id="testSoundBtn">Test Msg</button>
-              <button class="btn-ghost" id="testBuzzBtn">Test Buzz</button>
-              <label class="switch"><input type="checkbox" id="soundSettingToggle" /><span class="slider"></span></label>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Desktop &amp; persistent alerts</div>
-              <div class="setting-desc">Windows toasts when minimized/backgrounded; in-app cards when focused</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="desktopNotifToggle" /><span class="slider"></span></label>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Show message preview in alerts</div>
-              <div class="setting-desc">Off shows a minimal "You have a new message" alert instead of full text</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="notifPreviewToggle" /><span class="slider"></span></label>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Keep running in system tray</div>
-              <div class="setting-desc">Closing the window minimizes Outpost to the Windows taskbar chevron</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="closeToTrayToggle" /><span class="slider"></span></label>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Inline image previews</div>
-              <div class="setting-desc">Render local image attachments directly in chat</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="inlineImagesToggle" /><span class="slider"></span></label>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Always on top</div>
-              <div class="setting-desc">Keep window above other desktop apps</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="alwaysOnTopToggle" /><span class="slider"></span></label>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Automatic GitHub updates</div>
-              <div class="setting-desc">Check for new releases every 15 minutes</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="autoUpdateToggle" /><span class="slider"></span></label>
-          </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Local history source</div>
-              <div class="setting-desc">Optional Output Messenger profile for past chat history</div>
-            </div>
-            <select id="profileSelect"></select>
-          </div>
-        </div>
-
-        <div class="setting-section">
-          <div class="section-label">Account &amp; Connection</div>
-          <div class="setting-row">
-            <div>
-              <div class="setting-title" id="settingsAccountTitle">Not signed in</div>
-              <div class="setting-desc" id="settingsAccountSub">Standalone XMPP session</div>
-            </div>
-            <div class="inline-actions">
-              <button class="btn-ghost" id="settingsLogoutBtn">Sign Out</button>
-              <button class="btn-ghost" id="quitAppBtn">Quit Outpost</button>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title" id="settingsAccountTitle">Not signed in</div>
+                  <div class="setting-desc" id="settingsAccountSub">Standalone XMPP session</div>
+                </div>
+                <div class="inline-actions">
+                  <button class="btn-ghost" id="settingsLogoutBtn">Sign Out</button>
+                  <button class="btn-ghost" id="quitAppBtn">Quit Outpost</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

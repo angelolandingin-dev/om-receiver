@@ -3,9 +3,16 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/binary"
+	"image"
+	"image/color"
+	"image/png"
+	"math"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -465,6 +472,220 @@ func (tm *TrayManager) Close() {
 	}
 	if hSm != 0 {
 		procDestroyIcon.Call(hSm)
+	}
+}
+
+func parseHexColor(hexStr string) (r, g, b float64) {
+	s := strings.TrimPrefix(strings.TrimSpace(hexStr), "#")
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return 99, 140, 255
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return 99, 140, 255
+	}
+	return float64((v >> 16) & 0xFF), float64((v >> 8) & 0xFF), float64(v & 0xFF)
+}
+
+func themeTileRGB(theme string) (r1, g1, b1, r2, g2, b2 float64, isLight bool) {
+	switch strings.ToLower(strings.TrimSpace(theme)) {
+	case "light":
+		return 255, 255, 255, 236, 242, 250, true
+	case "midnight":
+		return 11, 18, 34, 22, 35, 68, false
+	case "warm":
+		return 28, 25, 23, 44, 39, 35, false
+	case "nord":
+		return 36, 41, 51, 46, 52, 64, false
+	case "rosepine":
+		return 25, 23, 36, 38, 35, 58, false
+	default: // obsidian
+		return 18, 20, 26, 30, 34, 44, false
+	}
+}
+
+func smoothstepIcon(e0, e1, x float64) float64 {
+	t := (x - e0) / (e1 - e0)
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	return t * t * (3 - 2*t)
+}
+
+func renderDynamicIconPNG(size int, theme, accentHex string) []byte {
+	ss := 3
+	w := size * ss
+	ar, ag, ab := parseHexColor(accentHex)
+	r1, g1, b1, r2, g2, b2, isLight := themeTileRGB(theme)
+	// Slightly tint top-left tile surface with accent for depth
+	r1 = r1*0.86 + ar*0.14
+	g1 = g1*0.86 + ag*0.14
+	b1 = b1*0.86 + ab*0.14
+
+	// Beacon dot highlight
+	dr, dg, db := ar, ag, ab
+	if !isLight {
+		dr = ar*0.65 + 255*0.35
+		dg = ag*0.65 + 255*0.35
+		db = ab*0.65 + 255*0.35
+	}
+
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	cos1, sin1 := math.Cos(0.28), math.Sin(0.28)
+	cos2, sin2 := math.Cos(1.30), math.Sin(1.30)
+
+	for py := 0; py < size; py++ {
+		for px := 0; px < size; px++ {
+			var sr, sg, sb, sa float64
+			for sy := 0; sy < ss; sy++ {
+				for sx := 0; sx < ss; sx++ {
+					u := (float64(px*ss+sx)+0.5)/float64(w)*2.0 - 1.0
+					v := (float64(py*ss+sy)+0.5)/float64(w)*2.0 - 1.0
+
+					qx := math.Abs(u) - 0.50
+					qy := math.Abs(v) - 0.50
+					sdfBg := math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - 0.44
+					if sdfBg > 0.03 {
+						continue
+					}
+					bgAlpha := 1.0 - smoothstepIcon(-0.025, 0.03, sdfBg)
+
+					t := (u*0.6 + v*0.8 + 1.2) / 2.4
+					if t < 0 {
+						t = 0
+					} else if t > 1 {
+						t = 1
+					}
+					r := r1*(1-t) + r2*t
+					g := g1*(1-t) + g2*t
+					b := b1*(1-t) + b2*t
+
+					// Crisp accent-tinted outer rim
+					if sdfBg > -0.065 && sdfBg < 0.0 {
+						rim := (1.0 - math.Abs(sdfBg+0.03)/0.035) * 0.48
+						r = r*(1-rim) + ar*rim
+						g = g*(1-rim) + ag*rim
+						b = b*(1-rim) + ab*rim
+					}
+
+					cx, cy := u+0.04, v-0.04
+					dist := math.Hypot(cx, cy)
+					angle := math.Atan2(-cy, cx)
+					inGap := angle > 0.28 && angle < 1.30
+					ringSdf := math.Abs(dist-0.42) - 0.12
+					cap1 := math.Hypot(cx-0.42*cos1, cy+0.42*sin1) - 0.12
+					cap2 := math.Hypot(cx-0.42*cos2, cy+0.42*sin2) - 0.12
+					nodeSdf := math.Hypot(u-0.34, v+0.34) - 0.17
+
+					glyphSdf := math.Min(math.Min(cap1, cap2), nodeSdf)
+					if !inGap {
+						glyphSdf = math.Min(glyphSdf, ringSdf)
+					}
+					if glyphSdf < 0.035 {
+						ga := 1.0 - smoothstepIcon(-0.025, 0.035, glyphSdf)
+						gr, gg, gb := ar, ag, ab
+						if nodeSdf < 0.035 {
+							gr, gg, gb = dr, dg, db
+						}
+						r = r*(1-ga) + gr*ga
+						g = g*(1-ga) + gg*ga
+						b = b*(1-ga) + gb*ga
+					}
+
+					sr += r * bgAlpha
+					sg += g * bgAlpha
+					sb += b * bgAlpha
+					sa += bgAlpha
+				}
+			}
+			if sa > 0 {
+				img.SetNRGBA(px, py, color.NRGBA{
+					R: uint8(math.Min(255, sr/sa)),
+					G: uint8(math.Min(255, sg/sa)),
+					B: uint8(math.Min(255, sb/sa)),
+					A: uint8(math.Min(255, sa/float64(ss*ss)*255.0)),
+				})
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+func createDynamicHIcon(desired int, theme, accentHex string) uintptr {
+	pngBytes := renderDynamicIconPNG(desired, theme, accentHex)
+	if len(pngBytes) > 0 {
+		h, _, _ := procCreateIconFromResEx.Call(
+			uintptr(unsafe.Pointer(&pngBytes[0])),
+			uintptr(len(pngBytes)),
+			1,
+			0x00030000,
+			uintptr(desired),
+			uintptr(desired),
+			0,
+		)
+		if h != 0 {
+			return h
+		}
+	}
+	return createHIcon(desired)
+}
+
+func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
+	hBig := createDynamicHIcon(32, theme, accentHex)
+	hSm := createDynamicHIcon(16, theme, accentHex)
+
+	// Update Windows Taskbar & Alt-Tab window icon immediately
+	if titlePtr, err := syscall.UTF16PtrFromString(windowTitle); err == nil {
+		if hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr))); hwnd != 0 {
+			if hBig != 0 {
+				procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBig)
+			}
+			if hSm != 0 {
+				procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSm)
+			}
+		}
+	}
+
+	if tm == nil {
+		return
+	}
+	<-tm.ready
+	tm.mu.Lock()
+	if tm.closed || tm.hwnd == 0 {
+		tm.mu.Unlock()
+		return
+	}
+	oldBig, oldSm := tm.hIconBig, tm.hIconSm
+	tm.hIconBig = hBig
+	tm.hIconSm = hSm
+	hwnd := tm.hwnd
+	tm.mu.Unlock()
+
+	if hSm != 0 {
+		nid := notifyIconDataW{
+			cbSize: uint32(unsafe.Sizeof(notifyIconDataW{})),
+			hWnd:   hwnd,
+			uID:    1,
+			uFlags: nifIcon,
+			hIcon:  hSm,
+		}
+		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	}
+	if oldBig != 0 && oldBig != hBig {
+		procDestroyIcon.Call(oldBig)
+	}
+	if oldSm != 0 && oldSm != hSm {
+		procDestroyIcon.Call(oldSm)
 	}
 }
 

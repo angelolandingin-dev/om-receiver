@@ -134,11 +134,16 @@ func (a *App) startup(ctx context.Context) {
 	// Load local history cache (read-only) so UI has metadata ready
 	a.loadLocalHistory()
 
-	// Start Windows system tray icon & apply window icon
+	// Start Windows system tray icon & apply dynamic theme/accent window & tray icon
 	a.tray = StartTray(a.ShowWindow, a.setStatusFromTray, a.QuitApp)
+	themeInit, accentInit := a.config.Theme, a.config.Accent
 	go func() {
 		time.Sleep(450 * time.Millisecond)
-		ApplyAppWindowIcon("Outpost")
+		if a.tray != nil {
+			a.tray.SetDynamicIcon("Outpost", themeInit, accentInit)
+		} else {
+			ApplyAppWindowIcon("Outpost")
+		}
 	}()
 
 	// Attempt automatic sign-in if saved credentials exist
@@ -1138,6 +1143,7 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	if a.ctx != nil {
 		runtime.WindowSetAlwaysOnTop(a.ctx, cfg.AlwaysOnTop)
 	}
+	a.PreviewAppIcon(cfg.Theme, cfg.Accent)
 	if err := saveConfigFile(cfg); err != nil {
 		return cfg, err
 	}
@@ -1147,6 +1153,15 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	safe := cfg
 	safe.SavedPassword = ""
 	return safe, nil
+}
+
+func (a *App) PreviewAppIcon(theme, accent string) {
+	a.mu.RLock()
+	tray := a.tray
+	a.mu.RUnlock()
+	if tray != nil {
+		go tray.SetDynamicIcon("Outpost", theme, accent)
+	}
 }
 
 func (a *App) CheckForUpdates() UpdateInfo {

@@ -835,6 +835,12 @@
     $("soundToggleBtn").innerHTML = cfg.soundEnabled ? ICONS.soundOn : ICONS.soundOff;
     $("soundToggleBtn").classList.toggle("active", Boolean(cfg.soundEnabled));
     $("pinBtn").classList.toggle("active", Boolean(cfg.alwaysOnTop));
+
+    // Sync live Windows taskbar & tray icon to active theme and accent
+    clearTimeout(state.iconPreviewTimer);
+    state.iconPreviewTimer = setTimeout(() => {
+      api()?.PreviewAppIcon(cfg.theme || "obsidian", cfg.accent || "#638cff");
+    }, 80);
   }
 
   function isConvoPinned(key) {
@@ -3094,6 +3100,18 @@
     });
 
     // Settings controls
+    $("settingsNav").onclick = (e) => {
+      const btn = e.target.closest("[data-stab]");
+      if (!btn) return;
+      const tab = btn.dataset.stab;
+      document.querySelectorAll("#settingsNav .settings-nav-btn").forEach((b) =>
+        b.classList.toggle("active", b.dataset.stab === tab)
+      );
+      document.querySelectorAll(".settings-pane").forEach((p) =>
+        p.classList.toggle("active", p.dataset.spane === tab)
+      );
+    };
+
     $("themePicker").onclick = (e) => {
       const btn = e.target.closest(".theme-card");
       if (!btn || !state.draftConfig) return;
