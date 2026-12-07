@@ -3001,6 +3001,167 @@ html[data-theme="light"] .md-body code.md-inline-code {
   contain: layout style;
 }
 
+/* ================= SHARED HUB / REDESIGNED INSPECTOR ================= */
+.inspector-hero.compact {
+  padding: 14px 12px 12px;
+}
+
+.insp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.insp-act-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.insp-act-btn:hover,
+.insp-act-btn.active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+}
+
+.insp-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.insp-tab {
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.insp-tab span {
+  font-size: 10.5px;
+  opacity: 0.75;
+}
+
+.insp-tab:hover {
+  color: var(--text-1);
+  background: var(--bg-surface);
+}
+
+.insp-tab.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.insp-panel {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.insp-empty {
+  text-align: center;
+  padding: 28px 12px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.insp-media-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.insp-media-tile {
+  aspect-ratio: 1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  padding: 0;
+}
+
+.insp-media-tile:hover {
+  border-color: var(--accent);
+}
+
+.insp-media-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.insp-file-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.insp-file-meta small {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.insp-file-btns {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.insp-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.insp-link-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.insp-link-main strong {
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.insp-link-main span {
+  font-size: 11px;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-link-main small {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
 /* ================= ATTACHMENT STRIP & DRAG-DROP ================= */
 .attach-strip {
   display: flex;

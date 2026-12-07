@@ -171,6 +171,7 @@
     emojiCustomSlot: 0,
     recentEmojis: [],
     inspectorOpen: false,
+    inspectorTab: "media",
     typingTimer: null,
     buzzBannerTimer: null,
     toastTimer: null,
@@ -1459,6 +1460,35 @@
     if (state.inspectorOpen) renderInspector();
   }
 
+  function cleanDisplayFileName(rawName) {
+    const s = String(rawName || "File");
+    // Strip leading 13-digit epoch timestamp prefix added on pasted/saved files (e.g. 1796647174708_audit.md)
+    return s.replace(/^\d{10,14}_/, "");
+  }
+
+  async function hydrateInspectorMedia() {
+    const imgs = document.querySelectorAll("#inspectorBody img.insp-media-thumb[data-img-path]");
+    for (const img of imgs) {
+      if (img.src) continue;
+      const p = img.dataset.imgPath;
+      if (!p) continue;
+      if (state.imageCache.has(p)) {
+        const cached = state.imageCache.get(p);
+        if (cached) img.src = cached;
+        else img.closest(".insp-media-tile")?.remove();
+        continue;
+      }
+      try {
+        const url = await api().GetImageDataURL(p);
+        state.imageCache.set(p, url);
+        img.src = url;
+      } catch (_) {
+        state.imageCache.set(p, "");
+        img.closest(".insp-media-tile")?.remove();
+      }
+    }
+  }
+
   function renderInspector() {
     const drawer = $("inspectorDrawer");
     const shell = $("appShell");
@@ -1470,35 +1500,73 @@
 
     const cur = getActiveConversationObj();
     if (!cur) {
-      $("inspectorBody").innerHTML = `<div class="sidebar-empty">Select a conversation to view details.</div>`;
+      $("inspectorBody").innerHTML = `<div class="sidebar-empty">Select a conversation to view shared media & files.</div>`;
       return;
     }
 
     const [fg, bg] = hashColor(cur.title);
     const statusLabel = !cur.isRoom ? normalizeStatusLabel(cur.status) : "";
     const convoMsgs = state.messages.filter((m) => messageConvoKey(m) === cur.key);
-    const files = convoMsgs.filter((m) => m.filePath || m.isFile).slice(-10).reverse();
-    const starred = convoMsgs.filter((m) => m.isStarred).slice(-8).reverse();
+    const allFiles = convoMsgs.filter((m) => m.filePath || m.isFile).slice().reverse();
+    const media = allFiles.filter((m) => m.filePath && isImagePath(m.filePath || m.fileName));
+    const files = allFiles.filter((m) => !(m.filePath && isImagePath(m.filePath || m.fileName)));
+    const starred = convoMsgs.filter((m) => m.isStarred).slice().reverse();
+
+    const links = [];
+    const seenUrls = new Set();
+    const urlRe = /https?:\/\/[^\s<>"')\]]+/gi;
+    for (let i = convoMsgs.length - 1; i >= 0; i--) {
+      const m = convoMsgs[i];
+      const matches = cleanBody(m).match(urlRe);
+      if (!matches) continue;
+      for (const u of matches) {
+        if (seenUrls.has(u)) continue;
+        seenUrls.add(u);
+        let host = u;
+        try { host = new URL(u).hostname.replace(/^www\./, ""); } catch (_) {}
+        links.push({ url: u, host, from: m.from, stamp: formatShortStamp(m.date, m.time), key: `${m.table}:${m.logId}` });
+      }
+    }
+
+    const pinned = isConvoPinned(cur.key);
+    const muted = isConvoMuted(cur.key);
+    const tabs = [
+      { id: "media", label: "Media", count: media.length },
+      { id: "files", label: "Files", count: files.length },
+      { id: "links", label: "Links", count: links.length },
+      { id: "starred", label: "Starred", count: starred.length },
+    ];
+    if (cur.isRoom && cur.members.length) {
+      tabs.unshift({ id: "members", label: "Members", count: cur.members.length });
+    }
+    if (!tabs.some((t) => t.id === state.inspectorTab)) {
+      state.inspectorTab = tabs[0].id;
+    }
 
     let html = `
-      <div class="inspector-hero">
+      <div class="inspector-hero compact">
         <div class="inspector-avatar" style="color:${fg};background:${bg};">
           ${avatarInner(cur.title, cur.isRoom)}
         </div>
         <div class="inspector-name">${esc(cur.title)}</div>
-        <div class="inspector-sub">${esc(cur.isRoom ? `${cur.members.length} members` : (cur.group || statusLabel || "Direct message"))}</div>
-      </div>`;
+        <div class="inspector-sub">${esc(cur.isRoom ? `${cur.members.length} members` : ([cur.group, statusLabel].filter(Boolean).join(" · ") || "Direct message"))}</div>
+        <div class="insp-actions">
+          <button class="insp-act-btn ${pinned ? "active" : ""}" data-insp-act="pin" title="${pinned ? "Unpin" : "Pin to top"}">${pinned ? "Pinned" : "Pin"}</button>
+          <button class="insp-act-btn ${muted ? "active" : ""}" data-insp-act="mute" title="${muted ? "Unmute" : "Mute notifications"}">${muted ? "Muted" : "Mute"}</button>
+          <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
+          ${!cur.isRoom ? `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>` : ""}
+        </div>
+      </div>
+      <div class="insp-tabs">
+        ${tabs
+          .map(
+            (t) => `<button class="insp-tab ${state.inspectorTab === t.id ? "active" : ""}" data-insp-tab="${t.id}">${t.label}${t.count ? ` <span>${t.count}</span>` : ""}</button>`
+          )
+          .join("")}
+      </div>
+      <div class="insp-panel">`;
 
-    if (!cur.isRoom) {
-      const contact = state.contacts.find((c) => (c.displayName || "").toLowerCase() === cur.title.toLowerCase());
-      html += `<div class="inspector-section"><div class="inspector-section-title">Contact Info</div>`;
-      if (statusLabel) html += `<div class="inspector-kv"><small>Status</small><span>${esc(statusLabel)}</span></div>`;
-      if (contact?.email) html += `<div class="inspector-kv"><small>Email</small><span>${esc(contact.email)}</span></div>`;
-      if (contact?.personalMessage) html += `<div class="inspector-kv"><small>Personal Message</small><span>${esc(contact.personalMessage)}</span></div>`;
-      if (cur.chatKey) html += `<div class="inspector-kv"><small>XMPP JID</small><span>${esc(cur.chatKey)}</span></div>`;
-      html += `</div>`;
-    } else if (cur.members.length) {
-      html += `<div class="inspector-section"><div class="inspector-section-title">Members (${cur.members.length})</div>`;
+    if (state.inspectorTab === "members" && cur.isRoom) {
       html += cur.members
         .map(
           (m) => `
@@ -1508,39 +1576,79 @@
           </div>`
         )
         .join("");
-      html += `</div>`;
+    } else if (state.inspectorTab === "media") {
+      if (!media.length) {
+        html += `<div class="insp-empty">No shared photos yet</div>`;
+      } else {
+        html += `<div class="insp-media-grid">`;
+        html += media
+          .map((m) => {
+            const fname = cleanDisplayFileName(m.fileName || (m.filePath ? m.filePath.split(/[\\/]/).pop() : "Image"));
+            return `
+              <button class="insp-media-tile" data-insp-img="${esc(m.filePath)}" data-insp-img-name="${esc(fname)}" title="${esc(fname)} · ${esc(formatShortStamp(m.date, m.time))}">
+                <img class="insp-media-thumb" data-img-path="${esc(m.filePath)}" alt="${esc(fname)}" />
+              </button>`;
+          })
+          .join("");
+        html += `</div>`;
+      }
+    } else if (state.inspectorTab === "files") {
+      if (!files.length) {
+        html += `<div class="insp-empty">No shared files yet</div>`;
+      } else {
+        html += files
+          .map((f) => {
+            const rawName = f.fileName || (f.filePath ? f.filePath.split(/[\\/]/).pop() : "File");
+            const fname = cleanDisplayFileName(rawName);
+            const sub = [f.fileSize, formatShortStamp(f.date, f.time)].filter(Boolean).join(" · ");
+            return `
+              <div class="inspector-file-row">
+                <div class="insp-file-meta">
+                  <span class="inspector-file-name" title="${esc(rawName)}">${esc(fname)}</span>
+                  <small>${esc(sub || "Attachment")}</small>
+                </div>
+                ${f.filePath ? `<div class="insp-file-btns"><button class="attach-btn" data-insp-open="${esc(f.filePath)}">Open</button><button class="attach-btn" data-insp-reveal="${esc(f.filePath)}" title="Show in folder">Folder</button></div>` : ""}
+              </div>`;
+          })
+          .join("");
+      }
+    } else if (state.inspectorTab === "links") {
+      if (!links.length) {
+        html += `<div class="insp-empty">No shared links yet</div>`;
+      } else {
+        html += links
+          .map(
+            (l) => `
+            <div class="insp-link-row">
+              <a class="insp-link-main" data-insp-url="${esc(l.url)}" title="${esc(l.url)}">
+                <strong>${esc(l.host)}</strong>
+                <span>${esc(l.url)}</span>
+                <small>${esc(l.from)} · ${esc(l.stamp)}</small>
+              </a>
+              <button class="attach-btn" data-insp-jump="${esc(l.key)}" title="Jump to message">Jump</button>
+            </div>`
+          )
+          .join("");
+      }
+    } else if (state.inspectorTab === "starred") {
+      if (!starred.length) {
+        html += `<div class="insp-empty">No starred messages in this chat</div>`;
+      } else {
+        html += starred
+          .map(
+            (s) => `
+            <div class="inspector-kv" style="cursor:pointer" data-insp-jump="${esc(`${s.table}:${s.logId}`)}">
+              <small>★ ${esc(s.from)} · ${esc(formatShortStamp(s.date, s.time))}</small>
+              <span>${esc(cleanBody(s).slice(0, 110) || s.fileName || "Message")}</span>
+            </div>`
+          )
+          .join("");
+      }
     }
 
-    if (files.length) {
-      html += `<div class="inspector-section"><div class="inspector-section-title">Shared Files (${files.length})</div>`;
-      html += files
-        .map((f) => {
-          const fname = f.fileName || (f.filePath ? f.filePath.split(/[\\/]/).pop() : "File");
-          return `
-            <div class="inspector-file-row">
-              <span class="inspector-file-name" title="${esc(fname)}">${esc(fname)}</span>
-              ${f.filePath ? `<button class="attach-btn" data-insp-open="${esc(f.filePath)}">Open</button>` : ""}
-            </div>`;
-        })
-        .join("");
-      html += `</div>`;
-    }
-
-    if (starred.length) {
-      html += `<div class="inspector-section"><div class="inspector-section-title">Starred (${starred.length})</div>`;
-      html += starred
-        .map(
-          (s) => `
-          <div class="inspector-kv" style="cursor:pointer" data-insp-jump="${esc(`${s.table}:${s.logId}`)}">
-            <small>${esc(s.from)} · ${esc(formatShortStamp(s.date, s.time))}</small>
-            <span>${esc(cleanBody(s).slice(0, 90) || s.fileName || "Message")}</span>
-          </div>`
-        )
-        .join("");
-      html += `</div>`;
-    }
-
+    html += `</div>`;
     $("inspectorBody").innerHTML = html;
+    if (state.inspectorTab === "media") hydrateInspectorMedia();
   }
 
   function getVisibleMessages() {
@@ -2594,9 +2702,48 @@
       renderInspector();
     };
     $("inspectorBody").onclick = (e) => {
+      const tabBtn = e.target.closest("[data-insp-tab]");
+      if (tabBtn) {
+        state.inspectorTab = tabBtn.dataset.inspTab;
+        renderInspector();
+        return;
+      }
+      const actBtn = e.target.closest("[data-insp-act]");
+      if (actBtn) {
+        const cur = getActiveConversationObj();
+        if (!cur) return;
+        const act = actBtn.dataset.inspAct;
+        if (act === "pin") {
+          togglePinConvo(cur.key).then(() => renderInspector());
+        } else if (act === "mute") {
+          toggleMuteConvo(cur.key).then(() => renderInspector());
+        } else if (act === "search") {
+          $("chatSearchBar").classList.remove("hidden");
+          $("chatSearchInput").focus();
+        } else if (act === "buzz") {
+          executeSend("buzz");
+        }
+        return;
+      }
+      const imgTile = e.target.closest("[data-insp-img]");
+      if (imgTile) {
+        openLightbox(imgTile.dataset.inspImg, imgTile.dataset.inspImgName || "Image");
+        return;
+      }
       const openF = e.target.closest("[data-insp-open]");
       if (openF) {
         api()?.OpenFile(openF.dataset.inspOpen).catch((err) => showToast(String(err), "error", 3500));
+        return;
+      }
+      const revF = e.target.closest("[data-insp-reveal]");
+      if (revF) {
+        api()?.RevealInExplorer(revF.dataset.inspReveal).catch((err) => showToast(String(err), "error", 3500));
+        return;
+      }
+      const urlEl = e.target.closest("[data-insp-url]");
+      if (urlEl) {
+        e.preventDefault();
+        api()?.OpenExternalURL(urlEl.dataset.inspUrl);
         return;
       }
       const jmp = e.target.closest("[data-insp-jump]");
