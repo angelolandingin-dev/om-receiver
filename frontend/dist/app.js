@@ -124,9 +124,17 @@
       autoStart: false,
       desktopNotifications: true,
       notificationPreview: true,
+      doNotDisturb: false,
+      flashTaskbar: true,
       peopleOnlineOnly: true,
       soundEnabled: true,
+      soundPreset: "chime",
+      soundVolume: 75,
       showInlineImages: true,
+      renderMarkdown: true,
+      enterToSend: true,
+      sendReadReceipts: true,
+      sendTyping: true,
       alertTypes: [],
       starredKeys: [],
       pinnedConvos: [],
@@ -238,6 +246,7 @@
   }
 
   function pushPersistentNotif({ convoKey = "", sender = "Outpost", text = "", urgent = false }) {
+    if (state.config.doNotDisturb) return;
     if (!urgent && state.config.desktopNotifications === false) return;
 
     const showFull = state.config.notificationPreview !== false;
@@ -300,7 +309,7 @@
   }
 
   function sendReadReceiptsForConvo(key) {
-    if (!key) return;
+    if (!key || state.config.sendReadReceipts === false) return;
     const cur = getActiveConversationObj();
     if (!cur || cur.key !== key) return;
     const unreadIds = [];
@@ -845,30 +854,42 @@
   }
 
   function playMessageSound(force = false) {
-    if (!force && !state.config.soundEnabled) return;
+    if (!force && (state.config.doNotDisturb || !state.config.soundEnabled)) return;
+    const cfg = state.draftConfig || state.config;
+    const preset = cfg.soundPreset || "chime";
+    const vol = Math.max(0.1, Math.min(1, Number(cfg.soundVolume || 75) / 100));
     try {
       const ctx = getAudioCtx();
       const now = ctx.currentTime;
-      const playTone = (freq, start, dur, peak) => {
+      const playTone = (type, freq, start, dur, peak) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = "triangle";
+        osc.type = type;
         osc.frequency.setValueAtTime(freq, start);
         gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.linearRampToValueAtTime(peak, start + 0.012);
+        gain.gain.linearRampToValueAtTime(peak * vol, start + 0.012);
         gain.gain.exponentialRampToValueAtTime(0.0008, start + dur);
         osc.connect(gain).connect(ctx.destination);
         osc.start(start);
         osc.stop(start + dur + 0.02);
       };
-      // Crisp two-tone desktop messenger chime (C6 -> G6)
-      playTone(1046.5, now, 0.16, 0.24);
-      playTone(1567.98, now + 0.085, 0.24, 0.26);
+      if (preset === "pop") {
+        playTone("sine", 540, now, 0.09, 0.28);
+        playTone("sine", 820, now + 0.045, 0.12, 0.22);
+      } else if (preset === "ping") {
+        playTone("sine", 1318.5, now, 0.22, 0.26);
+      } else {
+        // Crisp two-tone desktop messenger chime (C6 -> G6)
+        playTone("triangle", 1046.5, now, 0.16, 0.24);
+        playTone("triangle", 1567.98, now + 0.085, 0.24, 0.26);
+      }
     } catch (_) {}
   }
 
   function playBuzzSound(force = false) {
-    if (!force && !state.config.soundEnabled) return;
+    if (!force && (state.config.doNotDisturb || !state.config.soundEnabled)) return;
+    const cfg = state.draftConfig || state.config;
+    const vol = Math.max(0.1, Math.min(1, Number(cfg.soundVolume || 75) / 100));
     try {
       const ctx = getAudioCtx();
       const now = ctx.currentTime;
@@ -887,8 +908,8 @@
 
         mod.connect(modGain).connect(osc.frequency);
         gain.gain.setValueAtTime(0.001, now + offset);
-        gain.gain.linearRampToValueAtTime(0.32, now + offset + 0.015);
-        gain.gain.setValueAtTime(0.30, now + offset + 0.14);
+        gain.gain.linearRampToValueAtTime(0.32 * vol, now + offset + 0.015);
+        gain.gain.setValueAtTime(0.30 * vol, now + offset + 0.14);
         gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.19);
 
         osc.connect(gain).connect(ctx.destination);
@@ -1818,12 +1839,16 @@
     const dupFileLabel = Boolean((m.isFile || m.filePath) && m.fileName && text.trim() === m.fileName.trim());
     const displayText = dupFileLabel ? "" : text;
     const isLongMsg = !isBuzzMsg && displayText.length > 1800;
+    const formatBody = (s) =>
+      state.config.renderMarkdown === false
+        ? `<p>${esc(s).replace(/\n/g, "<br />")}</p>`
+        : renderMarkdown(s);
     const bodyHtml = isBuzzMsg
       ? `<div class="buzz-card"><span>⚡</span><span>BUZZ!</span></div>`
       : displayText
         ? isLongMsg
-          ? `<div class="md-long-wrap"><div class="msg-text md-body md-long-preview">${renderMarkdown(mdPreviewSlice(displayText, 1800))}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div><button type="button" class="md-read-more-btn" data-msg-expand="${esc(freshKey)}">Read full message (${Math.ceil(displayText.length / 1024)} KB)</button></div>`
-          : `<div class="msg-text md-body">${renderMarkdown(displayText)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
+          ? `<div class="md-long-wrap"><div class="msg-text md-body md-long-preview">${formatBody(mdPreviewSlice(displayText, 1800))}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div><button type="button" class="md-read-more-btn" data-msg-expand="${esc(freshKey)}">Read full message (${Math.ceil(displayText.length / 1024)} KB)</button></div>`
+          : `<div class="msg-text md-body">${formatBody(displayText)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
         : m.isVoiceCall
           ? `<div class="msg-text" style="color:var(--text-2);font-style:italic;">Voice call</div>`
           : "";
@@ -2210,6 +2235,7 @@
   }
 
   function sendTypingState(typing) {
+    if (typing && state.config.sendTyping === false) return;
     const cur = getActiveConversationObj();
     if (!cur || !state.auth.authenticated) return;
     if (typing === state.typingSentActive && typing) return;
@@ -2620,7 +2646,7 @@
 
   // ================= SETTINGS & UPDATES =================
   function syncSettingsUI(cfg) {
-    document.querySelectorAll("#themePicker .theme-card").forEach((b) =>
+    document.querySelectorAll(".theme-grid .theme-card").forEach((b) =>
       b.classList.toggle("active", b.dataset.themeVal === cfg.theme)
     );
     document.querySelectorAll("#stylePicker button").forEach((b) =>
@@ -2635,11 +2661,16 @@
     document.querySelectorAll("#fontPicker button").forEach((b) =>
       b.classList.toggle("active", b.dataset.fontVal === (cfg.fontFamily || "system"))
     );
+    document.querySelectorAll("#soundPresetPicker button").forEach((b) =>
+      b.classList.toggle("active", b.dataset.soundVal === (cfg.soundPreset || "chime"))
+    );
     document.querySelectorAll("#accentSwatches button").forEach((b) =>
       b.classList.toggle("active", b.dataset.color.toLowerCase() === (cfg.accent || "").toLowerCase())
     );
-    $("accentInput").value = cfg.accent || "#638cff";
-    $("outgoingColorInput").value = cfg.outgoingColor || cfg.accent || "#638cff";
+    const acc = cfg.accent || "#638cff";
+    $("accentInput").value = acc;
+    if ($("accentHexLabel")) $("accentHexLabel").textContent = acc.toLowerCase();
+    $("outgoingColorInput").value = cfg.outgoingColor || acc;
     $("fontSizeRange").value = String(cfg.fontSize || 14);
     $("fontSizeVal").textContent = (cfg.fontSize || 14) + "px";
     $("bubbleRadiusRange").value = String(cfg.bubbleRadius || 15);
@@ -2648,11 +2679,19 @@
     $("sidebarWidthVal").textContent = (cfg.sidebarWidth || 292) + "px";
     $("msgWidthRange").value = String(cfg.messageMaxWidth || 86);
     $("msgWidthVal").textContent = (cfg.messageMaxWidth || 86) + "%";
+    $("soundVolumeRange").value = String(cfg.soundVolume || 75);
+    $("soundVolumeVal").textContent = (cfg.soundVolume || 75) + "%";
     $("showAvatarsToggle").checked = cfg.showAvatars !== false;
     $("use24HourToggle").checked = Boolean(cfg.use24Hour);
+    $("enterToSendToggle").checked = cfg.enterToSend !== false;
+    $("sendReadReceiptsToggle").checked = cfg.sendReadReceipts !== false;
+    $("sendTypingToggle").checked = cfg.sendTyping !== false;
+    $("renderMarkdownToggle").checked = cfg.renderMarkdown !== false;
     $("customCssInput").value = cfg.customCss || "";
+    $("dndToggle").checked = Boolean(cfg.doNotDisturb);
     $("desktopNotifToggle").checked = cfg.desktopNotifications !== false;
     $("notifPreviewToggle").checked = cfg.notificationPreview !== false;
+    $("flashTaskbarToggle").checked = cfg.flashTaskbar !== false;
     $("closeToTrayToggle").checked = cfg.closeToTray !== false;
     $("autoStartToggle").checked = Boolean(cfg.autoStart);
     $("inlineImagesToggle").checked = Boolean(cfg.showInlineImages);
@@ -3364,7 +3403,11 @@
     });
 
     $("composerInput").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
+      const enterSends = state.config.enterToSend !== false;
+      if (enterSends && e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        if (!state.sending) handleSendAction();
+      } else if (!enterSends && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         if (!state.sending) handleSendAction();
       }
@@ -3745,13 +3788,33 @@
       );
     };
 
-    $("themePicker").onclick = (e) => {
+    const onThemePick = (e) => {
       const btn = e.target.closest(".theme-card");
       if (!btn || !state.draftConfig) return;
       state.draftConfig.theme = btn.dataset.themeVal;
       syncSettingsUI(state.draftConfig);
       applyAppearance(state.draftConfig);
     };
+    $("themePicker").onclick = onThemePick;
+    if ($("themePickerLight")) $("themePickerLight").onclick = onThemePick;
+
+    if ($("soundPresetPicker")) {
+      $("soundPresetPicker").onclick = (e) => {
+        const btn = e.target.closest("button");
+        if (!btn || !state.draftConfig) return;
+        state.draftConfig.soundPreset = btn.dataset.soundVal;
+        syncSettingsUI(state.draftConfig);
+        playMessageSound(true);
+      };
+    }
+
+    if ($("soundVolumeRange")) {
+      $("soundVolumeRange").oninput = (e) => {
+        if (!state.draftConfig) return;
+        state.draftConfig.soundVolume = Number(e.target.value);
+        $("soundVolumeVal").textContent = e.target.value + "%";
+      };
+    }
 
     $("stylePicker").onclick = (e) => {
       const btn = e.target.closest("button");
@@ -3919,14 +3982,21 @@
       state.draftConfig.profileDir = $("profileSelect").value;
       state.draftConfig.showAvatars = $("showAvatarsToggle").checked;
       state.draftConfig.use24Hour = $("use24HourToggle").checked;
+      state.draftConfig.enterToSend = $("enterToSendToggle").checked;
+      state.draftConfig.sendReadReceipts = $("sendReadReceiptsToggle").checked;
+      state.draftConfig.sendTyping = $("sendTypingToggle").checked;
+      state.draftConfig.renderMarkdown = $("renderMarkdownToggle").checked;
       state.draftConfig.customCss = $("customCssInput").value;
+      state.draftConfig.doNotDisturb = $("dndToggle").checked;
       state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
       state.draftConfig.notificationPreview = $("notifPreviewToggle").checked;
+      state.draftConfig.flashTaskbar = $("flashTaskbarToggle").checked;
       state.draftConfig.closeToTray = $("closeToTrayToggle").checked;
       state.draftConfig.autoStart = $("autoStartToggle").checked;
       state.draftConfig.alwaysOnTop = $("alwaysOnTopToggle").checked;
       state.draftConfig.showInlineImages = $("inlineImagesToggle").checked;
       state.draftConfig.soundEnabled = $("soundSettingToggle").checked;
+      state.draftConfig.soundVolume = Number($("soundVolumeRange").value || 75);
       state.draftConfig.autoCheckUpdates = $("autoUpdateToggle").checked;
 
       state.config = await api().SaveConfig(state.draftConfig);

@@ -1548,14 +1548,18 @@ func (a *App) NotifyUser(title, body string, urgent bool) {
 	tray := a.tray
 	enabled := a.config.DesktopNotifications
 	compact := !a.config.NotificationPreview
+	dnd := a.config.DoNotDisturb
+	flash := a.config.FlashTaskbar
 	a.mu.RUnlock()
-	if !enabled && !urgent {
+	if dnd || (!enabled && !urgent) {
 		return
 	}
 	if tray != nil {
 		tray.Notify(title, body, urgent, compact)
 	}
-	FlashAppWindow("Outpost", urgent)
+	if flash || urgent {
+		FlashAppWindow("Outpost", urgent)
+	}
 }
 
 func (a *App) ShakeWindow() {

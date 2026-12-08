@@ -861,6 +861,12 @@ func themeTileRGB(theme string) (r1, g1, b1, r2, g2, b2 float64, isLight bool) {
 	switch strings.ToLower(strings.TrimSpace(theme)) {
 	case "light":
 		return 255, 255, 255, 236, 242, 250, true
+	case "latte":
+		return 239, 241, 245, 224, 228, 238, true
+	case "solarized":
+		return 253, 246, 227, 238, 232, 213, true
+	case "sakura":
+		return 255, 247, 250, 249, 232, 239, true
 	case "midnight":
 		return 11, 18, 34, 22, 35, 68, false
 	case "warm":
@@ -869,6 +875,16 @@ func themeTileRGB(theme string) (r1, g1, b1, r2, g2, b2 float64, isLight bool) {
 		return 36, 41, 51, 46, 52, 64, false
 	case "rosepine":
 		return 25, 23, 36, 38, 35, 58, false
+	case "catppuccin":
+		return 30, 30, 46, 49, 50, 68, false
+	case "tokyonight":
+		return 22, 22, 30, 36, 40, 59, false
+	case "dracula":
+		return 33, 34, 44, 48, 50, 66, false
+	case "gruvbox":
+		return 40, 40, 40, 60, 56, 54, false
+	case "forest":
+		return 30, 35, 38, 45, 53, 59, false
 	default: // obsidian
 		return 18, 20, 26, 30, 34, 44, false
 	}

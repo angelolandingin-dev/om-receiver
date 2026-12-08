@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.7.15</span>
+        <span class="login-ver" id="loginVersionBadge">v0.8.0</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -159,7 +159,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.7.15</span>
+          <span id="versionBadge">v0.8.0</span>
         </button>
       </div>
     </aside>
@@ -396,41 +396,48 @@
       <div class="settings-shell">
         <nav class="settings-nav" id="settingsNav" aria-label="Settings categories">
           <button type="button" class="settings-nav-btn active" data-stab="appearance">Appearance</button>
-          <button type="button" class="settings-nav-btn" data-stab="layout">Layout &amp; Text</button>
-          <button type="button" class="settings-nav-btn" data-stab="alerts">Alerts &amp; App</button>
-          <button type="button" class="settings-nav-btn" data-stab="advanced">Advanced</button>
+          <button type="button" class="settings-nav-btn" data-stab="chat">Chat &amp; Reading</button>
+          <button type="button" class="settings-nav-btn" data-stab="notifications">Notifications</button>
+          <button type="button" class="settings-nav-btn" data-stab="app">App &amp; Shortcuts</button>
+          <button type="button" class="settings-nav-btn" data-stab="advanced">Account &amp; Advanced</button>
         </nav>
 
         <div class="modal-body settings-panes">
           <!-- Tab 1: Appearance -->
           <div class="settings-pane active" data-spane="appearance">
+            <div class="settings-live-preview" id="settingsLivePreview">
+              <div class="slp-msg in">
+                <span class="slp-av">AL</span>
+                <div class="slp-bubble in">Hey! Did you try the new themes in Outpost?</div>
+              </div>
+              <div class="slp-msg out">
+                <div class="slp-bubble out">Yep — crisp, fast, and matches my setup.</div>
+              </div>
+            </div>
+
             <div class="setting-section">
-              <div class="section-label">Theme</div>
+              <div class="section-label">Dark Themes</div>
               <div class="theme-grid" id="themePicker">
-                <button class="theme-card" data-theme-val="obsidian">
-                  <span class="swatch-preview swatch-obsidian"></span>
-                  <span>Obsidian</span>
-                </button>
-                <button class="theme-card" data-theme-val="midnight">
-                  <span class="swatch-preview swatch-midnight"></span>
-                  <span>Midnight</span>
-                </button>
-                <button class="theme-card" data-theme-val="warm">
-                  <span class="swatch-preview swatch-warm"></span>
-                  <span>Warm Slate</span>
-                </button>
-                <button class="theme-card" data-theme-val="nord">
-                  <span class="swatch-preview swatch-nord"></span>
-                  <span>Nord</span>
-                </button>
-                <button class="theme-card" data-theme-val="rosepine">
-                  <span class="swatch-preview swatch-rosepine"></span>
-                  <span>Rosé Pine</span>
-                </button>
-                <button class="theme-card" data-theme-val="light">
-                  <span class="swatch-preview swatch-light"></span>
-                  <span>Daylight</span>
-                </button>
+                <button class="theme-card" data-theme-val="obsidian"><span class="swatch-preview swatch-obsidian"></span><span>Obsidian</span></button>
+                <button class="theme-card" data-theme-val="midnight"><span class="swatch-preview swatch-midnight"></span><span>Midnight</span></button>
+                <button class="theme-card" data-theme-val="warm"><span class="swatch-preview swatch-warm"></span><span>Warm Slate</span></button>
+                <button class="theme-card" data-theme-val="nord"><span class="swatch-preview swatch-nord"></span><span>Nord</span></button>
+                <button class="theme-card" data-theme-val="rosepine"><span class="swatch-preview swatch-rosepine"></span><span>Rosé Pine</span></button>
+                <button class="theme-card" data-theme-val="catppuccin"><span class="swatch-preview swatch-catppuccin"></span><span>Catppuccin</span></button>
+                <button class="theme-card" data-theme-val="tokyonight"><span class="swatch-preview swatch-tokyonight"></span><span>Tokyo Night</span></button>
+                <button class="theme-card" data-theme-val="dracula"><span class="swatch-preview swatch-dracula"></span><span>Dracula</span></button>
+                <button class="theme-card" data-theme-val="gruvbox"><span class="swatch-preview swatch-gruvbox"></span><span>Gruvbox</span></button>
+                <button class="theme-card" data-theme-val="forest"><span class="swatch-preview swatch-forest"></span><span>Everforest</span></button>
+              </div>
+            </div>
+
+            <div class="setting-section">
+              <div class="section-label">Light Themes</div>
+              <div class="theme-grid" id="themePickerLight">
+                <button class="theme-card" data-theme-val="light"><span class="swatch-preview swatch-light"></span><span>Daylight</span></button>
+                <button class="theme-card" data-theme-val="latte"><span class="swatch-preview swatch-latte"></span><span>Latte</span></button>
+                <button class="theme-card" data-theme-val="solarized"><span class="swatch-preview swatch-solarized"></span><span>Solarized</span></button>
+                <button class="theme-card" data-theme-val="sakura"><span class="swatch-preview swatch-sakura"></span><span>Sakura</span></button>
               </div>
             </div>
 
@@ -439,16 +446,20 @@
               <div class="accent-row">
                 <div class="accent-swatches" id="accentSwatches">
                   <button class="accent-dot" data-color="#638cff" style="background:#638cff" title="Cobalt"></button>
-                  <button class="accent-dot" data-color="#d97757" style="background:#d97757" title="Terracotta"></button>
-                  <button class="accent-dot" data-color="#10b981" style="background:#10b981" title="Emerald"></button>
-                  <button class="accent-dot" data-color="#a78bfa" style="background:#a78bfa" title="Violet"></button>
-                  <button class="accent-dot" data-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
-                  <button class="accent-dot" data-color="#f43f5e" style="background:#f43f5e" title="Rose"></button>
+                  <button class="accent-dot" data-color="#38bdf8" style="background:#38bdf8" title="Sky"></button>
                   <button class="accent-dot" data-color="#06b6d4" style="background:#06b6d4" title="Cyan"></button>
+                  <button class="accent-dot" data-color="#10b981" style="background:#10b981" title="Emerald"></button>
+                  <button class="accent-dot" data-color="#84cc16" style="background:#84cc16" title="Lime"></button>
+                  <button class="accent-dot" data-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
+                  <button class="accent-dot" data-color="#d97757" style="background:#d97757" title="Terracotta"></button>
+                  <button class="accent-dot" data-color="#f43f5e" style="background:#f43f5e" title="Rose"></button>
                   <button class="accent-dot" data-color="#ec4899" style="background:#ec4899" title="Pink"></button>
+                  <button class="accent-dot" data-color="#a78bfa" style="background:#a78bfa" title="Violet"></button>
+                  <button class="accent-dot" data-color="#8b5cf6" style="background:#8b5cf6" title="Purple"></button>
+                  <button class="accent-dot" data-color="#94a3b8" style="background:#94a3b8" title="Slate"></button>
                 </div>
                 <label class="custom-color-wrap">
-                  <span>Accent</span>
+                  <span id="accentHexLabel">#638cff</span>
                   <input type="color" id="accentInput" />
                 </label>
               </div>
@@ -456,7 +467,7 @@
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Outgoing bubble tint</div>
-                  <div class="setting-desc">Override your sent bubble color or use theme default</div>
+                  <div class="setting-desc">Override your sent bubble color or auto-match accent</div>
                 </div>
                 <div class="inline-actions">
                   <input type="color" id="outgoingColorInput" />
@@ -473,16 +484,17 @@
                   <button data-pattern-val="none">Solid</button>
                   <button data-pattern-val="dots">Dots</button>
                   <button data-pattern-val="grid">Grid</button>
+                  <button data-pattern-val="diagonal">Lines</button>
                   <button data-pattern-val="gradient">Glow</button>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Tab 2: Layout & Text -->
-          <div class="settings-pane" data-spane="layout">
+          <!-- Tab 2: Chat & Reading -->
+          <div class="settings-pane" data-spane="chat">
             <div class="setting-section">
-              <div class="section-label">Typography &amp; Message Style</div>
+              <div class="section-label">Typography &amp; Layout</div>
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Font family</div>
@@ -510,17 +522,15 @@
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Density</div>
-                  <div class="setting-desc">Adjust vertical message spacing</div>
+                  <div class="setting-desc">Adjust vertical spacing between messages</div>
                 </div>
                 <div class="segmented" id="densityPicker">
-                  <button data-density-val="comfortable">Comfortable</button>
                   <button data-density-val="compact">Compact</button>
+                  <button data-density-val="comfortable">Comfortable</button>
+                  <button data-density-val="cozy">Cozy</button>
                 </div>
               </div>
-            </div>
 
-            <div class="setting-section">
-              <div class="section-label">Sizing &amp; Display</div>
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Text size</div>
@@ -564,6 +574,49 @@
                   <span class="value-tag" id="msgWidthVal">86%</span>
                 </div>
               </div>
+            </div>
+
+            <div class="setting-section">
+              <div class="section-label">Messaging &amp; Privacy</div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Press Enter to send</div>
+                  <div class="setting-desc">Off uses Ctrl+Enter to send and Enter for new lines</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="enterToSendToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Send read receipts ("Seen")</div>
+                  <div class="setting-desc">Let others see when you have read their messages</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="sendReadReceiptsToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Send typing indicators</div>
+                  <div class="setting-desc">Show "typing…" to others while you compose</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="sendTypingToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Render Markdown formatting</div>
+                  <div class="setting-desc">Format code blocks, bold, lists, and tables in chat</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="renderMarkdownToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Inline image previews</div>
+                  <div class="setting-desc">Render local image attachments directly in chat</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="inlineImagesToggle" /><span class="slider"></span></label>
+              </div>
 
               <div class="setting-row">
                 <div>
@@ -583,14 +636,49 @@
             </div>
           </div>
 
-          <!-- Tab 3: Alerts & App -->
-          <div class="settings-pane" data-spane="alerts">
+          <!-- Tab 3: Notifications -->
+          <div class="settings-pane" data-spane="notifications">
             <div class="setting-section">
-              <div class="section-label">Notifications</div>
+              <div class="section-label">Alerts</div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Do Not Disturb</div>
+                  <div class="setting-desc">Silence all desktop alerts, sounds, and taskbar flashes</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="dndToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Desktop &amp; in-app alerts</div>
+                  <div class="setting-desc">Compact themed Windows toast when unfocused; in-app card when focused</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="desktopNotifToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Show message preview in alerts</div>
+                  <div class="setting-desc">Off shrinks notifications to a compact single-line privacy pill</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="notifPreviewToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Flash taskbar on new message</div>
+                  <div class="setting-desc">Highlight the Outpost taskbar icon when unfocused</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="flashTaskbarToggle" /><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="setting-section">
+              <div class="section-label">Sounds</div>
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Message &amp; Buzz sounds</div>
-                  <div class="setting-desc">Crisp chime for messages; urgent buzzer + alert for Buzz</div>
+                  <div class="setting-desc">Play audio alerts for incoming messages and Buzzes</div>
                 </div>
                 <div class="inline-actions">
                   <button class="btn-ghost" id="testSoundBtn">Test Msg</button>
@@ -601,21 +689,31 @@
 
               <div class="setting-row">
                 <div>
-                  <div class="setting-title">Desktop &amp; persistent alerts</div>
-                  <div class="setting-desc">Windows toasts when unfocused; in-app cards when focused</div>
+                  <div class="setting-title">Notification chime style</div>
+                  <div class="setting-desc">Pick the tone for incoming messages</div>
                 </div>
-                <label class="switch"><input type="checkbox" id="desktopNotifToggle" /><span class="slider"></span></label>
+                <div class="segmented" id="soundPresetPicker">
+                  <button data-sound-val="chime">Chime</button>
+                  <button data-sound-val="pop">Soft Pop</button>
+                  <button data-sound-val="ping">Crisp Ping</button>
+                </div>
               </div>
 
               <div class="setting-row">
                 <div>
-                  <div class="setting-title">Show message preview in alerts</div>
-                  <div class="setting-desc">Off shows a minimal "You have a new message" alert</div>
+                  <div class="setting-title">Alert volume</div>
+                  <div class="setting-desc">Adjust sound loudness (10% – 100%)</div>
                 </div>
-                <label class="switch"><input type="checkbox" id="notifPreviewToggle" /><span class="slider"></span></label>
+                <div class="range-wrap">
+                  <input type="range" id="soundVolumeRange" min="10" max="100" step="5" />
+                  <span class="value-tag" id="soundVolumeVal">75%</span>
+                </div>
               </div>
             </div>
+          </div>
 
+          <!-- Tab 4: App & Shortcuts -->
+          <div class="settings-pane" data-spane="app">
             <div class="setting-section">
               <div class="section-label">Desktop Behavior</div>
               <div class="setting-row">
@@ -636,14 +734,6 @@
 
               <div class="setting-row">
                 <div>
-                  <div class="setting-title">Inline image previews</div>
-                  <div class="setting-desc">Render local image attachments directly in chat</div>
-                </div>
-                <label class="switch"><input type="checkbox" id="inlineImagesToggle" /><span class="slider"></span></label>
-              </div>
-
-              <div class="setting-row">
-                <div>
                   <div class="setting-title">Always on top</div>
                   <div class="setting-desc">Keep window above other desktop apps</div>
                 </div>
@@ -658,30 +748,24 @@
                 <label class="switch"><input type="checkbox" id="autoUpdateToggle" /><span class="slider"></span></label>
               </div>
             </div>
-          </div>
 
-          <!-- Tab 4: Advanced & Account -->
-          <div class="settings-pane" data-spane="advanced">
             <div class="setting-section">
-              <div class="section-label">Custom CSS &amp; Theme Sharing</div>
-              <textarea id="customCssInput" class="custom-css-area" rows="5" placeholder="/* Override any CSS variable or selector, e.g. :root { --bg-canvas: #0b0d12; } */"></textarea>
-              <div class="inline-actions">
-                <button class="btn-ghost" id="exportThemeBtn">Copy Theme JSON</button>
-                <button class="btn-ghost" id="importThemeBtn">Import Theme JSON</button>
-                <button class="btn-ghost" id="resetThemeBtn">Reset Appearance</button>
+              <div class="section-label">Keyboard Shortcuts</div>
+              <div class="shortcut-grid">
+                <div class="shortcut-row"><span>Quick jump / Global search</span><kbd>Ctrl + K</kbd></div>
+                <div class="shortcut-row"><span>Search in current chat</span><kbd>Ctrl + F</kbd></div>
+                <div class="shortcut-row"><span>Previous / Next conversation</span><kbd>Alt + ↑ / ↓</kbd></div>
+                <div class="shortcut-row"><span>Paste screenshot or file anywhere</span><kbd>Ctrl + V</kbd></div>
+                <div class="shortcut-row"><span>Insert line break</span><kbd>Shift + Enter</kbd></div>
+                <div class="shortcut-row"><span>Close modals &amp; popovers</span><kbd>Esc</kbd></div>
               </div>
             </div>
+          </div>
 
+          <!-- Tab 5: Account & Advanced -->
+          <div class="settings-pane" data-spane="advanced">
             <div class="setting-section">
-              <div class="section-label">History &amp; Account</div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-title">Local history source</div>
-                  <div class="setting-desc">Optional Output Messenger profile for past chat history</div>
-                </div>
-                <select id="profileSelect"></select>
-              </div>
-
+              <div class="section-label">Account &amp; Support</div>
               <div class="setting-row">
                 <div>
                   <div class="setting-title" id="settingsAccountTitle">Not signed in</div>
@@ -692,6 +776,24 @@
                   <button class="btn-ghost" id="settingsLogoutBtn">Sign Out</button>
                   <button class="btn-ghost" id="quitAppBtn">Quit Outpost</button>
                 </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Local history source</div>
+                  <div class="setting-desc">Output Messenger profile folder for shared chat logs &amp; files</div>
+                </div>
+                <select id="profileSelect"></select>
+              </div>
+            </div>
+
+            <div class="setting-section">
+              <div class="section-label">Custom CSS &amp; Theme Sharing</div>
+              <textarea id="customCssInput" class="custom-css-area" rows="5" placeholder="/* Override any CSS variable or selector, e.g. :root { --bg-canvas: #0b0d12; } */"></textarea>
+              <div class="inline-actions">
+                <button class="btn-ghost" id="exportThemeBtn">Copy Theme JSON</button>
+                <button class="btn-ghost" id="importThemeBtn">Import Theme JSON</button>
+                <button class="btn-ghost" id="resetThemeBtn">Reset Appearance</button>
               </div>
             </div>
           </div>

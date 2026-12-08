@@ -32,9 +32,17 @@ type AppConfig struct {
 	AutoStart            bool     `json:"autoStart"`
 	DesktopNotifications bool     `json:"desktopNotifications"`
 	NotificationPreview  bool     `json:"notificationPreview"`
+	DoNotDisturb         bool     `json:"doNotDisturb"`
+	FlashTaskbar         bool     `json:"flashTaskbar"`
 	PeopleOnlineOnly     bool     `json:"peopleOnlineOnly"`
 	SoundEnabled         bool     `json:"soundEnabled"`
-	ShowInlineImages bool     `json:"showInlineImages"`
+	SoundPreset          string   `json:"soundPreset"`
+	SoundVolume          int      `json:"soundVolume"`
+	ShowInlineImages     bool     `json:"showInlineImages"`
+	RenderMarkdown       bool     `json:"renderMarkdown"`
+	EnterToSend          bool     `json:"enterToSend"`
+	SendReadReceipts     bool     `json:"sendReadReceipts"`
+	SendTyping           bool     `json:"sendTyping"`
 	AlertTypes       []string `json:"alertTypes"`
 	StarredKeys      []string `json:"starredKeys"`
 	PinnedConvos     []string `json:"pinnedConvos"`
@@ -69,9 +77,17 @@ func defaultConfig() AppConfig {
 		CloseToTray:          true,
 		DesktopNotifications: true,
 		NotificationPreview:  true,
+		DoNotDisturb:         false,
+		FlashTaskbar:         true,
 		PeopleOnlineOnly:     true,
 		SoundEnabled:         true,
-		ShowInlineImages: true,
+		SoundPreset:          "chime",
+		SoundVolume:          75,
+		ShowInlineImages:     true,
+		RenderMarkdown:       true,
+		EnterToSend:          true,
+		SendReadReceipts:     true,
+		SendTyping:           true,
 		AlertTypes:       []string{},
 		StarredKeys:      []string{},
 		PinnedConvos:     []string{},
@@ -91,7 +107,9 @@ func configFilePath() string {
 
 func normalizeTheme(t string) string {
 	switch t {
-	case "obsidian", "warm", "midnight", "nord", "rosepine", "light":
+	case "obsidian", "warm", "midnight", "nord", "rosepine",
+		"catppuccin", "tokyonight", "dracula", "gruvbox", "forest",
+		"light", "latte", "solarized", "sakura":
 		return t
 	default:
 		return "obsidian"
@@ -107,7 +125,7 @@ func normalizeConfig(cfg *AppConfig) {
 		cfg.Accent = "#638cff"
 	}
 	switch cfg.ChatPattern {
-	case "none", "dots", "grid", "gradient":
+	case "none", "dots", "grid", "diagonal", "gradient":
 	default:
 		cfg.ChatPattern = "none"
 	}
@@ -119,8 +137,16 @@ func normalizeConfig(cfg *AppConfig) {
 	if cfg.ChatStyle != "bubbles" && cfg.ChatStyle != "thread" {
 		cfg.ChatStyle = "bubbles"
 	}
-	if cfg.Density != "compact" && cfg.Density != "comfortable" {
+	if cfg.Density != "compact" && cfg.Density != "comfortable" && cfg.Density != "cozy" {
 		cfg.Density = "comfortable"
+	}
+	switch cfg.SoundPreset {
+	case "chime", "pop", "ping":
+	default:
+		cfg.SoundPreset = "chime"
+	}
+	if cfg.SoundVolume < 10 || cfg.SoundVolume > 100 {
+		cfg.SoundVolume = 75
 	}
 	if cfg.FontSize < 12 || cfg.FontSize > 18 {
 		cfg.FontSize = 14
