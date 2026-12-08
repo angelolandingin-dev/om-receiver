@@ -1190,6 +1190,10 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 	_ = sock.SetReadDeadline(time.Now().Add(8 * time.Second))
 	_, _ = io.Copy(io.Discard, sock)
 
+	// Return the 40-char SHA1 transfer hash so MessageID matches Output Messenger's OMLog.db3 & read receipts
+	if dstHash != "" {
+		return dstHash, nil
+	}
 	return msgID, nil
 }
 

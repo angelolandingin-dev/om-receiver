@@ -127,35 +127,67 @@ func mergeMessages(omMsgs []Message, localMsgs []Message) []Message {
 	}
 	out := make([]Message, 0, len(omMsgs)+len(localMsgs))
 	byID := make(map[string]int, len(omMsgs)+len(localMsgs))
+	byFileKey := make(map[string]int, len(omMsgs))
+	fileKeyOf := func(m Message) string {
+		if !m.IsFile || strings.TrimSpace(m.FileName) == "" {
+			return ""
+		}
+		side := "R"
+		if m.IsOutgoing || m.Type == "S" {
+			side = "S"
+		}
+		return strings.ToLower(m.ConvoKey + "|" + side + "|" + m.Date + "|" + strings.TrimSpace(m.FileName))
+	}
 	for _, m := range omMsgs {
 		idx := len(out)
 		out = append(out, m)
 		if id := strings.TrimSpace(m.MessageID); id != "" {
 			byID[id] = idx
 		}
+		if fk := fileKeyOf(m); fk != "" {
+			byFileKey[fk] = idx
+		}
+	}
+	mergeInto := func(dst *Message, lm Message) {
+		// LocalDB holds the latest Outpost-side reactions, receipts & local file path
+		if lm.ReactedUsers != dst.ReactedUsers {
+			dst.ReactedUsers = lm.ReactedUsers
+		}
+		if lm.IsDelivered {
+			dst.IsDelivered = true
+		}
+		if lm.IsServerDelivered {
+			dst.IsServerDelivered = true
+		}
+		if lm.SeenDate != "" && dst.SeenDate == "" {
+			dst.SeenDate = lm.SeenDate
+		}
+		if !lm.IsUnread {
+			dst.IsUnread = false
+		}
+		if lm.FilePath != "" && dst.FilePath == "" {
+			dst.FilePath = lm.FilePath
+		}
+		if lm.FileSize != "" && dst.FileSize == "" {
+			dst.FileSize = lm.FileSize
+		}
 	}
 	for _, lm := range localMsgs {
 		id := strings.TrimSpace(lm.MessageID)
 		if id != "" {
 			if idx, exists := byID[id]; exists {
-				// LocalDB holds the latest Outpost-side reactions & receipts (including reaction removals)
-				if lm.ReactedUsers != out[idx].ReactedUsers {
-					out[idx].ReactedUsers = lm.ReactedUsers
-				}
-				if lm.IsDelivered {
-					out[idx].IsDelivered = true
-				}
-				if lm.IsServerDelivered {
-					out[idx].IsServerDelivered = true
-				}
-				if lm.SeenDate != "" && out[idx].SeenDate == "" {
-					out[idx].SeenDate = lm.SeenDate
-				}
-				if !lm.IsUnread {
-					out[idx].IsUnread = false
-				}
+				mergeInto(&out[idx], lm)
 				continue
 			}
+		}
+		if fk := fileKeyOf(lm); fk != "" {
+			if idx, exists := byFileKey[fk]; exists {
+				mergeInto(&out[idx], lm)
+				continue
+			}
+			byFileKey[fk] = len(out)
+		}
+		if id != "" {
 			byID[id] = len(out)
 		}
 		out = append(out, lm)

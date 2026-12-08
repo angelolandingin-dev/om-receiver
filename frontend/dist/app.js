@@ -1815,13 +1815,15 @@
     }
 
     const isBuzzMsg = m.isBuzz || text.toUpperCase() === "BUZZ!";
-    const isLongMsg = !isBuzzMsg && text.length > 1800;
+    const dupFileLabel = Boolean((m.isFile || m.filePath) && m.fileName && text.trim() === m.fileName.trim());
+    const displayText = dupFileLabel ? "" : text;
+    const isLongMsg = !isBuzzMsg && displayText.length > 1800;
     const bodyHtml = isBuzzMsg
       ? `<div class="buzz-card"><span>⚡</span><span>BUZZ!</span></div>`
-      : text
+      : displayText
         ? isLongMsg
-          ? `<div class="md-long-wrap"><div class="msg-text md-body md-long-preview">${renderMarkdown(mdPreviewSlice(text, 1800))}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div><button type="button" class="md-read-more-btn" data-msg-expand="${esc(freshKey)}">Read full message (${Math.ceil(text.length / 1024)} KB)</button></div>`
-          : `<div class="msg-text md-body">${renderMarkdown(text)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
+          ? `<div class="md-long-wrap"><div class="msg-text md-body md-long-preview">${renderMarkdown(mdPreviewSlice(displayText, 1800))}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div><button type="button" class="md-read-more-btn" data-msg-expand="${esc(freshKey)}">Read full message (${Math.ceil(displayText.length / 1024)} KB)</button></div>`
+          : `<div class="msg-text md-body">${renderMarkdown(displayText)}${m.isEdit ? '<span class="edited-tag">(edited)</span>' : ""}</div>`
         : m.isVoiceCall
           ? `<div class="msg-text" style="color:var(--text-2);font-style:italic;">Voice call</div>`
           : "";
