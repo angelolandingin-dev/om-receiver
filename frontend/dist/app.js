@@ -3788,10 +3788,31 @@
       );
     };
 
+    const THEME_DEFAULT_ACCENTS = {
+      obsidian: "#638cff",
+      midnight: "#38bdf8",
+      warm: "#d97757",
+      nord: "#88c0d0",
+      rosepine: "#ebbcba",
+      catppuccin: "#cba6f7",
+      tokyonight: "#7aa2f7",
+      dracula: "#bd93f9",
+      gruvbox: "#fabd2f",
+      forest: "#a7c080",
+      light: "#638cff",
+      latte: "#7287fd",
+      solarized: "#268bd2",
+      sakura: "#ec4899",
+    };
+
     const onThemePick = (e) => {
       const btn = e.target.closest(".theme-card");
       if (!btn || !state.draftConfig) return;
-      state.draftConfig.theme = btn.dataset.themeVal;
+      const theme = btn.dataset.themeVal;
+      state.draftConfig.theme = theme;
+      if (THEME_DEFAULT_ACCENTS[theme]) {
+        state.draftConfig.accent = THEME_DEFAULT_ACCENTS[theme];
+      }
       syncSettingsUI(state.draftConfig);
       applyAppearance(state.draftConfig);
     };
