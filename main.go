@@ -16,7 +16,7 @@ var assets embed.FS
 
 // Build-time variables overridden via -ldflags in CI releases.
 var (
-	AppVersion = "0.7.11"
+	AppVersion = "0.7.12"
 	RepoOwner  = "angelolandingin-dev"
 	RepoName   = "outpost"
 )

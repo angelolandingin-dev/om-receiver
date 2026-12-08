@@ -2090,17 +2090,29 @@
       const p = box.dataset.mdPath;
       const bodyEl = box.querySelector(".md-file-body");
       if (!p || !bodyEl) continue;
+      const renderFullPreview = (rawText) => {
+        if (!rawText) {
+          bodyEl.innerHTML = `<span style="color:var(--text-3)">File not found on disk</span>`;
+          return;
+        }
+        const limit = 48 * 1024;
+        const truncated = rawText.length > limit;
+        const content = truncated ? rawText.slice(0, limit) : rawText;
+        requestAnimationFrame(() => {
+          bodyEl.innerHTML =
+            renderMarkdown(content) +
+            (truncated ? `<p style="color:var(--text-3);font-size:11.5px;margin-top:8px;">Preview capped at 48 KB — click Expand to read the full document.</p>` : "");
+          if (state.pinBottom) scrollToBottom(false);
+        });
+      };
       if (state.mdCache.has(p)) {
-        const cached = state.mdCache.get(p);
-        bodyEl.innerHTML = cached ? renderMarkdown(mdPreviewSlice(cached, 1600)) : `<span style="color:var(--text-3)">File not found on disk</span>`;
-        if (state.pinBottom) scrollToBottom(false);
+        renderFullPreview(state.mdCache.get(p));
         continue;
       }
       try {
         const raw = await api().GetTextFileContent(p);
         state.mdCache.set(p, raw);
-        bodyEl.innerHTML = renderMarkdown(mdPreviewSlice(raw, 1600));
-        if (state.pinBottom) scrollToBottom(false);
+        renderFullPreview(raw);
       } catch (err) {
         state.mdCache.set(p, "");
         bodyEl.innerHTML = `<span style="color:var(--text-3)">${esc(String(err).replace(/^Error:\s*/i, "") || "Preview unavailable")}</span>`;
@@ -2897,6 +2909,12 @@
 
     // Settings & Updates
     $("settingsBtn").onclick = openSettings;
+    const openBugReport = () => {
+      const base = (state.status && state.status.repoUrl) || "https://github.com/angelolandingin-dev/outpost";
+      api()?.OpenExternalURL(`${base.replace(/\/+$/, "")}/issues/new`);
+    };
+    if ($("reportBugBtn")) $("reportBugBtn").onclick = openBugReport;
+    if ($("settingsReportBugBtn")) $("settingsReportBugBtn").onclick = openBugReport;
     $("closeSettingsBtn").onclick = () => closeSettings(true);
     $("cancelSettingsBtn").onclick = () => closeSettings(true);
     $("settingsBackdrop").onclick = (e) => {
