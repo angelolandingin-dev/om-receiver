@@ -1418,7 +1418,7 @@ button {
 .inspector-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -1426,6 +1426,7 @@ button {
 }
 
 .inspector-hero {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3252,11 +3253,119 @@ html[data-theme="light"] .md-body code.md-inline-code {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
+.insp-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.insp-search-wrap {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.insp-search-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.insp-search-icon {
+  color: var(--text-3);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.insp-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 12px;
+  padding: 0;
+  outline: none;
+}
+
+.insp-search-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.insp-search-input::placeholder {
+  color: var(--text-3);
+}
+
+.insp-search-clear {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--text-3);
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s;
+}
+
+.insp-search-clear:hover {
+  color: var(--text-1);
+  background: var(--bg-elevated);
+}
+
+.insp-sort-btn {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  position: relative;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.insp-sort-btn:hover {
+  color: var(--text-1);
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.insp-sort-btn.active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+}
+
 .insp-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.insp-panel-foot {
+  text-align: center;
+  padding: 6px 4px 10px;
+  font-size: 11px;
+  color: var(--text-3);
 }
 
 .insp-empty {

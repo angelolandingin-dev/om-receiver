@@ -183,6 +183,10 @@
     recentEmojis: [],
     inspectorOpen: false,
     inspectorTab: "media",
+    inspectorSearch: "",
+    inspectorSort: "newest",
+    inspectorLimit: 48,
+    inspectorConvoKey: "",
     typingTimer: null,
     buzzBannerTimer: null,
     toastTimer: null,
@@ -1617,23 +1621,52 @@
     }
   }
 
-  function renderInspector() {
-    const drawer = $("inspectorDrawer");
-    const shell = $("appShell");
-    const btn = $("inspectorToggleBtn");
-    drawer.classList.toggle("hidden", !state.inspectorOpen);
-    shell.classList.toggle("with-inspector", state.inspectorOpen);
-    btn.classList.toggle("active", state.inspectorOpen);
-    if (!state.inspectorOpen) return;
+  function parseByteSize(str) {
+    if (!str) return 0;
+    const m = String(str).trim().match(/^([\d.]+)\s*(B|KB|MB|GB|TB)?$/i);
+    if (!m) return 0;
+    const val = parseFloat(m[1]) || 0;
+    const unit = (m[2] || "B").toUpperCase();
+    const mult = unit === "TB" ? 1e12 : unit === "GB" ? 1e9 : unit === "MB" ? 1e6 : unit === "KB" ? 1e3 : 1;
+    return val * mult;
+  }
 
-    const cur = getActiveConversationObj();
-    if (!cur) {
-      $("inspectorBody").innerHTML = `<div class="sidebar-empty">Select a conversation to view shared media & files.</div>`;
-      return;
+  function getInspectorSortOptions(tab) {
+    if (tab === "members") {
+      return [
+        { id: "newest", label: "Role (Owners first)" },
+        { id: "name_asc", label: "Name (A → Z)" },
+        { id: "name_desc", label: "Name (Z → A)" },
+      ];
     }
+    if (tab === "files" || tab === "media") {
+      return [
+        { id: "newest", label: "Newest first" },
+        { id: "oldest", label: "Oldest first" },
+        { id: "name_asc", label: "Name (A → Z)" },
+        { id: "name_desc", label: "Name (Z → A)" },
+        { id: "size_desc", label: "Largest first" },
+        { id: "size_asc", label: "Smallest first" },
+      ];
+    }
+    return [
+      { id: "newest", label: "Newest first" },
+      { id: "oldest", label: "Oldest first" },
+      { id: "name_asc", label: "A → Z" },
+      { id: "name_desc", label: "Z → A" },
+    ];
+  }
 
-    const [fg, bg] = hashColor(cur.title);
-    const statusLabel = !cur.isRoom ? normalizeStatusLabel(cur.status) : "";
+  function getInspectorSearchPlaceholder(tab) {
+    if (tab === "media") return "Search photos…";
+    if (tab === "files") return "Search files…";
+    if (tab === "links") return "Search links…";
+    if (tab === "starred") return "Search starred…";
+    if (tab === "members") return "Search members…";
+    return "Search…";
+  }
+
+  function buildInspectorData(cur) {
     const convoMsgs = state.messages.filter((m) => messageConvoKey(m) === cur.key);
     const allFiles = convoMsgs.filter((m) => m.filePath || m.isFile).slice().reverse();
     const media = allFiles.filter((m) => m.filePath && isImagePath(m.filePath || m.fileName));
@@ -1656,8 +1689,6 @@
       }
     }
 
-    const pinned = isConvoPinned(cur.key);
-    const muted = isConvoMuted(cur.key);
     const tabs = [
       { id: "media", label: "Media", count: media.length },
       { id: "files", label: "Files", count: files.length },
@@ -1670,46 +1701,84 @@
     if (!tabs.some((t) => t.id === state.inspectorTab)) {
       state.inspectorTab = tabs[0].id;
     }
+    return { media, files, links, starred, tabs };
+  }
 
-    let html = `
-      <div class="inspector-hero compact">
-        <div class="inspector-avatar" style="color:${fg};background:${bg};">
-          ${avatarInner(cur.title, cur.isRoom)}
-        </div>
-        <div class="inspector-name">${esc(cur.title)}</div>
-        <div class="inspector-sub">${esc(cur.isRoom ? `${cur.members.length} members` : ([cur.group, statusLabel].filter(Boolean).join(" · ") || "Direct message"))}</div>
-        <div class="insp-actions">
-          <button class="insp-act-btn ${pinned ? "active" : ""}" data-insp-act="pin" title="${pinned ? "Unpin" : "Pin to top"}">${pinned ? "Pinned" : "Pin"}</button>
-          <button class="insp-act-btn ${muted ? "active" : ""}" data-insp-act="mute" title="${muted ? "Unmute" : "Mute notifications"}">${muted ? "Muted" : "Mute"}</button>
-          <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
-          ${!cur.isRoom ? `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>` : ""}
-        </div>
-      </div>
-      <div class="insp-tabs">
-        ${tabs
-          .map(
-            (t) => `<button class="insp-tab ${state.inspectorTab === t.id ? "active" : ""}" data-insp-tab="${t.id}">${t.label}${t.count ? ` <span>${t.count}</span>` : ""}</button>`
-          )
-          .join("")}
-      </div>
-      <div class="insp-panel">`;
+  function renderInspectorPanel(cur, data) {
+    const panel = $("inspPanel");
+    if (!panel) return;
+    const opts = getInspectorSortOptions(state.inspectorTab);
+    if (!opts.some((o) => o.id === state.inspectorSort)) {
+      state.inspectorSort = opts[0].id;
+    }
+    const sortBtn = $("inspSortBtn");
+    if (sortBtn) {
+      const activeOpt = opts.find((o) => o.id === state.inspectorSort) || opts[0];
+      sortBtn.classList.toggle("active", state.inspectorSort !== "newest");
+      sortBtn.title = `Sort: ${activeOpt.label}`;
+    }
+
+    const q = (state.inspectorSearch || "").trim().toLowerCase();
+    const sort = state.inspectorSort;
+    const cmpText = (a, b) => String(a || "").localeCompare(String(b || ""), undefined, { numeric: true, sensitivity: "base" });
+    let html = "";
+    let totalCount = 0;
+    let filteredCount = 0;
+    let shownCount = 0;
 
     if (state.inspectorTab === "members" && cur.isRoom) {
-      html += cur.members
-        .map(
-          (m) => `
+      totalCount = cur.members.length;
+      let items = cur.members.slice();
+      if (q) {
+        items = items.filter((m) => {
+          const roleLabel = m.role === "O" ? "owner" : m.role === "M" ? "member" : String(m.role || "member").toLowerCase();
+          return (m.displayName || "").toLowerCase().includes(q) || String(m.serverUserId || "").includes(q) || roleLabel.includes(q);
+        });
+      }
+      if (sort === "newest") {
+        items.sort((a, b) => (b.role === "O" ? 1 : 0) - (a.role === "O" ? 1 : 0) || cmpText(a.displayName, b.displayName));
+      } else if (sort === "name_asc") {
+        items.sort((a, b) => cmpText(a.displayName, b.displayName));
+      } else if (sort === "name_desc") {
+        items.sort((a, b) => cmpText(b.displayName, a.displayName));
+      }
+      filteredCount = items.length;
+      const sliced = items.slice(0, state.inspectorLimit);
+      shownCount = sliced.length;
+      if (!sliced.length) {
+        html = `<div class="insp-empty">${q ? "No matching members" : "No members"}</div>`;
+      } else {
+        html = sliced
+          .map(
+            (m) => `
           <div class="member-row">
             <span>${esc(m.displayName || "User #" + m.serverUserId)}</span>
             <span class="value-tag">${esc(m.role === "O" ? "Owner" : m.role === "M" ? "Member" : (m.role || "Member"))}</span>
           </div>`
-        )
-        .join("");
+          )
+          .join("");
+      }
     } else if (state.inspectorTab === "media") {
-      if (!media.length) {
-        html += `<div class="insp-empty">No shared photos yet</div>`;
+      totalCount = data.media.length;
+      let items = data.media.slice();
+      if (q) {
+        items = items.filter((m) => {
+          const fname = cleanDisplayFileName(m.fileName || (m.filePath ? m.filePath.split(/[\\/]/).pop() : "")).toLowerCase();
+          return fname.includes(q) || (m.from || "").toLowerCase().includes(q) || (m.date || "").toLowerCase().includes(q);
+        });
+      }
+      if (sort === "oldest") items.reverse();
+      else if (sort === "name_asc") items.sort((a, b) => cmpText(cleanDisplayFileName(a.fileName || a.filePath), cleanDisplayFileName(b.fileName || b.filePath)));
+      else if (sort === "name_desc") items.sort((a, b) => cmpText(cleanDisplayFileName(b.fileName || b.filePath), cleanDisplayFileName(a.fileName || a.filePath)));
+      else if (sort === "size_desc") items.sort((a, b) => parseByteSize(b.fileSize) - parseByteSize(a.fileSize));
+      else if (sort === "size_asc") items.sort((a, b) => parseByteSize(a.fileSize) - parseByteSize(b.fileSize));
+      filteredCount = items.length;
+      const sliced = items.slice(0, state.inspectorLimit);
+      shownCount = sliced.length;
+      if (!sliced.length) {
+        html = `<div class="insp-empty">${q ? "No matching photos" : "No shared photos yet"}</div>`;
       } else {
-        html += `<div class="insp-media-grid">`;
-        html += media
+        html = `<div class="insp-media-grid">` + sliced
           .map((m) => {
             const fname = cleanDisplayFileName(m.fileName || (m.filePath ? m.filePath.split(/[\\/]/).pop() : "Image"));
             return `
@@ -1717,14 +1786,29 @@
                 <img class="insp-media-thumb" data-img-path="${esc(m.filePath)}" alt="${esc(fname)}" />
               </button>`;
           })
-          .join("");
-        html += `</div>`;
+          .join("") + `</div>`;
       }
     } else if (state.inspectorTab === "files") {
-      if (!files.length) {
-        html += `<div class="insp-empty">No shared files yet</div>`;
+      totalCount = data.files.length;
+      let items = data.files.slice();
+      if (q) {
+        items = items.filter((f) => {
+          const rawName = (f.fileName || (f.filePath ? f.filePath.split(/[\\/]/).pop() : "")).toLowerCase();
+          return rawName.includes(q) || (f.from || "").toLowerCase().includes(q) || (f.fileSize || "").toLowerCase().includes(q) || (f.date || "").toLowerCase().includes(q);
+        });
+      }
+      if (sort === "oldest") items.reverse();
+      else if (sort === "name_asc") items.sort((a, b) => cmpText(cleanDisplayFileName(a.fileName || a.filePath), cleanDisplayFileName(b.fileName || b.filePath)));
+      else if (sort === "name_desc") items.sort((a, b) => cmpText(cleanDisplayFileName(b.fileName || b.filePath), cleanDisplayFileName(a.fileName || a.filePath)));
+      else if (sort === "size_desc") items.sort((a, b) => parseByteSize(b.fileSize) - parseByteSize(a.fileSize));
+      else if (sort === "size_asc") items.sort((a, b) => parseByteSize(a.fileSize) - parseByteSize(b.fileSize));
+      filteredCount = items.length;
+      const sliced = items.slice(0, state.inspectorLimit);
+      shownCount = sliced.length;
+      if (!sliced.length) {
+        html = `<div class="insp-empty">${q ? "No matching files" : "No shared files yet"}</div>`;
       } else {
-        html += files
+        html = sliced
           .map((f) => {
             const rawName = f.fileName || (f.filePath ? f.filePath.split(/[\\/]/).pop() : "File");
             const fname = cleanDisplayFileName(rawName);
@@ -1741,10 +1825,23 @@
           .join("");
       }
     } else if (state.inspectorTab === "links") {
-      if (!links.length) {
-        html += `<div class="insp-empty">No shared links yet</div>`;
+      totalCount = data.links.length;
+      let items = data.links.slice();
+      if (q) {
+        items = items.filter((l) =>
+          l.host.toLowerCase().includes(q) || l.url.toLowerCase().includes(q) || (l.from || "").toLowerCase().includes(q) || (l.stamp || "").toLowerCase().includes(q)
+        );
+      }
+      if (sort === "oldest") items.reverse();
+      else if (sort === "name_asc") items.sort((a, b) => cmpText(a.host + a.url, b.host + b.url));
+      else if (sort === "name_desc") items.sort((a, b) => cmpText(b.host + b.url, a.host + a.url));
+      filteredCount = items.length;
+      const sliced = items.slice(0, state.inspectorLimit);
+      shownCount = sliced.length;
+      if (!sliced.length) {
+        html = `<div class="insp-empty">${q ? "No matching links" : "No shared links yet"}</div>`;
       } else {
-        html += links
+        html = sliced
           .map(
             (l) => `
             <div class="insp-link-row">
@@ -1759,10 +1856,23 @@
           .join("");
       }
     } else if (state.inspectorTab === "starred") {
-      if (!starred.length) {
-        html += `<div class="insp-empty">No starred messages in this chat</div>`;
+      totalCount = data.starred.length;
+      let items = data.starred.slice();
+      if (q) {
+        items = items.filter((s) =>
+          cleanBody(s).toLowerCase().includes(q) || (s.fileName || "").toLowerCase().includes(q) || (s.from || "").toLowerCase().includes(q)
+        );
+      }
+      if (sort === "oldest") items.reverse();
+      else if (sort === "name_asc") items.sort((a, b) => cmpText(cleanBody(a) || a.fileName, cleanBody(b) || b.fileName));
+      else if (sort === "name_desc") items.sort((a, b) => cmpText(cleanBody(b) || b.fileName, cleanBody(a) || a.fileName));
+      filteredCount = items.length;
+      const sliced = items.slice(0, state.inspectorLimit);
+      shownCount = sliced.length;
+      if (!sliced.length) {
+        html = `<div class="insp-empty">${q ? "No matching starred messages" : "No starred messages in this chat"}</div>`;
       } else {
-        html += starred
+        html = sliced
           .map(
             (s) => `
             <div class="inspector-kv" style="cursor:pointer" data-insp-jump="${esc(`${s.table}:${s.logId}`)}">
@@ -1774,9 +1884,126 @@
       }
     }
 
-    html += `</div>`;
-    $("inspectorBody").innerHTML = html;
+    if (shownCount > 0 && (shownCount < filteredCount || (q && filteredCount !== totalCount))) {
+      const note = shownCount < filteredCount
+        ? `Showing ${shownCount} of ${filteredCount} · scroll for more`
+        : `${filteredCount} of ${totalCount} matching`;
+      html += `<div class="insp-panel-foot">${esc(note)}</div>`;
+    }
+
+    panel.dataset.inspTotal = String(filteredCount);
+    panel.innerHTML = html;
     if (state.inspectorTab === "media") hydrateInspectorMedia();
+  }
+
+  function renderInspector() {
+    const drawer = $("inspectorDrawer");
+    const shell = $("appShell");
+    const btn = $("inspectorToggleBtn");
+    drawer.classList.toggle("hidden", !state.inspectorOpen);
+    shell.classList.toggle("with-inspector", state.inspectorOpen);
+    btn.classList.toggle("active", state.inspectorOpen);
+    if (!state.inspectorOpen) return;
+
+    const cur = getActiveConversationObj();
+    if (!cur) {
+      state.inspectorConvoKey = "";
+      $("inspectorBody").innerHTML = `<div class="sidebar-empty">Select a conversation to view shared media & files.</div>`;
+      return;
+    }
+
+    const data = buildInspectorData(cur);
+    const pinned = isConvoPinned(cur.key);
+    const muted = isConvoMuted(cur.key);
+    const tabsHtml = data.tabs
+      .map(
+        (t) => `<button class="insp-tab ${state.inspectorTab === t.id ? "active" : ""}" data-insp-tab="${t.id}">${t.label}${t.count ? ` <span>${t.count}</span>` : ""}</button>`
+      )
+      .join("");
+
+    if (state.inspectorConvoKey !== cur.key || !$("inspPanel")) {
+      const [fg, bg] = hashColor(cur.title);
+      const statusLabel = !cur.isRoom ? normalizeStatusLabel(cur.status) : "";
+      state.inspectorConvoKey = cur.key;
+      $("inspectorBody").innerHTML = `
+        <div class="inspector-hero compact">
+          <div class="inspector-avatar" style="color:${fg};background:${bg};">
+            ${avatarInner(cur.title, cur.isRoom)}
+          </div>
+          <div class="inspector-name">${esc(cur.title)}</div>
+          <div class="inspector-sub">${esc(cur.isRoom ? `${cur.members.length} members` : ([cur.group, statusLabel].filter(Boolean).join(" · ") || "Direct message"))}</div>
+          <div class="insp-actions">
+            <button class="insp-act-btn ${pinned ? "active" : ""}" data-insp-act="pin" title="${pinned ? "Unpin" : "Pin to top"}">${pinned ? "Pinned" : "Pin"}</button>
+            <button class="insp-act-btn ${muted ? "active" : ""}" data-insp-act="mute" title="${muted ? "Unmute" : "Mute notifications"}">${muted ? "Muted" : "Mute"}</button>
+            <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
+            ${!cur.isRoom ? `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>` : ""}
+          </div>
+        </div>
+        <div class="insp-tabs" id="inspTabs">${tabsHtml}</div>
+        <div class="insp-toolbar">
+          <div class="insp-search-wrap">
+            <svg class="insp-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input class="insp-search-input" id="inspSearchInput" type="text" value="${esc(state.inspectorSearch)}" placeholder="${esc(getInspectorSearchPlaceholder(state.inspectorTab))}" autocomplete="off" spellcheck="false" />
+            <button class="insp-search-clear ${state.inspectorSearch ? "" : "hidden"}" id="inspSearchClearBtn" title="Clear search" aria-label="Clear search">✕</button>
+          </div>
+          <button class="insp-sort-btn" id="inspSortBtn" title="Sort" aria-label="Sort">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="15" y2="6"/><line x1="4" y1="12" x2="12" y2="12"/><line x1="4" y1="18" x2="9" y2="18"/><polyline points="16 15 19 18 22 15"/><line x1="19" y1="6" x2="19" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="insp-panel" id="inspPanel"></div>`;
+
+      const searchEl = $("inspSearchInput");
+      if (searchEl) {
+        searchEl.oninput = () => {
+          state.inspectorSearch = searchEl.value;
+          state.inspectorLimit = 48;
+          const clearBtn = $("inspSearchClearBtn");
+          if (clearBtn) clearBtn.classList.toggle("hidden", !searchEl.value);
+          const activeCur = getActiveConversationObj();
+          if (activeCur) renderInspectorPanel(activeCur, buildInspectorData(activeCur));
+        };
+      }
+      const panelEl = $("inspPanel");
+      if (panelEl) {
+        panelEl.onscroll = () => {
+          const total = parseInt(panelEl.dataset.inspTotal || "0", 10);
+          if (state.inspectorLimit >= total) return;
+          if (panelEl.scrollTop + panelEl.clientHeight >= panelEl.scrollHeight - 140) {
+            const prevTop = panelEl.scrollTop;
+            state.inspectorLimit += 48;
+            const activeCur = getActiveConversationObj();
+            if (activeCur) {
+              renderInspectorPanel(activeCur, buildInspectorData(activeCur));
+              panelEl.scrollTop = prevTop;
+            }
+          }
+        };
+      }
+    } else {
+      const tabsEl = $("inspTabs");
+      if (tabsEl) tabsEl.innerHTML = tabsHtml;
+      const pinBtn = $("inspectorBody").querySelector('[data-insp-act="pin"]');
+      if (pinBtn) {
+        pinBtn.classList.toggle("active", pinned);
+        pinBtn.textContent = pinned ? "Pinned" : "Pin";
+        pinBtn.title = pinned ? "Unpin" : "Pin to top";
+      }
+      const muteBtn = $("inspectorBody").querySelector('[data-insp-act="mute"]');
+      if (muteBtn) {
+        muteBtn.classList.toggle("active", muted);
+        muteBtn.textContent = muted ? "Muted" : "Mute";
+        muteBtn.title = muted ? "Unmute" : "Mute notifications";
+      }
+      const searchEl = $("inspSearchInput");
+      if (searchEl) {
+        searchEl.placeholder = getInspectorSearchPlaceholder(state.inspectorTab);
+        if (searchEl.value !== state.inspectorSearch) searchEl.value = state.inspectorSearch;
+      }
+      const clearBtn = $("inspSearchClearBtn");
+      if (clearBtn) clearBtn.classList.toggle("hidden", !state.inspectorSearch);
+    }
+
+    renderInspectorPanel(cur, data);
   }
 
   function getVisibleMessages() {
@@ -2272,6 +2499,8 @@
     if (state.activeConvo && state.activeConvo !== key) {
       saveDraftForConvo(state.activeConvo);
       sendTypingState(false);
+      state.inspectorSearch = "";
+      state.inspectorLimit = 48;
     }
     state.activeConvo = key;
     state.unreadByConvo.delete(key);
@@ -2894,10 +3123,49 @@
       renderInspector();
     };
     $("inspectorBody").onclick = (e) => {
+      if (e.target.closest("#inspSearchClearBtn")) {
+        state.inspectorSearch = "";
+        state.inspectorLimit = 48;
+        const inp = $("inspSearchInput");
+        if (inp) {
+          inp.value = "";
+          inp.focus();
+        }
+        const clearBtn = $("inspSearchClearBtn");
+        if (clearBtn) clearBtn.classList.add("hidden");
+        const cur = getActiveConversationObj();
+        if (cur) renderInspectorPanel(cur, buildInspectorData(cur));
+        return;
+      }
+      const sortBtn = e.target.closest("#inspSortBtn");
+      if (sortBtn) {
+        e.stopPropagation();
+        const rect = sortBtn.getBoundingClientRect();
+        const opts = getInspectorSortOptions(state.inspectorTab);
+        showContextMenu(
+          rect.right - 180,
+          rect.bottom + 4,
+          opts.map((opt) => ({
+            label: `${state.inspectorSort === opt.id ? "✓ " : "   "}${opt.label}`,
+            action: () => {
+              state.inspectorSort = opt.id;
+              state.inspectorLimit = 48;
+              const panel = $("inspPanel");
+              if (panel) panel.scrollTop = 0;
+              const cur = getActiveConversationObj();
+              if (cur) renderInspectorPanel(cur, buildInspectorData(cur));
+            },
+          }))
+        );
+        return;
+      }
       const tabBtn = e.target.closest("[data-insp-tab]");
       if (tabBtn) {
         state.inspectorTab = tabBtn.dataset.inspTab;
+        state.inspectorLimit = 48;
         renderInspector();
+        const panel = $("inspPanel");
+        if (panel) panel.scrollTop = 0;
         return;
       }
       const actBtn = e.target.closest("[data-insp-act]");
@@ -4088,8 +4356,8 @@
 
     $("exportThemeBtn").onclick = () => {
       if (!state.draftConfig) return;
-      const { theme, accent, outgoingColor, chatPattern, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss } = state.draftConfig;
-      const json = JSON.stringify({ theme, accent, outgoingColor, chatPattern, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss }, null, 2);
+      const { theme, accent, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss } = state.draftConfig;
+      const json = JSON.stringify({ theme, accent, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss }, null, 2);
       navigator.clipboard?.writeText(json).then(() => showToast("Theme JSON copied to clipboard", "success", 2200));
     };
 
@@ -4099,8 +4367,8 @@
         const text = await navigator.clipboard.readText();
         const imported = JSON.parse(text);
         const allowedKeys = [
-          "theme", "accent", "outgoingColor", "chatPattern", "fontFamily",
-          "chatStyle", "density", "fontSize", "bubbleRadius", "sidebarWidth",
+          "theme", "accent", "outgoingColor", "chatPattern", "chatWallpaper", "wallpaperDim",
+          "fontFamily", "chatStyle", "density", "fontSize", "bubbleRadius", "sidebarWidth",
           "messageMaxWidth", "showAvatars", "use24Hour", "customCss"
         ];
         for (const k of allowedKeys) {
