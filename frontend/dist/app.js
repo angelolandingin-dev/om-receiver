@@ -109,6 +109,8 @@
       accent: "#638cff",
       outgoingColor: "",
       chatPattern: "none",
+      chatWallpaper: "",
+      wallpaperDim: 55,
       fontFamily: "system",
       chatStyle: "bubbles",
       density: "comfortable",
@@ -937,6 +939,56 @@
     state.buzzBannerTimer = setTimeout(() => $("buzzBanner").classList.add("hidden"), 8000);
   }
 
+  async function resolveCustomCssLocalUrls(cssText) {
+    const re = /url\(\s*(['"]?)(?:file:\/\/\/)?([a-zA-Z]:[\\/][^'")]+)\1\s*\)/gi;
+    const matches = Array.from(cssText.matchAll(re));
+    if (!matches.length) return cssText;
+    let out = cssText;
+    for (const m of matches) {
+      const full = m[0];
+      const localPath = m[2].replace(/\//g, "\\");
+      try {
+        let dataUrl = state.imageCache.get(localPath);
+        if (dataUrl === undefined) {
+          dataUrl = await api()?.GetImageDataURL?.(localPath);
+          if (dataUrl) state.imageCache.set(localPath, dataUrl);
+        }
+        if (dataUrl) {
+          out = out.replace(full, `url("${dataUrl}")`);
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  let wallpaperReqToken = 0;
+  async function applyChatWallpaper(cfg) {
+    const tl = $("timeline");
+    if (!tl) return;
+    const path = (cfg.chatWallpaper || "").trim();
+    if (!path) {
+      tl.style.removeProperty("background-image");
+      tl.style.removeProperty("background-size");
+      tl.style.removeProperty("background-position");
+      return;
+    }
+    const token = ++wallpaperReqToken;
+    try {
+      let dataUrl = state.imageCache.get(path);
+      if (dataUrl === undefined) {
+        dataUrl = await api()?.GetImageDataURL?.(path);
+        if (dataUrl) state.imageCache.set(path, dataUrl);
+      }
+      if (token !== wallpaperReqToken || !dataUrl) return;
+      const dim = Math.max(0, Math.min(90, Number(cfg.wallpaperDim ?? 55))) / 100;
+      const isLight = ["light", "latte", "solarized", "sakura"].includes(cfg.theme);
+      const tint = isLight ? `rgba(255, 255, 255, ${dim})` : `rgba(10, 12, 18, ${dim})`;
+      tl.style.backgroundImage = `linear-gradient(${tint}, ${tint}), url("${dataUrl}")`;
+      tl.style.backgroundSize = "cover";
+      tl.style.backgroundPosition = "center";
+    } catch (_) {}
+  }
+
   function applyAppearance(cfg) {
     const root = document.documentElement;
     root.setAttribute("data-theme", cfg.theme || "obsidian");
@@ -961,7 +1013,20 @@
     }
 
     const customStyleEl = $("customUserCss");
-    if (customStyleEl) customStyleEl.textContent = cfg.customCss || "";
+    if (customStyleEl) {
+      const rawCss = cfg.customCss || "";
+      customStyleEl.textContent = rawCss;
+      // Resolve local Windows file paths in Custom CSS url("C:\...") via Go backend since WebView2 blocks file://
+      if (/url\(\s*['"]?(?:file:\/\/\/)?[a-zA-Z]:[\\/]/i.test(rawCss)) {
+        resolveCustomCssLocalUrls(rawCss).then((resolved) => {
+          if (customStyleEl && (state.draftConfig || state.config).customCss === rawCss) {
+            customStyleEl.textContent = resolved;
+          }
+        });
+      }
+    }
+
+    applyChatWallpaper(cfg);
 
     $("soundToggleBtn").innerHTML = cfg.soundEnabled ? ICONS.soundOn : ICONS.soundOff;
     $("soundToggleBtn").classList.toggle("active", Boolean(cfg.soundEnabled));
@@ -2681,6 +2746,15 @@
     $("msgWidthVal").textContent = (cfg.messageMaxWidth || 86) + "%";
     $("soundVolumeRange").value = String(cfg.soundVolume || 75);
     $("soundVolumeVal").textContent = (cfg.soundVolume || 75) + "%";
+    const wp = (cfg.chatWallpaper || "").trim();
+    if ($("wallpaperDesc")) {
+      $("wallpaperDesc").textContent = wp ? wp.split(/[\\/]/).pop() : "Use any local image as your chat background";
+    }
+    if ($("wallpaperDimRange")) {
+      const dim = cfg.wallpaperDim ?? 55;
+      $("wallpaperDimRange").value = String(dim);
+      $("wallpaperDimVal").textContent = dim + "%";
+    }
     $("showAvatarsToggle").checked = cfg.showAvatars !== false;
     $("use24HourToggle").checked = Boolean(cfg.use24Hour);
     $("enterToSendToggle").checked = cfg.enterToSend !== false;
@@ -3819,6 +3893,39 @@
     $("themePicker").onclick = onThemePick;
     if ($("themePickerLight")) $("themePickerLight").onclick = onThemePick;
 
+    if ($("pickWallpaperBtn")) {
+      $("pickWallpaperBtn").onclick = async () => {
+        if (!state.draftConfig) return;
+        try {
+          const p = await api().PickWallpaper();
+          if (!p) return;
+          state.draftConfig.chatWallpaper = p;
+          syncSettingsUI(state.draftConfig);
+          applyAppearance(state.draftConfig);
+        } catch (err) {
+          showToast(String(err).replace(/^Error:\s*/i, ""), "error");
+        }
+      };
+    }
+
+    if ($("clearWallpaperBtn")) {
+      $("clearWallpaperBtn").onclick = () => {
+        if (!state.draftConfig) return;
+        state.draftConfig.chatWallpaper = "";
+        syncSettingsUI(state.draftConfig);
+        applyAppearance(state.draftConfig);
+      };
+    }
+
+    if ($("wallpaperDimRange")) {
+      $("wallpaperDimRange").oninput = (e) => {
+        if (!state.draftConfig) return;
+        state.draftConfig.wallpaperDim = Number(e.target.value);
+        $("wallpaperDimVal").textContent = e.target.value + "%";
+        applyAppearance(state.draftConfig);
+      };
+    }
+
     if ($("soundPresetPicker")) {
       $("soundPresetPicker").onclick = (e) => {
         const btn = e.target.closest("button");
@@ -4016,6 +4123,8 @@
         accent: "#638cff",
         outgoingColor: "",
         chatPattern: "none",
+        chatWallpaper: "",
+        wallpaperDim: 55,
         fontFamily: "system",
         chatStyle: "bubbles",
         density: "comfortable",

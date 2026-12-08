@@ -17,6 +17,8 @@ type AppConfig struct {
 	Accent           string   `json:"accent"`
 	OutgoingColor    string   `json:"outgoingColor"`
 	ChatPattern      string   `json:"chatPattern"`
+	ChatWallpaper    string   `json:"chatWallpaper"`
+	WallpaperDim     int      `json:"wallpaperDim"`
 	FontFamily       string   `json:"fontFamily"`
 	ChatStyle        string   `json:"chatStyle"`
 	Density          string   `json:"density"`
@@ -63,6 +65,8 @@ func defaultConfig() AppConfig {
 		Accent:           "#638cff",
 		OutgoingColor:    "",
 		ChatPattern:      "none",
+		ChatWallpaper:    "",
+		WallpaperDim:     55,
 		FontFamily:       "system",
 		ChatStyle:        "bubbles",
 		Density:          "comfortable",
@@ -147,6 +151,9 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	if cfg.SoundVolume < 10 || cfg.SoundVolume > 100 {
 		cfg.SoundVolume = 75
+	}
+	if cfg.WallpaperDim < 0 || cfg.WallpaperDim > 90 {
+		cfg.WallpaperDim = 55
 	}
 	if cfg.FontSize < 12 || cfg.FontSize > 18 {
 		cfg.FontSize = 14

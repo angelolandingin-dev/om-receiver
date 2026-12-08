@@ -1326,6 +1326,18 @@ func (a *App) PickFilesToSend() ([]string, error) {
 	})
 }
 
+func (a *App) PickWallpaper() (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("window not ready")
+	}
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select chat wallpaper image",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "Images (*.png;*.jpg;*.jpeg;*.webp;*.gif)", Pattern: "*.png;*.jpg;*.jpeg;*.webp;*.gif"},
+		},
+	})
+}
+
 func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	a.mu.Lock()
 	// Preserve stored auth & list fields BEFORE normalizeConfig converts nil slices to empty slices
