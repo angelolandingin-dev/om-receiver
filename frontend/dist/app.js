@@ -2293,10 +2293,29 @@
       .join("");
   }
 
+  function getEmojiCatalog() {
+    return (window.OUTPOST_EMOJIS && Object.keys(window.OUTPOST_EMOJIS).length) ? window.OUTPOST_EMOJIS : EMOJI_CATALOG;
+  }
+
+  function clampEmojiPanel() {
+    const panel = $("emojiPanel");
+    if (!panel || panel.classList.contains("hidden")) return;
+    const pw = panel.offsetWidth || 344;
+    const ph = panel.offsetHeight || 380;
+    const curLeft = parseFloat(panel.style.left) || 12;
+    const curTop = parseFloat(panel.style.top) || 12;
+    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, curLeft));
+    const top = Math.max(12, Math.min(window.innerHeight - ph - 12, curTop));
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+  }
+
   function renderEmojiPanel() {
     renderYourReactionsBar();
+    const catalog = getEmojiCatalog();
     const q = ($("emojiSearchInput").value || "").trim().toLowerCase();
-    const cats = ["Recent", ...Object.keys(EMOJI_CATALOG)];
+    const cats = ["Recent", ...Object.keys(catalog)];
+    if (!cats.includes(state.emojiCategory)) state.emojiCategory = "Smileys";
     $("emojiCats").innerHTML = cats
       .map(
         (c) => `<button class="emoji-cat-btn ${state.emojiCategory === c && !q ? "active" : ""}" data-ecat="${esc(c)}">${esc(c)}</button>`
@@ -2306,9 +2325,9 @@
     let emojis = [];
     if (q) {
       const seen = new Set();
-      for (const list of Object.values(EMOJI_CATALOG)) {
+      for (const list of Object.values(catalog)) {
         for (const [em, tags] of list) {
-          if (!seen.has(em) && (tags.includes(q) || em.includes(q))) {
+          if (!seen.has(em) && (tags.toLowerCase().includes(q) || em.includes(q))) {
             seen.add(em);
             emojis.push(em);
           }
@@ -2317,36 +2336,39 @@
     } else if (state.emojiCategory === "Recent") {
       emojis = state.recentEmojis.length ? state.recentEmojis : DEFAULT_QUICK_EMOJIS;
     } else {
-      emojis = (EMOJI_CATALOG[state.emojiCategory] || []).map(([em]) => em);
+      emojis = (catalog[state.emojiCategory] || []).map(([em]) => em);
     }
 
     $("emojiGrid").innerHTML = emojis.length
       ? emojis.map((em) => `<button class="emoji-btn" data-emoji-pick="${esc(em)}">${em}</button>`).join("")
       : `<div class="sidebar-empty" style="grid-column:1/-1;padding:18px 0;">No emotes match "${esc(q)}"</div>`;
+    clampEmojiPanel();
   }
 
   function openEmojiPanel(mode, anchorEl, msgKey = "") {
     // Measure anchor BEFORE closing reactPicker/contextMenu (hidden elements return 0,0!)
     const rect = anchorEl && anchorEl.getBoundingClientRect
       ? anchorEl.getBoundingClientRect()
-      : { left: window.innerWidth / 2 - 158, top: window.innerHeight / 2 - 170, bottom: window.innerHeight / 2 };
+      : { left: window.innerWidth / 2 - 172, top: window.innerHeight / 2 - 190, bottom: window.innerHeight / 2 };
     const anchorValid = rect.width > 0 || rect.height > 0 || rect.left > 0 || rect.top > 0;
-    const baseLeft = anchorValid ? rect.left : (window.innerWidth / 2 - 158);
-    const baseTop = anchorValid ? rect.top : (window.innerHeight / 2 - 170);
+    const baseLeft = anchorValid ? rect.left : (window.innerWidth / 2 - 172);
+    const baseTop = anchorValid ? rect.top : (window.innerHeight / 2 - 190);
     const baseBottom = anchorValid ? rect.bottom : (baseTop + 28);
 
     closeReactPicker();
     state.emojiPanelMode = mode;
     state.emojiPanelMsgKey = msgKey;
     $("emojiSearchInput").value = "";
-    renderEmojiPanel();
     const panel = $("emojiPanel");
     panel.classList.remove("hidden");
+    renderEmojiPanel();
 
-    const pw = panel.offsetWidth || 316;
-    const ph = panel.offsetHeight || 340;
+    const pw = panel.offsetWidth || 344;
+    const ph = panel.offsetHeight || 380;
     const left = Math.max(12, Math.min(window.innerWidth - pw - 12, baseLeft));
-    const top = baseTop > ph + 16 ? baseTop - ph - 10 : Math.min(window.innerHeight - ph - 12, baseBottom + 8);
+    const maxTop = Math.max(12, window.innerHeight - ph - 12);
+    let top = baseTop > ph + 16 ? baseTop - ph - 10 : baseBottom + 8;
+    top = Math.max(12, Math.min(maxTop, top));
     panel.style.left = `${left}px`;
     panel.style.top = `${top}px`;
     setTimeout(() => $("emojiSearchInput").focus(), 20);

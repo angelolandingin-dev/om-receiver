@@ -1295,8 +1295,12 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(usedJID),
 	))
 
-	// Save incoming file directly into Output Messenger's shared Received Files folder (fallback ~/Downloads/Outpost)
-	dlDir := resolveSharedFilesDir(c.profileDir, "Received Files", "Outpost")
+	// Save incoming file directly into Output Messenger's shared Received Files\YYYYMM folder
+	dlRoot := resolveSharedFilesDir(c.profileDir, "Received Files", "Outpost")
+	dlDir := filepath.Join(dlRoot, time.Now().Format("200601"))
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		dlDir = dlRoot
+	}
 
 	outPath := filepath.Join(dlDir, pending.FileName)
 	if _, err := os.Stat(outPath); err == nil {

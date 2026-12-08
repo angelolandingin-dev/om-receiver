@@ -1072,3 +1072,103 @@ func fileFingerprint(profileDir string) string {
 	}
 	return b.String()
 }
+
+func mirrorFileMessageToOMLog(profileDir string, msg Message) {
+	if !msg.IsFile || strings.TrimSpace(msg.Table) == "" {
+		return
+	}
+	if strings.TrimSpace(profileDir) == "" {
+		profileDir = detectDefaultProfileDir()
+	}
+	if profileDir == "" {
+		return
+	}
+	logPath := filepath.Join(profileDir, "Log", "OMLog.db3")
+	if _, err := os.Stat(logPath); err != nil {
+		return
+	}
+	table := strings.TrimSpace(msg.Table)
+	if !monthTablePattern.MatchString(table) {
+		return
+	}
+
+	db, err := sql.Open("sqlite", logPath+"?_pragma=busy_timeout(2000)")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+	if err != nil {
+		return
+	}
+	avail := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			avail[strings.ToLower(name)] = true
+		}
+	}
+	rows.Close()
+	if len(avail) == 0 {
+		return
+	}
+
+	if id := strings.TrimSpace(msg.MessageID); id != "" && avail["message_id"] {
+		var dummy int
+		if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? LIMIT 1`, table), id).Scan(&dummy); err == nil {
+			return
+		}
+	}
+
+	fileMode := "file received"
+	if msg.Type == "S" || msg.IsOutgoing {
+		fileMode = "file sent"
+	}
+	isRoomVal := 0
+	if msg.IsChatroom {
+		isRoomVal = 1
+	}
+	candidates := []struct {
+		col string
+		val any
+	}{
+		{"created_date", msg.Date},
+		{"created_time", msg.Time},
+		{"user_id", msg.UserID},
+		{"type", msg.Type},
+		{"from_name", msg.From},
+		{"to_name", msg.To},
+		{"message_id", msg.MessageID},
+		{"message", msg.FileName},
+		{"groupchat_key", msg.GroupChatKey},
+		{"is_chatroom", isRoomVal},
+		{"is_file", 1},
+		{"file_name", msg.FileName},
+		{"file_path", msg.FilePath},
+		{"file_size", msg.FileSize},
+		{"file_mode", fileMode},
+		{"is_delivered", 1},
+		{"is_server_delivered", 1},
+	}
+	var cols []string
+	var phs []string
+	var vals []any
+	for _, c := range candidates {
+		if avail[c.col] {
+			cols = append(cols, `"`+c.col+`"`)
+			phs = append(phs, "?")
+			vals = append(vals, c.val)
+		}
+	}
+	if len(cols) == 0 {
+		return
+	}
+	q := fmt.Sprintf(`INSERT INTO "%s" (%s) VALUES (%s)`, table, strings.Join(cols, ","), strings.Join(phs, ","))
+	_, _ = db.Exec(q, vals...)
+}

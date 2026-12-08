@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -620,10 +621,14 @@ func (a *App) handleXMPPMessage(msg Message) {
 	a.status.LastSync = time.Now().Format("15:04:05")
 	statusCopy := a.status
 	ldb := a.localDB
+	profDir := a.profileDir
 	a.mu.Unlock()
 
 	if ldb != nil {
 		ldb.UpsertMessage(msg)
+	}
+	if msg.IsFile {
+		go mirrorFileMessageToOMLog(profDir, msg)
 	}
 
 	if a.ctx != nil {
@@ -1198,15 +1203,24 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 	}
 
 	a.mu.Lock()
+	if !isRoom && a.meta != nil {
+		if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok && c.ServerUserID > 0 {
+			msg.UserID = c.ServerUserID
+		} else if id, err := strconv.ParseInt(jidLocalPart(bareJID(toJID)), 10, 64); err == nil && id > 0 {
+			msg.UserID = id
+		}
+	}
 	a.messages = append(a.messages, msg)
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = now.Format("15:04:05")
 	ldb := a.localDB
+	profDir := a.profileDir
 	a.mu.Unlock()
 
 	if ldb != nil {
 		ldb.UpsertMessage(msg)
 	}
+	go mirrorFileMessageToOMLog(profDir, msg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)

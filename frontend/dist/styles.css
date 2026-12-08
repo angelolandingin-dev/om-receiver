@@ -1355,8 +1355,8 @@ button {
 /* ================= FULL EMOJI / CUSTOM EMOTE PICKER ================= */
 .emoji-panel {
   position: fixed;
-  width: 316px;
-  max-height: 360px;
+  width: 344px;
+  max-height: min(410px, calc(100vh - 24px));
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
@@ -1368,6 +1368,7 @@ button {
 }
 
 .emoji-panel-head {
+  flex-shrink: 0;
   padding: 10px 10px 8px;
   border-bottom: 1px solid var(--border);
 }
@@ -1389,6 +1390,7 @@ button {
 }
 
 .emoji-cats {
+  flex-shrink: 0;
   display: flex;
   gap: 2px;
   padding: 6px 8px;
