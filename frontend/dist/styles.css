@@ -337,6 +337,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   outline-offset: 2px;
 }
 
+/* Containers that already render their own rounded :focus-within ring shouldn't draw a sharp inner box */
+#composerInput:focus-visible,
+.search-wrap input:focus-visible,
+.chat-search-bar input:focus-visible,
+#paletteInput:focus-visible {
+  outline: none;
+}
+
 button {
   cursor: pointer;
 }
