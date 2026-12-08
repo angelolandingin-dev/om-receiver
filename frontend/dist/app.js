@@ -1187,10 +1187,7 @@
         ? "Disconnected"
         : "Connecting…";
 
-    $("versionBadge").textContent = "v" + (s.version || "0.5.0").replace(/^v/, "");
-    $("loadedMonthsLabel").textContent = state.loadedMonths.length
-      ? `${state.loadedMonths.length}mo`
-      : s.activeTable || "—";
+    $("versionBadge").textContent = "v" + (s.version || "0.7.14").replace(/^v/, "");
 
     const meName = s.selfName || state.auth.displayName || state.auth.username || "Me";
     const meAvatar = getContactAvatar(meName);
@@ -2008,7 +2005,7 @@
     const msgById = buildMsgByIdMap();
     let html = '<div class="timeline-inner">';
     if (state.loadedMonths.length < state.availableMonths.length) {
-      html += `<div class="load-older-inline"><button id="inlineLoadOlderBtn">Load older messages</button></div>`;
+      html += `<div class="load-older-inline"><button id="inlineLoadOlderBtn">Show previous messages</button></div>`;
     }
     let prev = null;
     for (let i = 0; i < visible.length; i++) {
@@ -2866,12 +2863,6 @@
       }
     });
 
-    $("loadOlderBtn").onclick = async () => {
-      const data = await api().LoadOlderMonth();
-      hydrate(data, false);
-      showToast(`Loaded ${data.loadedMonths?.length || 0} month(s)`, "success", 2000);
-    };
-
     $("soundToggleBtn").onclick = async () => {
       state.config.soundEnabled = !state.config.soundEnabled;
       applyAppearance(state.config);
@@ -3006,11 +2997,18 @@
     $("timeline").onclick = async (e) => {
       if (e.target.closest("#inlineLoadOlderBtn")) {
         const btn = e.target.closest("#inlineLoadOlderBtn");
+        const tl = $("timeline");
+        const prevHeight = tl.scrollHeight;
+        const prevTop = tl.scrollTop;
         btn.disabled = true;
         btn.textContent = "Loading…";
         try {
           const data = await api().LoadOlderMonth();
           hydrate(data, false);
+          requestAnimationFrame(() => {
+            const delta = tl.scrollHeight - prevHeight;
+            if (delta > 0) tl.scrollTop = prevTop + delta;
+          });
         } catch (err) {
           showToast(String(err).replace(/^Error:\s*/i, ""), "error");
         }
@@ -3632,7 +3630,6 @@
             { label: "Copy Conversation Name", action: () => { navigator.clipboard?.writeText(cur.title); showToast("Copied", "success", 1200); } },
           ] : []),
           { sep: true },
-          { label: "Load Older Month", action: async () => { const d = await api().LoadOlderMonth(); hydrate(d, false); } },
           { label: "Settings & Themes…", action: openSettings },
         ];
         showContextMenu(e.clientX, e.clientY, items);
@@ -3674,7 +3671,6 @@
             applyAppearance(state.config);
             await api()?.SaveConfig(state.config);
           }},
-          { label: "Load Older Month", action: async () => { const d = await api().LoadOlderMonth(); hydrate(d, false); } },
           { sep: true },
           { label: "Customize Appearance…", action: openSettings },
         ];
