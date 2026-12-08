@@ -1086,8 +1086,13 @@ func mirrorFileMessageToOMLog(profileDir string, msg Message) {
 		return
 	}
 	table := strings.TrimSpace(msg.Table)
-	if !monthTablePattern.MatchString(table) {
+	if len(table) != 7 || table[0] != 'M' {
 		return
+	}
+	for i := 1; i < 7; i++ {
+		if table[i] < '0' || table[i] > '9' {
+			return
+		}
 	}
 
 	db, err := sql.Open("sqlite", logPath+"?_pragma=busy_timeout(2000)")
