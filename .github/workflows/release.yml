@@ -49,10 +49,39 @@ jobs:
           CGO_ENABLED: "0"
         run: go vet -tags desktop,production ./...
 
-      - name: Embed Windows icon resource (.syso)
+      - name: Embed Windows icon, manifest, and VERSIONINFO (.syso)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          go install github.com/akavel/rsrc@latest
-          "$(go env GOPATH)/bin/rsrc" -arch amd64 -ico assets/outpost.ico -o rsrc_windows_amd64.syso
+          go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+          IFS='.' read -r VER_MAJOR VER_MINOR VER_PATCH <<< "${VERSION}"
+          cat > versioninfo.json <<EOF
+          {
+            "FixedFileInfo": {
+              "FileVersion": { "Major": ${VER_MAJOR:-0}, "Minor": ${VER_MINOR:-0}, "Patch": ${VER_PATCH:-0}, "Build": 0 },
+              "ProductVersion": { "Major": ${VER_MAJOR:-0}, "Minor": ${VER_MINOR:-0}, "Patch": ${VER_PATCH:-0}, "Build": 0 },
+              "FileFlagsMask": "3f",
+              "FileFlags": "00",
+              "FileOS": "040004",
+              "FileType": "01",
+              "FileSubType": "00"
+            },
+            "StringFileInfo": {
+              "CompanyName": "angelolandingin-dev",
+              "FileDescription": "Outpost - Desktop Client for Output Messenger",
+              "FileVersion": "${VERSION}.0",
+              "InternalName": "Outpost",
+              "LegalCopyright": "Copyright (c) 2026 angelolandingin-dev",
+              "OriginalFilename": "Outpost.exe",
+              "ProductName": "Outpost",
+              "ProductVersion": "${VERSION}"
+            },
+            "VarFileInfo": {
+              "Translation": { "LangID": "0409", "CharsetID": "04B0" }
+            }
+          }
+          EOF
+          "$(go env GOPATH)/bin/goversioninfo" -64 -icon=assets/outpost.ico -manifest=assets/outpost.manifest -o rsrc_windows_amd64.syso versioninfo.json
 
       - name: Build Windows executable (Wails v2, pure Go cross-compile)
         env:
@@ -64,7 +93,7 @@ jobs:
           go build \
             -tags desktop,production \
             -trimpath \
-            -ldflags "-s -w -H windowsgui -X main.AppVersion=${{ steps.version.outputs.version }}" \
+            -ldflags "-H windowsgui -X main.AppVersion=${{ steps.version.outputs.version }}" \
             -o dist/Outpost-windows-amd64.exe .
 
       - name: Build Windows Installer (NSIS)

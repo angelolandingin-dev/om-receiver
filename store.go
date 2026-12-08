@@ -1029,9 +1029,61 @@ func fetchMonthsMessages(profileDir string, meta *MetadataCache, monthCount int)
 		for i := range messages {
 			resolveMessageIdentity(&messages[i], meta, selfName)
 		}
+		messages = dedupeOMLogFileRows(messages)
 		return nil
 	})
 	return allTables, loadedTables, messages, err
+}
+
+func dedupeOMLogFileRows(msgs []Message) []Message {
+	if len(msgs) < 2 {
+		return msgs
+	}
+	out := make([]Message, 0, len(msgs))
+	byFileKey := make(map[string]int, 64)
+	for _, m := range msgs {
+		if m.IsFile && strings.TrimSpace(m.FileName) != "" {
+			side := "R"
+			if m.IsOutgoing || m.Type == "S" {
+				side = "S"
+			}
+			key := strings.ToLower(m.ConvoKey + "|" + side + "|" + m.Date + "|" + strings.TrimSpace(m.FileName))
+			if prevIdx, ok := byFileKey[key]; ok {
+				prev := &out[prevIdx]
+				if prev.FilePath == "" && m.FilePath != "" {
+					prev.FilePath = m.FilePath
+				}
+				if prev.FileSize == "" && m.FileSize != "" {
+					prev.FileSize = m.FileSize
+				}
+				if prev.FileMode == "" && m.FileMode != "" {
+					prev.FileMode = m.FileMode
+				}
+				if m.IsDelivered {
+					prev.IsDelivered = true
+				}
+				if m.IsServerDelivered {
+					prev.IsServerDelivered = true
+				}
+				if prev.SeenDate == "" && m.SeenDate != "" {
+					prev.SeenDate = m.SeenDate
+				}
+				if prev.MessageReadDate == "" && m.MessageReadDate != "" {
+					prev.MessageReadDate = m.MessageReadDate
+				}
+				if prev.ReactedUsers == "" && m.ReactedUsers != "" {
+					prev.ReactedUsers = m.ReactedUsers
+				}
+				if m.IsStarred {
+					prev.IsStarred = true
+				}
+				continue
+			}
+			byFileKey[key] = len(out)
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *MetadataCache) (string, []Message, error) {
