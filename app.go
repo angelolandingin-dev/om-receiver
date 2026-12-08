@@ -71,7 +71,6 @@ type App struct {
 	status          StatusInfo
 	lastUpdate      *UpdateInfo
 	tray            *TrayManager
-	localDB         *LocalHistoryStore
 	quitting        bool
 	wasMaximized    bool
 	sentReadIDs     map[string]bool
@@ -109,7 +108,6 @@ func NewApp() *App {
 	return &App{
 		config:       cfg,
 		meta:         newMetadataCache(),
-		localDB:      openLocalHistoryStore(),
 		monthsToLoad: 2,
 		sentReadIDs:  make(map[string]bool),
 		auth: AuthState{
@@ -261,17 +259,12 @@ func (a *App) prepareForUpdateExit() {
 	a.tray = nil
 	client := a.xmpp
 	a.xmpp = nil
-	ldb := a.localDB
-	a.localDB = nil
 	a.mu.Unlock()
 	if tray != nil {
 		tray.Close()
 	}
 	if client != nil {
 		client.Close()
-	}
-	if ldb != nil {
-		ldb.Close()
 	}
 	ReleaseSingleInstance()
 }
@@ -282,17 +275,12 @@ func (a *App) shutdown(ctx context.Context) {
 	a.xmpp = nil
 	tray := a.tray
 	a.tray = nil
-	ldb := a.localDB
-	a.localDB = nil
 	a.mu.Unlock()
 	if tray != nil {
 		tray.Close()
 	}
 	if client != nil {
 		client.Close()
-	}
-	if ldb != nil {
-		ldb.Close()
 	}
 	if a.stopCh != nil {
 		select {
@@ -322,29 +310,24 @@ func (a *App) applyLocalStars(msgs []Message) {
 func (a *App) loadLocalHistory() {
 	a.mu.RLock()
 	preferred := a.config.ProfileDir
+	username := a.auth.Username
+	if username == "" {
+		username = a.config.Username
+	}
 	monthCount := a.monthsToLoad
 	a.mu.RUnlock()
 
-	profileDir := resolveProfileDir(preferred)
+	profileDir := ensureOMProfileDir(preferred, username)
 	var meta *MetadataCache
 	var allMonths, loadedMonths []string
-	var omMsgs []Message
+	var msgs []Message
 	if profileDir != "" {
 		meta, _ = loadMetadataSnapshot(profileDir)
-		allMonths, loadedMonths, omMsgs, _ = fetchMonthsMessages(profileDir, meta, monthCount)
+		allMonths, loadedMonths, msgs, _ = fetchMonthsMessages(profileDir, meta, monthCount)
 	}
 	if meta == nil {
 		meta = newMetadataCache()
 	}
-
-	var localMsgs []Message
-	if a.localDB != nil {
-		localMsgs = a.localDB.LoadAll()
-		for i := range localMsgs {
-			resolveMessageIdentity(&localMsgs[i], meta, meta.SelfName)
-		}
-	}
-	msgs := mergeMessages(omMsgs, localMsgs)
 
 	a.mu.Lock()
 	a.profileDir = profileDir
@@ -620,16 +603,11 @@ func (a *App) handleXMPPMessage(msg Message) {
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = time.Now().Format("15:04:05")
 	statusCopy := a.status
-	ldb := a.localDB
 	profDir := a.profileDir
+	username := a.auth.Username
 	a.mu.Unlock()
 
-	if ldb != nil {
-		ldb.UpsertMessage(msg)
-	}
-	if msg.IsFile {
-		go mirrorFileMessageToOMLog(profDir, msg)
-	}
+	go upsertOMLogMessage(profDir, username, msg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
@@ -668,9 +646,11 @@ func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
 				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, ev.Emoji, nowTS))
 			}
 			a.messages[i].ReactedUsers = strings.Join(kept, ";")
-			if a.localDB != nil {
-				a.localDB.UpsertMessage(a.messages[i])
-			}
+			profDir := a.profileDir
+			username := a.auth.Username
+			tbl := a.messages[i].Table
+			reacted := a.messages[i].ReactedUsers
+			go updateOMLogReaction(profDir, username, tbl, ev.MessageID, reacted)
 			break
 		}
 	}
@@ -742,11 +722,13 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 				a.messages[i].IsServerDelivered = true
 			}
 			if ev.Displayed {
-				a.messages[i].SeenDate = time.Now().Format("15:04")
+				a.messages[i].SeenDate = time.Now().Format("2006-01-02 15:04:05")
 			}
-			if a.localDB != nil {
-				a.localDB.UpsertMessage(a.messages[i])
-			}
+			profDir := a.profileDir
+			username := a.auth.Username
+			tbl := a.messages[i].Table
+			seen := a.messages[i].SeenDate
+			go updateOMLogReceipt(profDir, username, tbl, ev.MessageID, ev.Delivered, ev.ServerDelivered, seen)
 			break
 		}
 	}
@@ -1151,12 +1133,11 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 	a.messages = append(a.messages, msg)
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = now.Format("15:04:05")
-	ldb := a.localDB
+	profDir := a.profileDir
+	username := a.auth.Username
 	a.mu.Unlock()
 
-	if ldb != nil {
-		ldb.UpsertMessage(msg)
-	}
+	go upsertOMLogMessage(profDir, username, msg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
@@ -1216,14 +1197,11 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 	a.messages = append(a.messages, msg)
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = now.Format("15:04:05")
-	ldb := a.localDB
 	profDir := a.profileDir
+	username := a.auth.Username
 	a.mu.Unlock()
 
-	if ldb != nil {
-		ldb.UpsertMessage(msg)
-	}
-	go mirrorFileMessageToOMLog(profDir, msg)
+	go upsertOMLogMessage(profDir, username, msg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
@@ -1276,9 +1254,11 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, req.Emoji, nowTS))
 			}
 			a.messages[i].ReactedUsers = strings.Join(kept, ";")
-			if a.localDB != nil {
-				a.localDB.UpsertMessage(a.messages[i])
-			}
+			profDir := a.profileDir
+			username := a.auth.Username
+			tbl := a.messages[i].Table
+			reacted := a.messages[i].ReactedUsers
+			go updateOMLogReaction(profDir, username, tbl, req.MessageID, reacted)
 			break
 		}
 	}
@@ -1545,12 +1525,14 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 		for id := range acked {
 			a.sentReadIDs[id] = true
 		}
+		profDir := a.profileDir
+		username := a.auth.Username
 		for i := range a.messages {
 			if acked[a.messages[i].MessageID] && a.messages[i].IsUnread {
 				a.messages[i].IsUnread = false
-				if a.localDB != nil {
-					a.localDB.UpsertMessage(a.messages[i])
-				}
+				tbl := a.messages[i].Table
+				id := a.messages[i].MessageID
+				go updateOMLogRead(profDir, username, tbl, id)
 			}
 		}
 		a.mu.Unlock()

@@ -2,208 +2,383 @@ package main
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-type LocalHistoryStore struct {
-	mu sync.Mutex
-	db *sql.DB
-}
+var omLogWriteMu sync.Mutex
 
-func openLocalHistoryStore() *LocalHistoryStore {
-	dir := filepath.Dir(configFilePath())
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil
+func isValidMonthTable(table string) bool {
+	if len(table) != 7 || table[0] != 'M' {
+		return false
 	}
-	dbPath := filepath.Join(dir, "history.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		return nil
-	}
-	db.SetMaxOpenConns(1)
-	_, _ = db.Exec(`PRAGMA journal_mode=WAL;`)
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS outpost_messages (
-			msg_key    TEXT PRIMARY KEY,
-			message_id TEXT,
-			sort_ts    TEXT,
-			payload    TEXT NOT NULL
-		);
-		CREATE INDEX IF NOT EXISTS idx_outpost_msgid ON outpost_messages(message_id);
-		CREATE INDEX IF NOT EXISTS idx_outpost_sort ON outpost_messages(sort_ts);
-	`)
-	if err != nil {
-		_ = db.Close()
-		return nil
-	}
-	return &LocalHistoryStore{db: db}
-}
-
-func (s *LocalHistoryStore) Close() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.db != nil {
-		_ = s.db.Close()
-		s.db = nil
-	}
-}
-
-func localMsgKey(m Message) string {
-	if strings.TrimSpace(m.MessageID) != "" {
-		return "id:" + strings.TrimSpace(m.MessageID)
-	}
-	return fmt.Sprintf("log:%s:%d", m.Table, m.LogID)
-}
-
-func (s *LocalHistoryStore) UpsertMessage(m Message) {
-	if s == nil {
-		return
-	}
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return
-	}
-	key := localMsgKey(m)
-	sortTS := strings.TrimSpace(m.Date) + " " + strings.TrimSpace(m.Time)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.db == nil {
-		return
-	}
-	_, _ = s.db.Exec(
-		`INSERT INTO outpost_messages (msg_key, message_id, sort_ts, payload)
-		 VALUES (?, ?, ?, ?)
-		 ON CONFLICT(msg_key) DO UPDATE SET
-		   message_id = excluded.message_id,
-		   sort_ts = excluded.sort_ts,
-		   payload = excluded.payload`,
-		key, strings.TrimSpace(m.MessageID), sortTS, string(raw),
-	)
-}
-
-func (s *LocalHistoryStore) LoadAll() []Message {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.db == nil {
-		return nil
-	}
-	rows, err := s.db.Query(`SELECT payload FROM outpost_messages ORDER BY sort_ts ASC`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-
-	var out []Message
-	for rows.Next() {
-		var raw string
-		if rows.Scan(&raw) == nil {
-			var m Message
-			if json.Unmarshal([]byte(raw), &m) == nil {
-				m.SeenDate = cleanSeenDate(m.SeenDate)
-				m.MessageReadDate = cleanSeenDate(m.MessageReadDate)
-				out = append(out, m)
-			}
+	for i := 1; i < 7; i++ {
+		if table[i] < '0' || table[i] > '9' {
+			return false
 		}
 	}
-	return out
+	return true
 }
 
-func mergeMessages(omMsgs []Message, localMsgs []Message) []Message {
-	if len(localMsgs) == 0 {
-		return omMsgs
+func sanitizeProfileFolderName(username string) string {
+	s := strings.TrimSpace(username)
+	if s == "" {
+		return "Default"
 	}
-	out := make([]Message, 0, len(omMsgs)+len(localMsgs))
-	byID := make(map[string]int, len(omMsgs)+len(localMsgs))
-	byFileKey := make(map[string]int, len(omMsgs))
-	fileKeyOf := func(m Message) string {
-		if !m.IsFile || strings.TrimSpace(m.FileName) == "" {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "Default"
+	}
+	return strings.ToUpper(out)
+}
+
+// ensureOMProfileDir resolves an existing Output Messenger profile directory, or
+// initializes a brand-new Output-compatible profile folder under %APPDATA%\Output Messenger\<PROFILE>\
+// when Output Messenger is not installed on the machine.
+func ensureOMProfileDir(preferred, username string) string {
+	if existing := resolveProfileDir(preferred); existing != "" {
+		if _, err := os.Stat(filepath.Join(existing, "Log", "OMLog.db3")); err == nil {
+			return existing
+		}
+	}
+
+	root := strings.TrimSpace(preferred)
+	if root == "" {
+		appData := os.Getenv("APPDATA")
+		if appData == "" {
+			if d, err := os.UserConfigDir(); err == nil {
+				appData = d
+			}
+		}
+		if appData == "" {
+			if home, err := os.UserHomeDir(); err == nil {
+				appData = filepath.Join(home, "AppData", "Roaming")
+			}
+		}
+		if appData == "" {
 			return ""
 		}
-		side := "R"
-		if m.IsOutgoing || m.Type == "S" {
-			side = "S"
-		}
-		return strings.ToLower(m.ConvoKey + "|" + side + "|" + m.Date + "|" + strings.TrimSpace(m.FileName))
+		root = filepath.Join(appData, "Output Messenger", sanitizeProfileFolderName(username))
 	}
-	for _, m := range omMsgs {
-		idx := len(out)
-		out = append(out, m)
-		if id := strings.TrimSpace(m.MessageID); id != "" {
-			byID[id] = idx
-		}
-		if fk := fileKeyOf(m); fk != "" {
-			byFileKey[fk] = idx
+
+	logDir := filepath.Join(root, "Log")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return root
+	}
+	_ = os.MkdirAll(filepath.Join(root, "Received Files"), 0o755)
+
+	logPath := filepath.Join(logDir, "OMLog.db3")
+	if db, err := sql.Open("sqlite", logPath+"?_pragma=busy_timeout(3000)"); err == nil {
+		db.SetMaxOpenConns(1)
+		_ = ensureOMLogMonthTable(db, "M"+time.Now().Format("200601"))
+		_ = db.Close()
+	}
+	return root
+}
+
+// ensureOMLogMonthTable creates om_starred_messages and the monthly MYYYYMM table
+// using Output Messenger's exact SQLite schema when initializing a fresh DB or new month.
+func ensureOMLogMonthTable(db *sql.DB, table string) error {
+	if !isValidMonthTable(table) {
+		return fmt.Errorf("invalid month table %q", table)
+	}
+	_, _ = db.Exec(`
+		CREATE TABLE IF NOT EXISTS [om_starred_messages] (
+			[log_id] Integer PRIMARY KEY AUTOINCREMENT Not NULL,
+			[created_time] DATETIME,
+			[user_id] Integer,
+			[type] Char(1),
+			[message_id] NVARCHAR(50),
+			[message] NTEXT,
+			[is_file] Boolean,
+			[file_name] NTEXT,
+			[file_path] NTEXT,
+			[is_groupchat] Boolean,
+			[is_chatroom] Boolean,
+			[groupchat_key] NVARCHAR(50),
+			[updated_time] DATETIME,
+			[from_name] NTEXT,
+			[is_offline] Boolean
+		)
+	`)
+	ddl := fmt.Sprintf(`
+		CREATE TABLE IF NOT EXISTS %s (
+			log_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+			created_date DATE, created_time NVARCHAR(8), user_id INTEGER, type CHAR(1),
+			from_name NVARCHAR(50), msg_format NVARCHAR(250), to_name TEXT, message_id NVARCHAR(50),
+			is_edit Boolean, message TEXT, readusers TEXT, is_unread Boolean, is_announcement Boolean,
+			filesattached TEXT, is_file Boolean, file_name TEXT, file_path TEXT, files_attached_path NTEXT,
+			file_size NVARCHAR(10), file_mode NVARCHAR(30), is_groupchat BOOLEAN, is_mail BOOLEAN,
+			subject TEXT, ccname TEXT, groupchat_key NVARCHAR(50), is_chatroom BOOLEAN,
+			is_api_notify BOOLEAN, api_color NVARCHAR(20), api_title NVARCHAR(100),
+			img_width INTEGER, img_height INTEGER, is_delivered Boolean, is_server_delivered Boolean,
+			min_file_name TEXT, is_groupchat_subject Boolean, is_rightside_notify Boolean,
+			message_read_date DATETIME, is_voicecall Boolean, is_plugin_file Boolean,
+			updated_date DATETIME, reply_message_id NVARCHAR(50), is_peer Boolean,
+			is_acknowledgement Boolean, is_acknowledged Boolean, acknowledged_users TEXT,
+			file_description TEXT, is_viewed_acknowledge Boolean, is_html Boolean,
+			seen_date DATETIME, remoteserver_id INTEGER, reacted_users TEXT,
+			is_multiple_ans Boolean, voted_users TEXT, priority NVARCHAR(5),
+			CONSTRAINT [%s_userid_messageid_date] UNIQUE([user_id], [message_id], [created_date]) ON CONFLICT REPLACE
+		)
+	`, table, table)
+	_, err := db.Exec(ddl)
+	return err
+}
+
+func openOMLogWritable(profileDir, username, table string) (*sql.DB, map[string]bool, string, error) {
+	prof := ensureOMProfileDir(profileDir, username)
+	if prof == "" {
+		return nil, nil, "", fmt.Errorf("profile dir unavailable")
+	}
+	if !isValidMonthTable(table) {
+		table = "M" + time.Now().Format("200601")
+	}
+	logPath := filepath.Join(prof, "Log", "OMLog.db3")
+	db, err := sql.Open("sqlite", logPath+"?_pragma=busy_timeout(3000)")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	db.SetMaxOpenConns(1)
+	if err := ensureOMLogMonthTable(db, table); err != nil {
+		_ = db.Close()
+		return nil, nil, "", err
+	}
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, "", err
+	}
+	avail := make(map[string]bool)
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil {
+			avail[strings.ToLower(name)] = true
 		}
 	}
-	mergeInto := func(dst *Message, lm Message) {
-		// LocalDB holds the latest Outpost-side reactions, receipts & local file path
-		if lm.ReactedUsers != dst.ReactedUsers {
-			dst.ReactedUsers = lm.ReactedUsers
-		}
-		if lm.IsDelivered {
-			dst.IsDelivered = true
-		}
-		if lm.IsServerDelivered {
-			dst.IsServerDelivered = true
-		}
-		if cleanSeenDate(lm.SeenDate) != "" && cleanSeenDate(dst.SeenDate) == "" {
-			dst.SeenDate = cleanSeenDate(lm.SeenDate)
-		}
-		if cleanSeenDate(lm.MessageReadDate) != "" && cleanSeenDate(dst.MessageReadDate) == "" {
-			dst.MessageReadDate = cleanSeenDate(lm.MessageReadDate)
-		}
-		if !lm.IsUnread {
-			dst.IsUnread = false
-		}
-		if lm.FilePath != "" && dst.FilePath == "" {
-			dst.FilePath = lm.FilePath
-		}
-		if lm.FileSize != "" && dst.FileSize == "" {
-			dst.FileSize = lm.FileSize
-		}
-		if lm.FileMode != "" && dst.FileMode == "" {
-			dst.FileMode = lm.FileMode
-		}
+	rows.Close()
+	if len(avail) == 0 {
+		_ = db.Close()
+		return nil, nil, "", fmt.Errorf("no columns in %s", table)
 	}
-	for _, lm := range localMsgs {
-		id := strings.TrimSpace(lm.MessageID)
-		if id != "" {
-			if idx, exists := byID[id]; exists {
-				mergeInto(&out[idx], lm)
-				continue
+	return db, avail, table, nil
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func upsertOMLogMessage(profileDir, username string, msg Message) {
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	db, avail, table, err := openOMLogWritable(profileDir, username, msg.Table)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+
+	msgID := strings.TrimSpace(msg.MessageID)
+	seen := cleanSeenDate(msg.SeenDate)
+	readDate := cleanSeenDate(msg.MessageReadDate)
+	if readDate == "" && seen != "" {
+		readDate = seen
+	}
+
+	if msgID != "" && avail["message_id"] {
+		var exists int
+		if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? LIMIT 1`, table), msgID).Scan(&exists); err == nil {
+			var sets []string
+			var vals []any
+			if avail["is_delivered"] && msg.IsDelivered {
+				sets = append(sets, `"is_delivered" = 1`)
 			}
-		}
-		if fk := fileKeyOf(lm); fk != "" {
-			if idx, exists := byFileKey[fk]; exists {
-				mergeInto(&out[idx], lm)
-				continue
+			if avail["is_server_delivered"] && msg.IsServerDelivered {
+				sets = append(sets, `"is_server_delivered" = 1`)
 			}
-			byFileKey[fk] = len(out)
+			if avail["seen_date"] && seen != "" {
+				sets = append(sets, `"seen_date" = ?`)
+				vals = append(vals, seen)
+			}
+			if avail["message_read_date"] && readDate != "" {
+				sets = append(sets, `"message_read_date" = ?`)
+				vals = append(vals, readDate)
+			}
+			if avail["is_unread"] && !msg.IsUnread {
+				sets = append(sets, `"is_unread" = 0`)
+			}
+			if avail["reacted_users"] && msg.ReactedUsers != "" {
+				sets = append(sets, `"reacted_users" = ?`)
+				vals = append(vals, msg.ReactedUsers)
+			}
+			if avail["file_path"] && msg.FilePath != "" {
+				sets = append(sets, `"file_path" = ?`)
+				vals = append(vals, msg.FilePath)
+			}
+			if avail["file_size"] && msg.FileSize != "" {
+				sets = append(sets, `"file_size" = ?`)
+				vals = append(vals, msg.FileSize)
+			}
+			if avail["file_mode"] && msg.FileMode != "" {
+				sets = append(sets, `"file_mode" = ?`)
+				vals = append(vals, msg.FileMode)
+			}
+			if len(sets) > 0 {
+				vals = append(vals, msgID)
+				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, table, strings.Join(sets, ", ")), vals...)
+			}
+			return
 		}
-		if id != "" {
-			byID[id] = len(out)
-		}
-		out = append(out, lm)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a := out[i].Date + " " + out[i].Time
-		b := out[j].Date + " " + out[j].Time
-		return a < b
-	})
-	return out
+
+	fileMode := strings.TrimSpace(msg.FileMode)
+	if msg.IsFile && fileMode == "" {
+		if msg.Type == "S" || msg.IsOutgoing {
+			fileMode = "file sent"
+		} else {
+			fileMode = "file received"
+		}
+	}
+	msgText := msg.Message
+	if msg.IsFile && msgText == "" {
+		msgText = msg.FileName
+	}
+	candidates := []struct {
+		col string
+		val any
+	}{
+		{"created_date", msg.Date},
+		{"created_time", msg.Time},
+		{"user_id", msg.UserID},
+		{"type", msg.Type},
+		{"from_name", msg.From},
+		{"to_name", msg.To},
+		{"message_id", msgID},
+		{"reply_message_id", msg.ReplyMessageID},
+		{"message", msgText},
+		{"groupchat_key", msg.GroupChatKey},
+		{"is_chatroom", boolToInt(msg.IsChatroom)},
+		{"is_groupchat", boolToInt(msg.IsGroupchat)},
+		{"is_unread", boolToInt(msg.IsUnread)},
+		{"is_file", boolToInt(msg.IsFile)},
+		{"file_name", msg.FileName},
+		{"file_path", msg.FilePath},
+		{"file_size", msg.FileSize},
+		{"file_mode", fileMode},
+		{"is_delivered", boolToInt(msg.IsDelivered)},
+		{"is_server_delivered", boolToInt(msg.IsServerDelivered)},
+		{"seen_date", seen},
+		{"message_read_date", readDate},
+		{"reacted_users", msg.ReactedUsers},
+	}
+	var cols, phs []string
+	var vals []any
+	for _, c := range candidates {
+		if avail[c.col] {
+			cols = append(cols, `"`+c.col+`"`)
+			phs = append(phs, "?")
+			vals = append(vals, c.val)
+		}
+	}
+	if len(cols) == 0 {
+		return
+	}
+	_, _ = db.Exec(fmt.Sprintf(`INSERT INTO "%s" (%s) VALUES (%s)`, table, strings.Join(cols, ","), strings.Join(phs, ",")), vals...)
+}
+
+func updateOMLogReceipt(profileDir, username, table, msgID string, delivered, serverDelivered bool, seenDate string) {
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if !avail["message_id"] {
+		return
+	}
+	var sets []string
+	var vals []any
+	if delivered && avail["is_delivered"] {
+		sets = append(sets, `"is_delivered" = 1`)
+	}
+	if serverDelivered && avail["is_server_delivered"] {
+		sets = append(sets, `"is_server_delivered" = 1`)
+	}
+	seen := cleanSeenDate(seenDate)
+	if seen != "" {
+		if avail["seen_date"] {
+			sets = append(sets, `"seen_date" = ?`)
+			vals = append(vals, seen)
+		}
+		if avail["message_read_date"] {
+			sets = append(sets, `"message_read_date" = ?`)
+			vals = append(vals, seen)
+		}
+	}
+	if len(sets) == 0 {
+		return
+	}
+	vals = append(vals, msgID)
+	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, tbl, strings.Join(sets, ", ")), vals...)
+}
+
+func updateOMLogReaction(profileDir, username, table, msgID, reactedUsers string) {
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if !avail["message_id"] || !avail["reacted_users"] {
+		return
+	}
+	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "reacted_users" = ? WHERE message_id = ?`, tbl), reactedUsers, msgID)
+}
+
+func updateOMLogRead(profileDir, username, table, msgID string) {
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if !avail["message_id"] || !avail["is_unread"] {
+		return
+	}
+	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "is_unread" = 0 WHERE message_id = ?`, tbl), msgID)
 }
