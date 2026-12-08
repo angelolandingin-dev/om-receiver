@@ -39,11 +39,14 @@ Section "Install"
   nsExec::ExecToStack 'taskkill /F /IM ${APP_EXE}'
   Pop $0
   Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM Outpost-windows-amd64.exe'
+  Pop $0
+  Pop $1
   nsExec::ExecToStack 'taskkill /F /IM om-receiver-windows-amd64.exe'
   Pop $0
   Pop $1
 
-  File "/oname=${APP_EXE}" "..\dist\om-receiver-windows-amd64.exe"
+  File "/oname=${APP_EXE}" "..\dist\Outpost-windows-amd64.exe"
   File "..\assets\outpost.ico"
 
   ; Remove legacy pre-v0.9.0 Outpost history.db cache files (OMLog.db3 is now the sole DB)
