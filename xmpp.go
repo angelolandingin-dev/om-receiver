@@ -1146,9 +1146,9 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 		return "", fmt.Errorf("SOCKS5 auth failed (%v)", err)
 	}
 
-	// SOCKS5 CONNECT with DST.ADDR = SHA1(sid + initiatorJID + targetJID)
-	sum := sha1.Sum([]byte(sid + c.myJID + targetJID))
-	dstHash := hex.EncodeToString(sum[:])
+	// SOCKS5 CONNECT with DST.ADDR = initHash (the exact FileTransfer._hash sent in the SI offer,
+	// which Output Messenger uses on both sender & receiver SOCKS5 proxy connections)
+	dstHash := initHash
 	req := make([]byte, 0, 7+len(dstHash))
 	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(dstHash)))
 	req = append(req, []byte(dstHash)...)
@@ -1173,29 +1173,8 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 		_, _ = io.ReadFull(sock, make([]byte, 18))
 	}
 
-	// 4. XEP-0065 ActivateBytestream so the SOCKS5 proxy bridges initiator & target sockets
-	proxyJID := streamerJID
-	if bsResp.Query != nil && bsResp.Query.StreamHostUsed != nil && strings.TrimSpace(bsResp.Query.StreamHostUsed.JID) != "" {
-		proxyJID = strings.TrimSpace(bsResp.Query.StreamHostUsed.JID)
-	}
-	actID := "act_" + generateHexID(4)
-	actStanza := fmt.Sprintf(
-		`<iq id='%s' type='set' to='%s' from='%s'>`+
-			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'>`+
-			`<activate>%s</activate>`+
-			`</query></iq>`,
-		xmlEscape(actID), xmlEscape(proxyJID), xmlEscape(c.myJID),
-		xmlEscape(sid), xmlEscape(targetJID),
-	)
-	actResp, err := c.sendIQAndWait(actID, actStanza, 15*time.Second)
-	if err != nil {
-		return "", fmt.Errorf("bytestream activation failed: %w", err)
-	}
-	if actResp.Type == "error" {
-		return "", errors.New("streamhost rejected bytestream activation")
-	}
-
-	// 5. Stream file bytes now that proxy has bridged both sockets
+	// 4. Stream file bytes immediately after SOCKS5 connect (verified in OM.File.dll:
+	// FileTransfer.ActivateBytestream starts FileTransfer.SendFile directly without an <activate> IQ)
 	f, err := os.Open(filePath)
 	if err != nil {
 		return "", err
