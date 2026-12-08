@@ -1077,9 +1077,7 @@ func mirrorFileMessageToOMLog(profileDir string, msg Message) {
 	if !msg.IsFile || strings.TrimSpace(msg.Table) == "" {
 		return
 	}
-	if strings.TrimSpace(profileDir) == "" {
-		profileDir = detectDefaultProfileDir()
-	}
+	profileDir = resolveProfileDir(profileDir)
 	if profileDir == "" {
 		return
 	}
