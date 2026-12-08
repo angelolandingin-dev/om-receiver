@@ -3942,6 +3942,43 @@
       applyAppearance(state.draftConfig);
     };
 
+    if ($("insertCssTemplateBtn")) {
+      $("insertCssTemplateBtn").onclick = () => {
+        if (!state.draftConfig) return;
+        const tpl = [
+          "/* Outpost Custom CSS Starter — uncomment any line to customize */",
+          ":root {",
+          "  /* --bg-canvas: #12141a; */",
+          "  /* --bg-sidebar: #0e1015; */",
+          "  /* --bg-rail: #090a0d; */",
+          "  /* --bubble-in: #1a1d26; */",
+          "  /* --bubble-out: rgba(99, 140, 255, 0.22); */",
+          "  /* --text-1: #eef1f7; */",
+          "  /* --accent: #638cff; */",
+          "}",
+          "",
+          "/* Example: Chat wallpaper */",
+          "/* .timeline { background-image: url('https://...'); background-size: cover; } */",
+          "",
+          "/* Example: Solid accent outgoing bubbles */",
+          "/* .msg-group.outgoing .bubble { background: var(--accent); color: #fff; } */",
+        ].join("\n");
+        const cur = ($("customCssInput").value || "").trim();
+        const next = cur ? cur + "\n\n" + tpl : tpl;
+        $("customCssInput").value = next;
+        state.draftConfig.customCss = next;
+        applyAppearance(state.draftConfig);
+        showToast("Inserted CSS starter template", "success", 2000);
+      };
+    }
+
+    if ($("openCssGuideBtn")) {
+      $("openCssGuideBtn").onclick = () => {
+        const base = (state.status && state.status.repoUrl) || "https://github.com/angelolandingin-dev/outpost";
+        api()?.OpenExternalURL(`${base.replace(/\/+$/, "")}/blob/main/THEMING.md`);
+      };
+    }
+
     $("exportThemeBtn").onclick = () => {
       if (!state.draftConfig) return;
       const { theme, accent, outgoingColor, chatPattern, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss } = state.draftConfig;
