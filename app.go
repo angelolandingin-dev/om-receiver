@@ -1278,6 +1278,7 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	if a.ctx != nil {
 		runtime.WindowSetAlwaysOnTop(a.ctx, cfg.AlwaysOnTop)
 	}
+	SetWindowsAutoStart(cfg.AutoStart)
 	a.PreviewAppIcon(cfg.Theme, cfg.Accent)
 	if err := saveConfigFile(cfg); err != nil {
 		return cfg, err

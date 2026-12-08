@@ -121,6 +121,7 @@
       customCss: "",
       alwaysOnTop: false,
       closeToTray: true,
+      autoStart: false,
       desktopNotifications: true,
       notificationPreview: true,
       peopleOnlineOnly: true,
@@ -2610,6 +2611,7 @@
     $("desktopNotifToggle").checked = cfg.desktopNotifications !== false;
     $("notifPreviewToggle").checked = cfg.notificationPreview !== false;
     $("closeToTrayToggle").checked = cfg.closeToTray !== false;
+    $("autoStartToggle").checked = Boolean(cfg.autoStart);
     $("inlineImagesToggle").checked = Boolean(cfg.showInlineImages);
     $("alwaysOnTopToggle").checked = Boolean(cfg.alwaysOnTop);
     $("soundSettingToggle").checked = Boolean(cfg.soundEnabled);
@@ -3873,6 +3875,7 @@
       state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
       state.draftConfig.notificationPreview = $("notifPreviewToggle").checked;
       state.draftConfig.closeToTray = $("closeToTrayToggle").checked;
+      state.draftConfig.autoStart = $("autoStartToggle").checked;
       state.draftConfig.alwaysOnTop = $("alwaysOnTopToggle").checked;
       state.draftConfig.showInlineImages = $("inlineImagesToggle").checked;
       state.draftConfig.soundEnabled = $("soundSettingToggle").checked;

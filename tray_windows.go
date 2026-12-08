@@ -171,6 +171,11 @@ var (
 	modGdi32                    = syscall.NewLazyDLL("gdi32.dll")
 	modShell32                  = syscall.NewLazyDLL("shell32.dll")
 	modKernel32                 = syscall.NewLazyDLL("kernel32.dll")
+	modAdvapi32                 = syscall.NewLazyDLL("advapi32.dll")
+	procRegOpenKeyExW           = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegSetValueExW          = modAdvapi32.NewProc("RegSetValueExW")
+	procRegDeleteValueW         = modAdvapi32.NewProc("RegDeleteValueW")
+	procRegCloseKey             = modAdvapi32.NewProc("RegCloseKey")
 	procRegisterClassExW        = modUser32.NewProc("RegisterClassExW")
 	procRegisterWindowMessageW  = modUser32.NewProc("RegisterWindowMessageW")
 	procCreateWindowExW         = modUser32.NewProc("CreateWindowExW")
@@ -1306,4 +1311,47 @@ func ReleaseSingleInstance() {
 		procCloseHandle.Call(singleInstanceHandle)
 		singleInstanceHandle = 0
 	}
+}
+
+func SetWindowsAutoStart(enabled bool) {
+	const (
+		hkeyCurrentUser = uintptr(0x80000001)
+		keySetValue     = uintptr(0x0002)
+		regSZ           = uintptr(1)
+	)
+	subKey, err := syscall.UTF16PtrFromString(`Software\Microsoft\Windows\CurrentVersion\Run`)
+	if err != nil {
+		return
+	}
+	var hKey uintptr
+	r, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subKey)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey)))
+	if r != 0 {
+		return
+	}
+	defer procRegCloseKey.Call(hKey)
+
+	valName, err := syscall.UTF16PtrFromString("Outpost")
+	if err != nil {
+		return
+	}
+	if !enabled {
+		procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(valName)))
+		return
+	}
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		return
+	}
+	cmdLine, err := syscall.UTF16FromString(`"` + exePath + `"`)
+	if err != nil || len(cmdLine) == 0 {
+		return
+	}
+	procRegSetValueExW.Call(
+		hKey,
+		uintptr(unsafe.Pointer(valName)),
+		0,
+		regSZ,
+		uintptr(unsafe.Pointer(&cmdLine[0])),
+		uintptr(len(cmdLine)*2),
+	)
 }

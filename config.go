@@ -29,6 +29,7 @@ type AppConfig struct {
 	CustomCSS        string   `json:"customCss"`
 	AlwaysOnTop          bool     `json:"alwaysOnTop"`
 	CloseToTray          bool     `json:"closeToTray"`
+	AutoStart            bool     `json:"autoStart"`
 	DesktopNotifications bool     `json:"desktopNotifications"`
 	NotificationPreview  bool     `json:"notificationPreview"`
 	PeopleOnlineOnly     bool     `json:"peopleOnlineOnly"`

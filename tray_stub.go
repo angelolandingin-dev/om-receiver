@@ -17,3 +17,4 @@ func BringAppWindowToFront(windowTitle string)                                  
 func AcquireSingleInstance(windowTitle string, waitForUpdate bool) bool           { return true }
 func ReleaseSingleInstance()                                                      {}
 func InitWindowsAppIdentity()                                                     {}
+func SetWindowsAutoStart(enabled bool)                                            {}
