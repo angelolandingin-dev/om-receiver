@@ -1104,9 +1104,10 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		}
 		msgID, err := client.SendFile(toJID, clean, isRoom)
 		if err != nil {
+			a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), "", isRoom, selfName, "failed")
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
-		a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), msgID, isRoom, selfName)
+		a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), msgID, isRoom, selfName, "file sent")
 		return SendResult{OK: true, Detail: "Sent " + filepath.Base(clean), Method: "xmpp-bytestreams"}, nil
 	}
 
@@ -1173,8 +1174,9 @@ func formatByteSize(n int64) string {
 	}
 }
 
-func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64, msgID string, isRoom bool, selfName string) {
+func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64, msgID string, isRoom bool, selfName string, fileMode string) {
 	now := time.Now()
+	failed := strings.EqualFold(strings.TrimSpace(fileMode), "failed")
 	msg := Message{
 		Table:             "M" + now.Format("200601"),
 		LogID:             now.UnixNano(),
@@ -1191,8 +1193,9 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 		FileName:          filepath.Base(filePath),
 		FilePath:          filePath,
 		FileSize:          formatByteSize(size),
+		FileMode:          fileMode,
 		MessageID:         msgID,
-		IsServerDelivered: true,
+		IsServerDelivered: !failed,
 	}
 	if isRoom {
 		msg.Room = targetName

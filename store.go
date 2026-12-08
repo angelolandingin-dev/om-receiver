@@ -104,6 +104,7 @@ type Message struct {
 	FileName          string `json:"fileName"`
 	FilePath          string `json:"filePath"`
 	FileSize          string `json:"fileSize"`
+	FileMode          string `json:"fileMode"`
 	FileDescription   string `json:"fileDescription"`
 	FilesAttached     string `json:"filesAttached"`
 	FilesAttachedPath string `json:"filesAttachedPath"`
@@ -663,6 +664,7 @@ func buildSelectMessageCols(db *sql.DB, tableName string) string {
 		txtCol("file_name", ""),
 		txtCol("file_path", ""),
 		txtCol("file_size", ""),
+		txtCol("file_mode", ""),
 		txtCol("file_description", ""),
 		txtCol("filesattached", ""),
 		txtCol("files_attached_path", ""),
@@ -707,6 +709,7 @@ const selectMessageCols = `
 	CAST(COALESCE(file_name, '') AS TEXT),
 	CAST(COALESCE(file_path, '') AS TEXT),
 	CAST(COALESCE(file_size, '') AS TEXT),
+	CAST(COALESCE(file_mode, '') AS TEXT),
 	CAST(COALESCE(file_description, '') AS TEXT),
 	CAST(COALESCE(filesattached, '') AS TEXT),
 	CAST(COALESCE(files_attached_path, '') AS TEXT)
@@ -863,6 +866,22 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 	m.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(peer))
 }
 
+func cleanSeenDate(s string) string {
+	v := strings.TrimSpace(s)
+	if v == "" {
+		return ""
+	}
+	lower := strings.ToLower(v)
+	if lower == "null" || lower == "0" ||
+		strings.HasPrefix(v, "1900-01-01") ||
+		strings.HasPrefix(v, "0001-01-01") ||
+		strings.HasPrefix(v, "0000-00-00") ||
+		strings.HasPrefix(v, "1970-01-01") {
+		return ""
+	}
+	return v
+}
+
 func scanMessagesRaw(rows *sql.Rows, tableName string, starredIDs map[string]bool) ([]Message, error) {
 	var out []Message
 	for rows.Next() {
@@ -909,6 +928,7 @@ func scanMessagesRaw(rows *sql.Rows, tableName string, starredIDs map[string]boo
 			&m.FileName,
 			&m.FilePath,
 			&m.FileSize,
+			&m.FileMode,
 			&m.FileDescription,
 			&m.FilesAttached,
 			&m.FilesAttachedPath,
@@ -928,6 +948,9 @@ func scanMessagesRaw(rows *sql.Rows, tableName string, starredIDs map[string]boo
 		m.IsVoiceCall = toBool(isVoice)
 		m.IsDelivered = toBool(isDel)
 		m.IsServerDelivered = toBool(isSrvDel)
+		m.SeenDate = cleanSeenDate(m.SeenDate)
+		m.MessageReadDate = cleanSeenDate(m.MessageReadDate)
+		m.FileMode = strings.TrimSpace(m.FileMode)
 		m.IsAcknowledgement = toBool(isAckReq)
 		m.IsAcknowledged = toBool(isAcked)
 		m.IsMultipleAns = toBool(isMultiAns)
@@ -1129,13 +1152,25 @@ func mirrorFileMessageToOMLog(profileDir string, msg Message) {
 		}
 	}
 
-	fileMode := "file received"
-	if msg.Type == "S" || msg.IsOutgoing {
-		fileMode = "file sent"
+	fileMode := strings.TrimSpace(msg.FileMode)
+	if fileMode == "" {
+		if msg.Type == "S" || msg.IsOutgoing {
+			fileMode = "file sent"
+		} else {
+			fileMode = "file received"
+		}
 	}
 	isRoomVal := 0
 	if msg.IsChatroom {
 		isRoomVal = 1
+	}
+	isDelVal := 0
+	if msg.IsDelivered || (!msg.IsOutgoing && msg.Type != "S") {
+		isDelVal = 1
+	}
+	isSrvDelVal := 0
+	if msg.IsServerDelivered {
+		isSrvDelVal = 1
 	}
 	candidates := []struct {
 		col string
@@ -1156,8 +1191,8 @@ func mirrorFileMessageToOMLog(profileDir string, msg Message) {
 		{"file_path", msg.FilePath},
 		{"file_size", msg.FileSize},
 		{"file_mode", fileMode},
-		{"is_delivered", 1},
-		{"is_server_delivered", 1},
+		{"is_delivered", isDelVal},
+		{"is_server_delivered", isSrvDelVal},
 	}
 	var cols []string
 	var phs []string

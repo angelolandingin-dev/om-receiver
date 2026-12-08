@@ -114,6 +114,8 @@ func (s *LocalHistoryStore) LoadAll() []Message {
 		if rows.Scan(&raw) == nil {
 			var m Message
 			if json.Unmarshal([]byte(raw), &m) == nil {
+				m.SeenDate = cleanSeenDate(m.SeenDate)
+				m.MessageReadDate = cleanSeenDate(m.MessageReadDate)
 				out = append(out, m)
 			}
 		}
@@ -159,8 +161,11 @@ func mergeMessages(omMsgs []Message, localMsgs []Message) []Message {
 		if lm.IsServerDelivered {
 			dst.IsServerDelivered = true
 		}
-		if lm.SeenDate != "" && dst.SeenDate == "" {
-			dst.SeenDate = lm.SeenDate
+		if cleanSeenDate(lm.SeenDate) != "" && cleanSeenDate(dst.SeenDate) == "" {
+			dst.SeenDate = cleanSeenDate(lm.SeenDate)
+		}
+		if cleanSeenDate(lm.MessageReadDate) != "" && cleanSeenDate(dst.MessageReadDate) == "" {
+			dst.MessageReadDate = cleanSeenDate(lm.MessageReadDate)
 		}
 		if !lm.IsUnread {
 			dst.IsUnread = false
@@ -170,6 +175,9 @@ func mergeMessages(omMsgs []Message, localMsgs []Message) []Message {
 		}
 		if lm.FileSize != "" && dst.FileSize == "" {
 			dst.FileSize = lm.FileSize
+		}
+		if lm.FileMode != "" && dst.FileMode == "" {
+			dst.FileMode = lm.FileMode
 		}
 	}
 	for _, lm := range localMsgs {

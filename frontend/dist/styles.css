@@ -2123,7 +2123,38 @@ html[data-style="thread"] .msg-group:hover {
   border-radius: 10px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
-  max-width: 320px;
+  max-width: 340px;
+}
+
+.attach-card.failed {
+  border-color: color-mix(in srgb, var(--red) 42%, var(--border));
+  background: color-mix(in srgb, var(--red) 6%, var(--bg-surface));
+}
+
+.attach-status.failed,
+.insp-file-status.failed {
+  color: var(--red);
+  font-weight: 650;
+}
+
+.attach-status.pending,
+.insp-file-status.pending {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.attach-btn.retry {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+}
+
+.attach-btn.retry:hover {
+  background: color-mix(in srgb, var(--red) 14%, var(--bg-elevated));
+  border-color: var(--red);
+}
+
+.inspector-file-row.failed {
+  border-color: color-mix(in srgb, var(--red) 35%, var(--border));
 }
 
 .attach-icon {

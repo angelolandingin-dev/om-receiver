@@ -1682,6 +1682,50 @@
     return { svg: icons.file, color: "#94a3b8", label };
   }
 
+  function normalizeSeenDate(val) {
+    const s = String(val || "").trim();
+    if (!s) return "";
+    const lower = s.toLowerCase();
+    if (
+      lower === "null" ||
+      lower === "0" ||
+      s.startsWith("1900-01-01") ||
+      s.startsWith("0001-01-01") ||
+      s.startsWith("0000-00-00") ||
+      s.startsWith("1970-01-01")
+    ) {
+      return "";
+    }
+    return s;
+  }
+
+  function getFileTransferStatus(m) {
+    const mode = String((m && m.fileMode) || "").trim().toLowerCase();
+    if (!mode || mode === "file sent" || mode === "file received" || mode === "sent" || mode === "received") {
+      return { state: "ok", label: "" };
+    }
+    if (mode === "timeout" || mode === "timed out") {
+      return { state: "failed", label: "Timed out" };
+    }
+    if (mode === "cancelled" || mode === "canceled") {
+      return { state: "failed", label: "Cancelled" };
+    }
+    if (mode === "rejected") {
+      return { state: "failed", label: "Rejected" };
+    }
+    if (mode === "failed" || mode === "error") {
+      return { state: "failed", label: "Failed" };
+    }
+    if (mode === "pending") {
+      const ts = m && m.date ? Date.parse(`${m.date}T${(m.time || "00:00:00").slice(0, 8)}`) : NaN;
+      if (!isNaN(ts) && Date.now() - ts < 120000) {
+        return { state: "pending", label: "Sending…" };
+      }
+      return { state: "failed", label: "Failed" };
+    }
+    return { state: "ok", label: "" };
+  }
+
   function parseByteSize(str) {
     if (!str) return 0;
     const m = String(str).trim().match(/^([\d.]+)\s*(B|KB|MB|GB|TB)?$/i);
@@ -1875,16 +1919,20 @@
             const fname = cleanDisplayFileName(rawName);
             const sub = [f.fileSize, formatShortStamp(f.date, f.time)].filter(Boolean).join(" · ");
             const ft = getFileTypeIconMeta(fname);
+            const fStatus = getFileTransferStatus(f);
+            const statusSpan = fStatus.label
+              ? ` · <span class="insp-file-status ${fStatus.state}">${esc(fStatus.label)}</span>`
+              : "";
             const msgKey = `${f.table}:${f.logId}`;
             return `
-              <div class="inspector-file-row ${f.filePath ? "" : "no-path"}" ${f.filePath ? `data-insp-open="${esc(f.filePath)}"` : ""} data-insp-file-name="${esc(fname)}" data-insp-msg-key="${esc(msgKey)}" title="${esc(fname)}${f.filePath ? " — click to open, right-click for options" : ""}">
+              <div class="inspector-file-row ${f.filePath ? "" : "no-path"} ${fStatus.state === "failed" ? "failed" : ""}" ${f.filePath ? `data-insp-open="${esc(f.filePath)}"` : ""} data-insp-file-name="${esc(fname)}" data-insp-msg-key="${esc(msgKey)}" title="${esc(fname)}${f.filePath ? " — click to open, right-click for options" : ""}">
                 <div class="insp-file-icon" style="--ft-color:${ft.color}">
                   ${ft.svg}
                   ${ft.label ? `<span class="insp-file-ext">${esc(ft.label)}</span>` : ""}
                 </div>
                 <div class="insp-file-meta">
                   <span class="inspector-file-name">${esc(fname)}</span>
-                  <small>${esc(sub || "Attachment")}</small>
+                  <small>${esc(sub || "Attachment")}${statusSpan}</small>
                 </div>
                 ${f.filePath ? `<div class="insp-row-actions"><button class="insp-row-icon-btn" data-insp-reveal="${esc(f.filePath)}" title="Show in folder" aria-label="Show in folder"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div>` : ""}
               </div>`;
@@ -2127,7 +2175,7 @@
     let receiptCls = "";
     let statusSubHtml = "";
     if (m.isOutgoing) {
-      const seenRaw = m.seenDate || m.messageReadDate || "";
+      const seenRaw = normalizeSeenDate(m.seenDate) || normalizeSeenDate(m.messageReadDate);
       const nextSameOutgoing =
         next &&
         next.isOutgoing &&
@@ -2228,13 +2276,23 @@
             <img class="img-preview" data-img-path="${esc(m.filePath)}" alt="${esc(fname)}" />
           </div>`;
       }
+      const fStatus = getFileTransferStatus(m);
+      const subParts = [m.fileSize || (fStatus.state === "ok" ? "Local attachment" : "")].filter(Boolean);
+      const statusHtml = fStatus.label
+        ? `<span class="attach-status ${fStatus.state}">${esc(fStatus.label)}</span>`
+        : "";
+      const subHtml = [subParts.length ? esc(subParts.join(" · ")) : "", statusHtml].filter(Boolean).join(" · ");
+      const retryBtn = fStatus.state === "failed" && m.isOutgoing && m.filePath
+        ? `<button class="attach-btn retry" data-retry-file="${esc(m.filePath)}">Retry</button>`
+        : "";
       fileHtml += `
-        <div class="attach-card">
+        <div class="attach-card ${fStatus.state !== "ok" ? fStatus.state : ""}">
           <div class="attach-icon">${ICONS.file}</div>
           <div class="attach-info">
             <span class="attach-name" title="${esc(fname)}">${esc(fname)}</span>
-            <span class="attach-sub">${esc(m.fileSize || "Local attachment")}</span>
+            <span class="attach-sub">${subHtml || "Attachment"}</span>
           </div>
+          ${retryBtn}
           ${m.filePath ? `<button class="attach-btn" data-open-file="${esc(m.filePath)}">Open</button><button class="attach-btn" data-reveal-file="${esc(m.filePath)}">Show</button>` : ""}
         </div>`;
       if (m.filePath && isMarkdownPath(fname || m.filePath)) {
@@ -3529,6 +3587,32 @@
         return;
       }
 
+      const retryBtn = e.target.closest("[data-retry-file]");
+      if (retryBtn) {
+        const fp = retryBtn.dataset.retryFile;
+        const cur = getActiveConversationObj();
+        if (fp && cur) {
+          retryBtn.disabled = true;
+          retryBtn.textContent = "Retrying…";
+          api()?.SendMessage({
+            targetName: cur.title,
+            targetKey: cur.chatKey || "",
+            isRoom: !!cur.isRoom,
+            mode: "file",
+            filePath: fp,
+          }).then((res) => {
+            if (res && res.ok) showToast(res.detail || "File sent", "success", 2200);
+            else showToast((res && res.detail) || "Retry failed", "error", 3500);
+          }).catch((err) => {
+            showToast(String(err), "error", 3500);
+          }).finally(() => {
+            retryBtn.disabled = false;
+            retryBtn.textContent = "Retry";
+          });
+        }
+        return;
+      }
+
       const openFileBtn = e.target.closest("[data-open-file]");
       if (openFileBtn) {
         api()?.OpenFile(openFileBtn.dataset.openFile).catch((err) => showToast(String(err), "error", 3500));
@@ -4692,15 +4776,16 @@
       const bub = rowEl.querySelector(".bubble");
       if (bub) {
         bub.classList.remove("receipt-sending", "receipt-sent", "receipt-delivered", "receipt-seen");
-        if (msg.seenDate || msg.messageReadDate) bub.classList.add("receipt-seen");
+        const liveSeen = normalizeSeenDate(msg.seenDate) || normalizeSeenDate(msg.messageReadDate);
+        if (liveSeen) bub.classList.add("receipt-seen");
         else if (msg.isDelivered) bub.classList.add("receipt-delivered");
         else if (msg.isServerDelivered) bub.classList.add("receipt-sent");
         else bub.classList.add("receipt-sending");
       }
       const sub = rowEl.querySelector(".msg-status-sub");
       if (sub) {
-        if (msg.seenDate || msg.messageReadDate) {
-          const seenRaw = msg.seenDate || msg.messageReadDate;
+        const seenRaw = normalizeSeenDate(msg.seenDate) || normalizeSeenDate(msg.messageReadDate);
+        if (seenRaw) {
           const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
           const seenLabel = /^00:00(:00)?$/.test(timePart.trim()) ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
           let peerMiniAv = `<span class="st-pill-dot"></span>`;
