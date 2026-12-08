@@ -16,6 +16,7 @@ import (
 
 type AuthState struct {
 	Authenticated bool   `json:"authenticated"`
+	AutoLoggingIn bool   `json:"autoLoggingIn"`
 	Host          string `json:"host"`
 	Port          int    `json:"port"`
 	Username      string `json:"username"`
@@ -148,14 +149,71 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}()
 
-	// Attempt automatic sign-in if saved credentials exist
+	// Attempt automatic sign-in with retry backoff if saved credentials exist
 	if a.config.RememberLogin && a.config.ServerHost != "" && a.config.Username != "" && a.config.SavedPassword != "" {
-		go func() {
-			_, _ = a.Login(a.config.ServerHost, a.config.ServerPort, a.config.Username, a.config.SavedPassword, true)
-		}()
+		a.mu.Lock()
+		a.auth.AutoLoggingIn = true
+		host, port, user, pass := a.config.ServerHost, a.config.ServerPort, a.config.Username, a.config.SavedPassword
+		a.mu.Unlock()
+		go a.autoLoginLoop(host, port, user, pass)
 	}
 
 	go a.updateLoop()
+}
+
+func isPermanentAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not-authorized") ||
+		strings.Contains(msg, "invalid") ||
+		strings.Contains(msg, "incorrect") ||
+		strings.Contains(msg, "wrong password") ||
+		strings.Contains(msg, "credentials") ||
+		strings.Contains(msg, "forbidden")
+}
+
+func (a *App) autoLoginLoop(host string, port int, username, password string) {
+	delays := []time.Duration{0, 2 * time.Second, 4 * time.Second, 6 * time.Second, 10 * time.Second, 15 * time.Second}
+	for i, d := range delays {
+		if d > 0 {
+			select {
+			case <-a.stopCh:
+				return
+			case <-time.After(d):
+			}
+		}
+		a.mu.RLock()
+		stop := a.quitting || a.auth.Authenticated || !a.config.RememberLogin || a.config.SavedPassword == ""
+		a.mu.RUnlock()
+		if stop {
+			return
+		}
+		_, err := a.Login(host, port, username, password, true)
+		if err == nil {
+			return
+		}
+		if isPermanentAuthError(err) || i == len(delays)-1 {
+			a.mu.Lock()
+			a.auth.AutoLoggingIn = false
+			authCopy := a.auth
+			a.mu.Unlock()
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "om:auth", authCopy)
+			}
+			return
+		}
+		// Keep AutoLoggingIn = true during transient network retries so UI doesn't flash a dead login prompt
+		a.mu.Lock()
+		a.auth.AutoLoggingIn = true
+		a.auth.Error = fmt.Sprintf("Connecting to %s… (retry %d/%d)", host, i+2, len(delays))
+		authCopy := a.auth
+		a.mu.Unlock()
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "om:auth", authCopy)
+		}
+	}
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
@@ -388,6 +446,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 
 	a.auth = AuthState{
 		Authenticated: true,
+		AutoLoggingIn: false,
 		Host:          host,
 		Port:          port,
 		Username:      username,

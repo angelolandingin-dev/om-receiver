@@ -1141,17 +1141,27 @@
       if (a.port && !$("loginPort").value) $("loginPort").value = String(a.port);
       if (a.username && !$("loginUser").value) $("loginUser").value = a.username;
       $("loginRemember").checked = a.remember !== false;
+      const submitBtn = $("loginSubmitBtn");
+      if (submitBtn) {
+        submitBtn.disabled = Boolean(a.autoLoggingIn);
+        submitBtn.textContent = a.autoLoggingIn ? "Signing in…" : "Sign In";
+      }
       if (a.error) {
         $("loginError").textContent = a.error;
+        $("loginError").classList.remove("hidden");
+      } else if (a.autoLoggingIn) {
+        $("loginError").textContent = "Signing in automatically with saved credentials…";
         $("loginError").classList.remove("hidden");
       } else {
         $("loginError").classList.add("hidden");
       }
-      setTimeout(() => {
-        if (!$("loginHost").value) $("loginHost").focus();
-        else if (!$("loginUser").value) $("loginUser").focus();
-        else $("loginPass").focus();
-      }, 30);
+      if (!a.autoLoggingIn) {
+        setTimeout(() => {
+          if (!$("loginHost").value) $("loginHost").focus();
+          else if (!$("loginUser").value) $("loginUser").focus();
+          else $("loginPass").focus();
+        }, 30);
+      }
     } else {
       $("settingsAccountTitle").textContent = a.displayName || a.username || "Signed in";
       $("settingsAccountSub").textContent = `${a.myJid || a.username} · ${a.host}:${a.port || 14121}`;
@@ -3987,8 +3997,12 @@
 
     window.runtime.EventsOn("om:auth", (auth) => {
       if (!auth) return;
+      const wasAuthed = Boolean(state.auth && state.auth.authenticated);
       state.auth = auth;
       renderAuthView();
+      if (!wasAuthed && auth.authenticated && !state.messages.length) {
+        api()?.GetBootstrap?.().then((d) => hydrate(d, true)).catch(() => {});
+      }
     });
 
     window.runtime.EventsOn("om:reaction", (ev) => {
