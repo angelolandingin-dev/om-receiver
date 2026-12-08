@@ -1173,7 +1173,29 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 		_, _ = io.ReadFull(sock, make([]byte, 18))
 	}
 
-	// 4. Stream file bytes immediately after SOCKS5 connect (OM server does not use XEP-0065 <activate> IQ)
+	// 4. XEP-0065 ActivateBytestream so the SOCKS5 proxy bridges initiator & target sockets
+	proxyJID := streamerJID
+	if bsResp.Query != nil && bsResp.Query.StreamHostUsed != nil && strings.TrimSpace(bsResp.Query.StreamHostUsed.JID) != "" {
+		proxyJID = strings.TrimSpace(bsResp.Query.StreamHostUsed.JID)
+	}
+	actID := "act_" + generateHexID(4)
+	actStanza := fmt.Sprintf(
+		`<iq id='%s' type='set' to='%s' from='%s'>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'>`+
+			`<activate>%s</activate>`+
+			`</query></iq>`,
+		xmlEscape(actID), xmlEscape(proxyJID), xmlEscape(c.myJID),
+		xmlEscape(sid), xmlEscape(targetJID),
+	)
+	actResp, err := c.sendIQAndWait(actID, actStanza, 15*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("bytestream activation failed: %w", err)
+	}
+	if actResp.Type == "error" {
+		return "", errors.New("streamhost rejected bytestream activation")
+	}
+
+	// 5. Stream file bytes now that proxy has bridged both sockets
 	f, err := os.Open(filePath)
 	if err != nil {
 		return "", err
