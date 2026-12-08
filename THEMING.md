@@ -56,10 +56,13 @@ Override any of these variables inside `:root { ... }` in **Settings → Account
 ## 3. Copy-Paste Custom CSS Recipes
 
 ### Wallpaper Background Behind Chat
+> **Tip:** You can also pick any local image directly under **Settings → Appearance → Chat wallpaper** with a built-in dim slider — no CSS required.
+
+If you prefer Custom CSS, both `https://` URLs and local Windows paths (`C:\...`) are supported (`v0.8.5+` automatically resolves local paths):
 ```css
 .timeline {
-  background-image: linear-gradient(rgba(12, 14, 20, 0.72), rgba(12, 14, 20, 0.72)),
-    url("https://images.unsplash.com/photo-1519681393784-d120267933ba?w=1600");
+  background-image: linear-gradient(rgba(12, 14, 20, 0.65), rgba(12, 14, 20, 0.65)),
+    url("C:\Users\you\Pictures\wallpaper.jpg");
   background-size: cover;
   background-position: center;
 }
@@ -94,6 +97,8 @@ Click **Copy Theme JSON** in **Settings → Account & Advanced** to export your 
   "accent": "#cba6f7",
   "outgoingColor": "",
   "chatPattern": "dots",
+  "chatWallpaper": "",
+  "wallpaperDim": 55,
   "fontFamily": "sans",
   "chatStyle": "bubbles",
   "density": "comfortable",
@@ -117,3 +122,5 @@ Click **Copy Theme JSON** in **Settings → Account & Advanced** to export your 
 - **`bubbleRadius`**: `6`–`22`
 - **`sidebarWidth`**: `240`–`360`
 - **`messageMaxWidth`**: `55`–`100`
+- **`chatWallpaper`**: local image path (e.g. `"C:\\Users\\you\\Pictures\\wallpaper.jpg"`) or `""`
+- **`wallpaperDim`**: `0`–`90` (dim overlay percentage)
