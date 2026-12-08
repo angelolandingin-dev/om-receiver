@@ -1621,6 +1621,67 @@
     }
   }
 
+  function getFileTypeIconMeta(fileName) {
+    const clean = cleanDisplayFileName(fileName || "");
+    const lower = clean.toLowerCase();
+    const base = lower.split(/[\\/]/).pop() || "";
+    let ext = "";
+    if (base === "dockerfile") ext = "dock";
+    else if (base === "makefile") ext = "make";
+    else if (base.startsWith(".env")) ext = "env";
+    else {
+      const idx = base.lastIndexOf(".");
+      if (idx > 0 && idx < base.length - 1) ext = base.slice(idx + 1);
+    }
+
+    const icons = {
+      code: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
+      braces: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1"/><path d="M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/></svg>`,
+      terminal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+      db: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>`,
+      doc: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`,
+      sheet: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>`,
+      slide: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
+      archive: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>`,
+      pkg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 9.4 7.55 4.24"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>`,
+      video: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>`,
+      audio: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`,
+      file: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+    };
+
+    const label = ext ? ext.slice(0, 4).toUpperCase() : "";
+    if (["js", "mjs", "cjs", "jsx"].includes(ext)) return { svg: icons.code, color: "#eab308", label };
+    if (["ts", "tsx", "mts", "cts"].includes(ext)) return { svg: icons.code, color: "#3b82f6", label };
+    if (ext === "go") return { svg: icons.code, color: "#06b6d4", label: "GO" };
+    if (["py", "pyw", "ipynb"].includes(ext)) return { svg: icons.code, color: "#38bdf8", label: ext === "ipynb" ? "NB" : "PY" };
+    if (ext === "rs") return { svg: icons.code, color: "#f97316", label: "RS" };
+    if (["html", "htm", "xml", "svg"].includes(ext)) return { svg: icons.code, color: "#fb923c", label };
+    if (["css", "scss", "sass", "less"].includes(ext)) return { svg: icons.code, color: "#38bdf8", label };
+    if (["c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "swift", "rb", "php", "lua", "dart", "vue", "svelte", "zig"].includes(ext)) {
+      return { svg: icons.code, color: "#818cf8", label };
+    }
+    if (["json", "jsonc", "yaml", "yml", "toml", "ini", "env", "conf", "cfg", "lock"].includes(ext)) {
+      return { svg: icons.braces, color: "#10b981", label };
+    }
+    if (["sh", "bash", "zsh", "ps1", "bat", "cmd", "dock", "make"].includes(ext)) {
+      return { svg: icons.terminal, color: "#22c55e", label };
+    }
+    if (["sql", "db", "db3", "sqlite", "sqlite3"].includes(ext)) {
+      return { svg: icons.db, color: "#a855f7", label };
+    }
+    if (["md", "mdx", "rst"].includes(ext)) return { svg: icons.doc, color: "#38bdf8", label };
+    if (ext === "pdf") return { svg: icons.doc, color: "#ef4444", label: "PDF" };
+    if (["doc", "docx", "odt", "rtf"].includes(ext)) return { svg: icons.doc, color: "#3b82f6", label };
+    if (["xls", "xlsx", "csv", "tsv", "ods"].includes(ext)) return { svg: icons.sheet, color: "#22c55e", label };
+    if (["ppt", "pptx", "odp", "key"].includes(ext)) return { svg: icons.slide, color: "#f97316", label };
+    if (["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"].includes(ext)) return { svg: icons.archive, color: "#f59e0b", label };
+    if (["exe", "msi", "apk", "dmg", "deb", "rpm", "iso", "appimage"].includes(ext)) return { svg: icons.pkg, color: "#8b5cf6", label };
+    if (["mp4", "mkv", "mov", "avi", "webm", "wmv"].includes(ext)) return { svg: icons.video, color: "#ec4899", label };
+    if (["mp3", "wav", "flac", "ogg", "m4a", "aac"].includes(ext)) return { svg: icons.audio, color: "#d946ef", label };
+    if (["txt", "log"].includes(ext)) return { svg: icons.doc, color: "#94a3b8", label };
+    return { svg: icons.file, color: "#94a3b8", label };
+  }
+
   function parseByteSize(str) {
     if (!str) return 0;
     const m = String(str).trim().match(/^([\d.]+)\s*(B|KB|MB|GB|TB)?$/i);
@@ -1813,13 +1874,19 @@
             const rawName = f.fileName || (f.filePath ? f.filePath.split(/[\\/]/).pop() : "File");
             const fname = cleanDisplayFileName(rawName);
             const sub = [f.fileSize, formatShortStamp(f.date, f.time)].filter(Boolean).join(" · ");
+            const ft = getFileTypeIconMeta(fname);
+            const msgKey = `${f.table}:${f.logId}`;
             return `
-              <div class="inspector-file-row">
+              <div class="inspector-file-row ${f.filePath ? "" : "no-path"}" ${f.filePath ? `data-insp-open="${esc(f.filePath)}"` : ""} data-insp-file-name="${esc(fname)}" data-insp-msg-key="${esc(msgKey)}" title="${esc(fname)}${f.filePath ? " — click to open, right-click for options" : ""}">
+                <div class="insp-file-icon" style="--ft-color:${ft.color}">
+                  ${ft.svg}
+                  ${ft.label ? `<span class="insp-file-ext">${esc(ft.label)}</span>` : ""}
+                </div>
                 <div class="insp-file-meta">
-                  <span class="inspector-file-name" title="${esc(rawName)}">${esc(fname)}</span>
+                  <span class="inspector-file-name">${esc(fname)}</span>
                   <small>${esc(sub || "Attachment")}</small>
                 </div>
-                ${f.filePath ? `<div class="insp-file-btns"><button class="attach-btn" data-insp-open="${esc(f.filePath)}">Open</button><button class="attach-btn" data-insp-reveal="${esc(f.filePath)}" title="Show in folder">Folder</button></div>` : ""}
+                ${f.filePath ? `<div class="insp-row-actions"><button class="insp-row-icon-btn" data-insp-reveal="${esc(f.filePath)}" title="Show in folder" aria-label="Show in folder"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div>` : ""}
               </div>`;
           })
           .join("");
@@ -1844,13 +1911,20 @@
         html = sliced
           .map(
             (l) => `
-            <div class="insp-link-row">
-              <a class="insp-link-main" data-insp-url="${esc(l.url)}" title="${esc(l.url)}">
+            <div class="insp-link-row" data-insp-url="${esc(l.url)}" data-insp-msg-key="${esc(l.key)}" title="${esc(l.url)}">
+              <div class="insp-link-icon">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              </div>
+              <div class="insp-link-main">
                 <strong>${esc(l.host)}</strong>
                 <span>${esc(l.url)}</span>
                 <small>${esc(l.from)} · ${esc(l.stamp)}</small>
-              </a>
-              <button class="attach-btn" data-insp-jump="${esc(l.key)}" title="Jump to message">Jump</button>
+              </div>
+              <div class="insp-row-actions">
+                <button class="insp-row-icon-btn" data-insp-jump="${esc(l.key)}" title="Jump to message" aria-label="Jump to message">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                </button>
+              </div>
             </div>`
           )
           .join("");
@@ -3190,14 +3264,21 @@
         openLightbox(imgTile.dataset.inspImg, imgTile.dataset.inspImgName || "Image");
         return;
       }
+      const revF = e.target.closest("[data-insp-reveal]");
+      if (revF) {
+        e.stopPropagation();
+        api()?.OpenFileLocation(revF.dataset.inspReveal).catch((err) => showToast(String(err), "error", 3500));
+        return;
+      }
+      const jmp = e.target.closest("[data-insp-jump]");
+      if (jmp) {
+        e.stopPropagation();
+        jumpToMessage("", jmp.dataset.inspJump);
+        return;
+      }
       const openF = e.target.closest("[data-insp-open]");
       if (openF) {
         api()?.OpenFile(openF.dataset.inspOpen).catch((err) => showToast(String(err), "error", 3500));
-        return;
-      }
-      const revF = e.target.closest("[data-insp-reveal]");
-      if (revF) {
-        api()?.RevealInExplorer(revF.dataset.inspReveal).catch((err) => showToast(String(err), "error", 3500));
         return;
       }
       const urlEl = e.target.closest("[data-insp-url]");
@@ -3206,8 +3287,6 @@
         api()?.OpenExternalURL(urlEl.dataset.inspUrl);
         return;
       }
-      const jmp = e.target.closest("[data-insp-jump]");
-      if (jmp) jumpToMessage("", jmp.dataset.inspJump);
     };
 
     $("closeBuzzBannerBtn").onclick = () => $("buzzBanner").classList.add("hidden");
@@ -3970,6 +4049,40 @@
           items.push({ label: "Copy Message ID", action: () => { navigator.clipboard?.writeText(m.messageId); showToast("Message ID copied", "success", 1200); } });
         }
         showContextMenu(e.clientX, e.clientY, items, m.messageId ? key : "");
+        return;
+      }
+
+      // 1b. Shared & Info file/link row right-click
+      const inspFileRow = e.target.closest(".inspector-file-row");
+      if (inspFileRow) {
+        e.preventDefault();
+        const fp = inspFileRow.dataset.inspOpen || "";
+        const fname = inspFileRow.dataset.inspFileName || "File";
+        const msgKey = inspFileRow.dataset.inspMsgKey || "";
+        const items = [];
+        if (fp) {
+          items.push({ label: "Open File", action: () => api()?.OpenFile(fp).catch((err) => showToast(String(err), "error", 3500)) });
+          items.push({ label: "Show in Folder", action: () => api()?.OpenFileLocation(fp).catch((err) => showToast(String(err), "error", 3500)) });
+        }
+        if (msgKey) {
+          if (items.length) items.push({ sep: true });
+          items.push({ label: "Jump to Message", action: () => jumpToMessage("", msgKey) });
+        }
+        items.push({ label: "Copy Filename", action: () => { navigator.clipboard?.writeText(fname); showToast("Filename copied", "success", 1200); } });
+        showContextMenu(e.clientX, e.clientY, items);
+        return;
+      }
+      const inspLinkRow = e.target.closest(".insp-link-row[data-insp-url]");
+      if (inspLinkRow) {
+        e.preventDefault();
+        const url = inspLinkRow.dataset.inspUrl;
+        const msgKey = inspLinkRow.dataset.inspMsgKey || "";
+        const items = [
+          { label: "Open Link", action: () => api()?.OpenExternalURL(url) },
+          { label: "Copy URL", action: () => { navigator.clipboard?.writeText(url); showToast("URL copied", "success", 1200); } },
+          ...(msgKey ? [{ sep: true }, { label: "Jump to Message", action: () => jumpToMessage("", msgKey) }] : []),
+        ];
+        showContextMenu(e.clientX, e.clientY, items);
         return;
       }
 
