@@ -14,6 +14,21 @@ import (
 
 var omLogWriteMu sync.Mutex
 
+// cleanupLegacyLocalDB removes the deprecated Outpost history.db cache files
+// left behind by versions prior to v0.9.0 so OMLog.db3 is the sole database.
+func cleanupLegacyLocalDB() {
+	dir := filepath.Dir(configFilePath())
+	for _, name := range []string{"history.db", "history.db-wal", "history.db-shm"} {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		outpostDir := filepath.Join(localApp, "Outpost")
+		for _, name := range []string{"history.db", "history.db-wal", "history.db-shm"} {
+			_ = os.Remove(filepath.Join(outpostDir, name))
+		}
+	}
+}
+
 func sanitizeProfileFolderName(username string) string {
 	s := strings.TrimSpace(username)
 	if s == "" {

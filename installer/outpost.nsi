@@ -46,6 +46,14 @@ Section "Install"
   File "/oname=${APP_EXE}" "..\dist\om-receiver-windows-amd64.exe"
   File "..\assets\outpost.ico"
 
+  ; Remove legacy pre-v0.9.0 Outpost history.db cache files (OMLog.db3 is now the sole DB)
+  Delete "$APPDATA\om-receiver\history.db"
+  Delete "$APPDATA\om-receiver\history.db-wal"
+  Delete "$APPDATA\om-receiver\history.db-shm"
+  Delete "$INSTDIR\history.db"
+  Delete "$INSTDIR\history.db-wal"
+  Delete "$INSTDIR\history.db-shm"
+
   ; Create Start Menu shortcut (indexes Outpost in Windows Search & Start)
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\outpost.ico" 0
@@ -80,6 +88,9 @@ Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}.old*"
   Delete "$INSTDIR\outpost.ico"
   Delete "$INSTDIR\Uninstall.exe"
+  Delete "$APPDATA\om-receiver\history.db"
+  Delete "$APPDATA\om-receiver\history.db-wal"
+  Delete "$APPDATA\om-receiver\history.db-shm"
   RMDir "$INSTDIR"
 
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"

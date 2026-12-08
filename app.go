@@ -99,6 +99,7 @@ func detectLastServerHost() string {
 }
 
 func NewApp() *App {
+	cleanupLegacyLocalDB()
 	cfg := loadConfig()
 	if cfg.ServerHost == "" {
 		if detected := detectLastServerHost(); detected != "" {
@@ -1225,7 +1226,7 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 	if err := client.SendReaction(toJID, req.MessageID, req.Emoji, req.Table, req.IsRoom); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
-	// Persist own reaction in memory & localDB and broadcast om:reaction so UI & restarts stay in sync
+	// Persist own reaction in memory & OMLog.db3 and broadcast om:reaction so UI & restarts stay in sync
 	a.mu.Lock()
 	reactor := a.auth.DisplayName
 	if reactor == "" {
