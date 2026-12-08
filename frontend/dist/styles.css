@@ -3672,6 +3672,7 @@ html[data-theme="light"] .md-body code.md-inline-code {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 18px 22px;
 }
 
@@ -3826,12 +3827,28 @@ html[data-theme="light"] .md-body code.md-inline-code {
   font-weight: 600;
 }
 
-.range-wrap, .inline-actions {
+.range-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
   flex-wrap: nowrap;
+}
+
+.inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.setting-row .inline-actions {
+  justify-content: flex-end;
+  max-width: 60%;
+}
+
+#profileSelect {
+  max-width: 260px;
 }
 
 .value-tag {
