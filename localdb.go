@@ -14,18 +14,6 @@ import (
 
 var omLogWriteMu sync.Mutex
 
-func isValidMonthTable(table string) bool {
-	if len(table) != 7 || table[0] != 'M' {
-		return false
-	}
-	for i := 1; i < 7; i++ {
-		if table[i] < '0' || table[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func sanitizeProfileFolderName(username string) string {
 	s := strings.TrimSpace(username)
 	if s == "" {
