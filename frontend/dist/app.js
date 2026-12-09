@@ -1051,6 +1051,452 @@
     } catch (_) {}
   }
 
+  function stopBuzzFxCanvas() {
+    if (state.buzzFxRaf) {
+      cancelAnimationFrame(state.buzzFxRaf);
+      state.buzzFxRaf = 0;
+    }
+    const fx = $("buzzFxOverlay");
+    if (fx) {
+      fx.className = "buzz-fx-overlay hidden";
+      fx.innerHTML = "";
+    }
+  }
+
+  function buildLightningBolt(x1, y1, x2, y2, disp, depth) {
+    let segs = [[x1, y1, x2, y2]];
+    let d = disp;
+    for (let i = 0; i < depth; i++) {
+      const next = [];
+      for (const [ax, ay, bx, by] of segs) {
+        const mx = (ax + bx) * 0.5 + (Math.random() - 0.5) * d;
+        const my = (ay + by) * 0.5 + (Math.random() - 0.5) * d * 0.35;
+        next.push([ax, ay, mx, my], [mx, my, bx, by]);
+      }
+      segs = next;
+      d *= 0.54;
+    }
+    const branches = [];
+    for (let i = 2; i < segs.length - 3; i += Math.max(3, Math.floor(segs.length / 5))) {
+      if (Math.random() < 0.72) {
+        const [, , sx, sy] = segs[i];
+        const dir = Math.random() < 0.5 ? -1 : 1;
+        const len = 70 + Math.random() * 140;
+        const bx = sx + dir * (45 + Math.random() * 110);
+        const by = sy + len * (0.65 + Math.random() * 0.45);
+        branches.push(buildLightningBranch(sx, sy, bx, by, disp * 0.42, 3));
+      }
+    }
+    const sparks = [];
+    for (let i = 0; i < 16; i++) {
+      const ang = -Math.PI * Math.random();
+      const spd = 90 + Math.random() * 240;
+      sparks.push({ x: x2, y: y2, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 40, life: 0.25 + Math.random() * 0.35 });
+    }
+    return { segs, branches, sparks, endX: x2, endY: y2 };
+  }
+
+  function buildLightningBranch(x1, y1, x2, y2, disp, depth) {
+    let segs = [[x1, y1, x2, y2]];
+    let d = disp;
+    for (let i = 0; i < depth; i++) {
+      const next = [];
+      for (const [ax, ay, bx, by] of segs) {
+        const mx = (ax + bx) * 0.5 + (Math.random() - 0.5) * d;
+        const my = (ay + by) * 0.5 + (Math.random() - 0.5) * d * 0.35;
+        next.push([ax, ay, mx, my], [mx, my, bx, by]);
+      }
+      segs = next;
+      d *= 0.55;
+    }
+    return segs;
+  }
+
+  function playBuzzFxCanvas(animStyle) {
+    const fx = $("buzzFxOverlay");
+    if (!fx) return;
+    stopBuzzFxCanvas();
+
+    const w = Math.max(320, window.innerWidth);
+    const h = Math.max(240, window.innerHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const canvas = document.createElement("canvas");
+    canvas.className = "buzz-fx-canvas";
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+    fx.innerHTML = "";
+    fx.appendChild(canvas);
+    fx.className = "buzz-fx-overlay";
+
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const start = performance.now();
+
+    if (animStyle === "thunder") {
+      const strikes = [
+        { t0: 0.00, dur: 0.52, intensity: 1.0, bolt: buildLightningBolt(w * (0.28 + Math.random() * 0.44), 0, w * (0.25 + Math.random() * 0.50), h * (0.72 + Math.random() * 0.22), Math.min(w, h) * 0.24, 5) },
+        { t0: 0.56, dur: 0.56, intensity: 0.92, bolt: buildLightningBolt(w * (0.18 + Math.random() * 0.64), 0, w * (0.20 + Math.random() * 0.60), h * (0.68 + Math.random() * 0.25), Math.min(w, h) * 0.22, 5) },
+        { t0: 1.32, dur: 0.62, intensity: 0.72, bolt: buildLightningBolt(w * (0.22 + Math.random() * 0.56), 0, w * (0.22 + Math.random() * 0.56), h * (0.60 + Math.random() * 0.25), Math.min(w, h) * 0.20, 4) },
+      ];
+      const totalDur = 2.35;
+
+      const drawSegs = (segs, color, width, blur, frac = 1, jitter = 0) => {
+        const count = Math.max(1, Math.floor(segs.length * frac));
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.shadowColor = "rgba(120, 185, 255, 0.95)";
+        ctx.shadowBlur = blur;
+        ctx.beginPath();
+        let prevJx = 0, prevJy = 0;
+        for (let i = 0; i < count; i++) {
+          const [ax, ay, bx, by] = segs[i];
+          const jx = jitter ? (Math.random() - 0.5) * jitter : 0;
+          const jy = jitter ? (Math.random() - 0.5) * jitter : 0;
+          ctx.moveTo(ax + prevJx, ay + prevJy);
+          ctx.lineTo(bx + jx, by + jy);
+          prevJx = jx;
+          prevJy = jy;
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      const frame = (now) => {
+        const t = (now - start) / 1000;
+        if (t >= totalDur) {
+          stopBuzzFxCanvas();
+          return;
+        }
+        ctx.clearRect(0, 0, w, h);
+
+        // Brief stormy darkening vignette during strikes
+        const stormFade = t < 0.12 ? t / 0.12 : Math.max(0, 1 - (t - 0.12) / (totalDur - 0.12));
+        const vig = ctx.createRadialGradient(w * 0.5, h * 0.45, Math.min(w, h) * 0.18, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+        vig.addColorStop(0, "rgba(10, 16, 36, 0)");
+        vig.addColorStop(1, `rgba(8, 14, 34, ${(0.34 * stormFade).toFixed(3)})`);
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, w, h);
+
+        for (const s of strikes) {
+          const lt = t - s.t0;
+          if (lt < 0 || lt > s.dur) continue;
+          const p = lt / s.dur;
+          // Bolt tears downward over first 65ms, then flickers & crackles
+          const grow = Math.min(1, lt / 0.065);
+          const flicker = p < 0.12 ? 1.0 : p < 0.22 ? 0.32 : p < 0.32 ? 0.96 : Math.pow(Math.max(0, 1 - (p - 0.32) / 0.68), 1.75);
+          const alpha = Math.min(1, flicker * s.intensity);
+          const jitter = grow >= 1 ? 3.2 * (1 - p) : 1.5;
+
+          // Sky illumination around bolt origin & impact
+          const sky = ctx.createRadialGradient(s.bolt.endX, h * 0.25, 10, s.bolt.endX, h * 0.35, Math.max(w, h) * 0.65);
+          sky.addColorStop(0, `rgba(215, 238, 255, ${(0.34 * alpha).toFixed(3)})`);
+          sky.addColorStop(0.45, `rgba(110, 170, 255, ${(0.14 * alpha).toFixed(3)})`);
+          sky.addColorStop(1, "rgba(30, 60, 140, 0)");
+          ctx.fillStyle = sky;
+          ctx.fillRect(0, 0, w, h);
+
+          // Main bolt: wide glow -> plasma -> white-hot core
+          drawSegs(s.bolt.segs, `rgba(105, 175, 255, ${(0.42 * alpha).toFixed(3)})`, 14, 24, grow, jitter);
+          drawSegs(s.bolt.segs, `rgba(185, 228, 255, ${(0.82 * alpha).toFixed(3)})`, 5, 12, grow, jitter * 0.7);
+          drawSegs(s.bolt.segs, `rgba(255, 255, 255, ${alpha.toFixed(3)})`, 2.2, 4, grow, jitter * 0.4);
+
+          // Forked branches appear once bolt passes them
+          if (grow > 0.35) {
+            const brFrac = Math.min(1, (grow - 0.35) / 0.65);
+            for (const br of s.bolt.branches) {
+              drawSegs(br, `rgba(120, 185, 255, ${(0.32 * alpha).toFixed(3)})`, 6, 12, brFrac, jitter * 0.5);
+              drawSegs(br, `rgba(240, 248, 255, ${(0.82 * alpha).toFixed(3)})`, 1.4, 3, brFrac, jitter * 0.3);
+            }
+          }
+
+          // Impact flash & sparks trigger once bolt lands
+          if (grow >= 1) {
+            const impT = lt - 0.065;
+            const impR = 18 + impT * 140;
+            const imp = ctx.createRadialGradient(s.bolt.endX, s.bolt.endY, 2, s.bolt.endX, s.bolt.endY, impR);
+            imp.addColorStop(0, `rgba(255, 255, 255, ${(0.85 * alpha).toFixed(3)})`);
+            imp.addColorStop(0.4, `rgba(140, 200, 255, ${(0.45 * alpha).toFixed(3)})`);
+            imp.addColorStop(1, "rgba(100, 160, 255, 0)");
+            ctx.fillStyle = imp;
+            ctx.beginPath();
+            ctx.arc(s.bolt.endX, s.bolt.endY, impR, 0, Math.PI * 2);
+            ctx.fill();
+
+            for (const sp of s.bolt.sparks) {
+              if (impT < 0 || impT > sp.life) continue;
+              const sa = (1 - impT / sp.life) * s.intensity;
+              const sx = sp.x + sp.vx * impT;
+              const sy = sp.y + sp.vy * impT + 280 * impT * impT;
+              ctx.fillStyle = `rgba(225, 242, 255, ${sa.toFixed(3)})`;
+              ctx.beginPath();
+              ctx.arc(sx, sy, 1.8, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        }
+        state.buzzFxRaf = requestAnimationFrame(frame);
+      };
+      state.buzzFxRaf = requestAnimationFrame(frame);
+      return;
+    }
+
+    if (animStyle === "bees") {
+      const totalDur = 2.35;
+      const beeCount = 16;
+      const bees = Array.from({ length: beeCount }, (_, i) => {
+        const fromLeft = i % 2 === 0;
+        const startX = fromLeft ? -40 - Math.random() * 140 : w + 40 + Math.random() * 140;
+        const endX = fromLeft ? w + 60 + Math.random() * 120 : -60 - Math.random() * 120;
+        const baseY = h * (0.14 + Math.random() * 0.72);
+        return {
+          fromLeft,
+          startX,
+          endX,
+          baseY,
+          ampY: 28 + Math.random() * 68,
+          freqY: 2.2 + Math.random() * 2.8,
+          phase: Math.random() * Math.PI * 2,
+          delay: Math.random() * 0.42,
+          dur: 1.45 + Math.random() * 0.55,
+          scale: 0.78 + Math.random() * 0.48,
+          trail: [],
+        };
+      });
+
+      const drawBee = (x, y, angle, sc, wingFlap, alpha) => {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle);
+        ctx.scale(sc, sc);
+        ctx.globalAlpha = alpha;
+
+        // Fluttering translucent wings
+        ctx.save();
+        ctx.fillStyle = "rgba(235, 246, 255, 0.78)";
+        ctx.strokeStyle = "rgba(180, 210, 235, 0.9)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(-2, -9 - wingFlap * 4, 6.5, 4.2, -0.35 - wingFlap * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(3, -8 - wingFlap * 3.5, 5.2, 3.4, 0.2 + wingFlap * 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        // Stinger
+        ctx.fillStyle = "#1c1917";
+        ctx.beginPath();
+        ctx.moveTo(-11, 0);
+        ctx.lineTo(-15.5, -1.6);
+        ctx.lineTo(-15.5, 1.6);
+        ctx.closePath();
+        ctx.fill();
+
+        // Body
+        ctx.fillStyle = "#facc15";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 11, 7.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Black stripes clipped to body
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 11, 7.2, 0, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = "#1c1917";
+        ctx.fillRect(-6.5, -8, 3.2, 16);
+        ctx.fillRect(-0.8, -8, 3.2, 16);
+        ctx.fillRect(4.8, -8, 2.6, 16);
+        ctx.restore();
+
+        // Outline + eye
+        ctx.strokeStyle = "#1c1917";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 11, 7.2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(7.8, -1.8, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#111827";
+        ctx.beginPath();
+        ctx.arc(8.3, -1.8, 0.85, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      };
+
+      const frame = (now) => {
+        const t = (now - start) / 1000;
+        if (t >= totalDur) {
+          stopBuzzFxCanvas();
+          return;
+        }
+        ctx.clearRect(0, 0, w, h);
+
+        for (const b of bees) {
+          const lt = t - b.delay;
+          if (lt < 0 || lt > b.dur) continue;
+          const p = lt / b.dur;
+          const x = b.startX + (b.endX - b.startX) * p + Math.sin(lt * 9 + b.phase) * 14;
+          const y = b.baseY + Math.sin(lt * b.freqY * Math.PI + b.phase) * b.ampY + Math.cos(lt * 13 + b.phase) * 5;
+          const prev = b.trail.length ? b.trail[b.trail.length - 1] : [b.startX, b.baseY];
+          const ang = Math.atan2(y - prev[1], x - prev[0]);
+
+          b.trail.push([x, y]);
+          if (b.trail.length > 14) b.trail.shift();
+
+          const alpha = p < 0.08 ? p / 0.08 : p > 0.85 ? (1 - p) / 0.15 : 1;
+
+          // Dashed golden flight trail
+          if (b.trail.length > 2) {
+            ctx.save();
+            ctx.strokeStyle = `rgba(250, 204, 21, ${(0.38 * alpha).toFixed(3)})`;
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([4, 5]);
+            ctx.beginPath();
+            ctx.moveTo(b.trail[0][0], b.trail[0][1]);
+            for (let k = 1; k < b.trail.length; k++) {
+              ctx.lineTo(b.trail[k][0], b.trail[k][1]);
+            }
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          const wingFlap = Math.sin(now * 0.16 + b.phase);
+          drawBee(x, y, ang, b.scale, wingFlap, alpha);
+        }
+        state.buzzFxRaf = requestAnimationFrame(frame);
+      };
+      state.buzzFxRaf = requestAnimationFrame(frame);
+      return;
+    }
+
+    if (animStyle === "shake") {
+      const totalDur = 0.65;
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const maxR = Math.hypot(cx, cy);
+      const rays = Array.from({ length: 28 }, (_, i) => ({
+        ang: (i / 28) * Math.PI * 2 + (Math.random() - 0.5) * 0.08,
+        inner: 0.62 + Math.random() * 0.16,
+        width: 1.5 + Math.random() * 2.5,
+      }));
+      const frame = (now) => {
+        const t = (now - start) / 1000;
+        if (t >= totalDur) {
+          stopBuzzFxCanvas();
+          return;
+        }
+        const p = t / totalDur;
+        const alpha = (1 - p) * (1 - p);
+        ctx.clearRect(0, 0, w, h);
+
+        // Radial impact speed lines
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 200, 90, ${(0.55 * alpha).toFixed(3)})`;
+        ctx.lineCap = "round";
+        for (const r of rays) {
+          const r1 = maxR * (r.inner + p * 0.12);
+          const r2 = maxR * 1.04;
+          ctx.lineWidth = r.width * (1 - p * 0.4);
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(r.ang) * r1, cy + Math.sin(r.ang) * r1);
+          ctx.lineTo(cx + Math.cos(r.ang) * r2, cy + Math.sin(r.ang) * r2);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        state.buzzFxRaf = requestAnimationFrame(frame);
+      };
+      state.buzzFxRaf = requestAnimationFrame(frame);
+      return;
+    }
+
+    if (animStyle === "pulse") {
+      const accent = (getComputedStyle(document.documentElement).getPropertyValue("--accent") || "#6c8cff").trim();
+      const totalDur = 1.65;
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const maxR = Math.hypot(cx, cy) * 1.05;
+      const waves = [0.0, 0.26, 0.54];
+      const particles = Array.from({ length: 22 }, (_, i) => {
+        const ang = (i / 22) * Math.PI * 2 + (Math.random() - 0.5) * 0.2;
+        return { ang, dist: 0.45 + Math.random() * 0.55, size: 2 + Math.random() * 2.5 };
+      });
+
+      const frame = (now) => {
+        const t = (now - start) / 1000;
+        if (t >= totalDur) {
+          stopBuzzFxCanvas();
+          return;
+        }
+        ctx.clearRect(0, 0, w, h);
+
+        // Soft pulsing edge glow
+        const edgeAlpha = Math.sin(Math.min(1, t / totalDur) * Math.PI) * 0.32;
+        ctx.save();
+        ctx.strokeStyle = accent;
+        ctx.globalAlpha = edgeAlpha;
+        ctx.lineWidth = 10;
+        ctx.shadowColor = accent;
+        ctx.shadowBlur = 36;
+        ctx.strokeRect(2, 2, w - 4, h - 4);
+        ctx.restore();
+
+        // Concentric shockwave rings
+        for (const t0 of waves) {
+          const lt = t - t0;
+          if (lt < 0 || lt > 1.05) continue;
+          const p = lt / 1.05;
+          const ease = 1 - Math.pow(1 - p, 3);
+          const r = 18 + ease * maxR;
+          const alpha = (1 - p) * 0.85;
+          ctx.save();
+          ctx.strokeStyle = accent;
+          ctx.globalAlpha = alpha;
+          ctx.lineWidth = Math.max(1.5, 6 * (1 - p));
+          ctx.shadowColor = accent;
+          ctx.shadowBlur = 22;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Radial energy streaks
+        const pp = Math.min(1, t / 0.95);
+        if (pp < 1) {
+          const ease = 1 - Math.pow(1 - pp, 2.4);
+          ctx.save();
+          ctx.fillStyle = accent;
+          ctx.shadowColor = accent;
+          ctx.shadowBlur = 10;
+          for (const pt of particles) {
+            const r = 24 + ease * maxR * 0.72 * pt.dist;
+            ctx.globalAlpha = (1 - pp) * 0.85;
+            ctx.beginPath();
+            ctx.arc(cx + Math.cos(pt.ang) * r, cy + Math.sin(pt.ang) * r, pt.size * (1 - pp * 0.4), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        state.buzzFxRaf = requestAnimationFrame(frame);
+      };
+      state.buzzFxRaf = requestAnimationFrame(frame);
+    }
+  }
+
   function triggerBuzzAlert(senderName, forceSound = false, hideSettingsDuringPreview = false) {
     const cfg = state.draftConfig || state.config;
     const settingsEl = $("settingsBackdrop");
@@ -1068,7 +1514,7 @@
     const animOn = cfg.buzzAnimEnabled !== false;
     const animStyle = cfg.buzzAnimStyle || "thunder";
     if (animOn && animStyle !== "none") {
-      if (animStyle === "shake" || animStyle === "thunder") {
+      if (animStyle === "shake" || animStyle === "thunder" || animStyle === "bees") {
         api()?.ShakeWindow?.();
         const shell = $("appShell");
         shell.classList.remove("buzzing");
@@ -1076,15 +1522,8 @@
         shell.classList.add("buzzing");
         setTimeout(() => shell.classList.remove("buzzing"), 560);
       }
-      const fx = $("buzzFxOverlay");
-      if (fx && (animStyle === "thunder" || animStyle === "pulse")) {
-        fx.className = "buzz-fx-overlay";
-        void fx.offsetWidth;
-        fx.classList.add(animStyle === "thunder" ? "buzz-fx-thunder" : "buzz-fx-pulse");
-        clearTimeout(state.buzzFxTimer);
-        state.buzzFxTimer = setTimeout(() => {
-          fx.className = "buzz-fx-overlay hidden";
-        }, 2450);
+      if (animStyle === "thunder" || animStyle === "bees" || animStyle === "shake" || animStyle === "pulse") {
+        playBuzzFxCanvas(animStyle);
       }
     }
 

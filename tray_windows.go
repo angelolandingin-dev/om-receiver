@@ -176,6 +176,10 @@ var (
 	modShell32                  = syscall.NewLazyDLL("shell32.dll")
 	modKernel32                 = syscall.NewLazyDLL("kernel32.dll")
 	modAdvapi32                 = syscall.NewLazyDLL("advapi32.dll")
+	modOle32                    = syscall.NewLazyDLL("ole32.dll")
+	procCoInitializeEx          = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize          = modOle32.NewProc("CoUninitialize")
+	procCoCreateInstance        = modOle32.NewProc("CoCreateInstance")
 	procRegOpenKeyExW           = modAdvapi32.NewProc("RegOpenKeyExW")
 	procRegSetValueExW          = modAdvapi32.NewProc("RegSetValueExW")
 	procRegDeleteValueW         = modAdvapi32.NewProc("RegDeleteValueW")
@@ -1098,12 +1102,163 @@ func createDynamicHIcon(desired int, theme, accentHex string) uintptr {
 	return createHIcon(desired)
 }
 
+const outpostAUMID = "Outpost.Desktop.Client"
+
 // InitWindowsAppIdentity sets an explicit AppUserModelID before the window is created
 // so Windows 11 stops binding the running taskbar button to the static Start Menu .lnk icon
 // and honors live WM_SETICON / GCLP_HICON updates immediately in-place without jumping.
+// It also stamps the matching AUMID onto Start Menu, Desktop, and pinned taskbar .lnk files
+// so Windows 10/11 pinned shortcuts group cleanly instead of spawning a second taskbar icon.
 func InitWindowsAppIdentity() {
-	if p, err := syscall.UTF16PtrFromString("Outpost.Desktop.Client"); err == nil {
+	if p, err := syscall.UTF16PtrFromString(outpostAUMID); err == nil {
 		procSetCurrentProcessAUMID.Call(uintptr(unsafe.Pointer(p)))
+	}
+	go syncShortcutAUMIDs(outpostAUMID)
+}
+
+type comGUID struct {
+	Data1 uint32
+	Data2 uint16
+	Data3 uint16
+	Data4 [8]byte
+}
+
+type comPropertyKey struct {
+	fmtid comGUID
+	pid   uint32
+}
+
+type propVariantLPWSTR struct {
+	vt   uint16
+	res1 uint16
+	res2 uint16
+	res3 uint16
+	ptr  *uint16
+	pad  uintptr
+}
+
+type iPersistFileVtbl struct {
+	QueryInterface uintptr
+	AddRef         uintptr
+	Release        uintptr
+	GetClassID     uintptr
+	IsDirty        uintptr
+	Load           uintptr
+	Save           uintptr
+	SaveCompleted  uintptr
+	GetCurFile     uintptr
+}
+
+type iPersistFile struct {
+	lpVtbl *iPersistFileVtbl
+}
+
+type iPropertyStoreVtbl struct {
+	QueryInterface uintptr
+	AddRef         uintptr
+	Release        uintptr
+	GetCount       uintptr
+	GetAt          uintptr
+	GetValue       uintptr
+	SetValue       uintptr
+	Commit         uintptr
+}
+
+type iPropertyStore struct {
+	lpVtbl *iPropertyStoreVtbl
+}
+
+func stampLnkAUMID(lnkPath, aumid string) {
+	pathPtr, err := syscall.UTF16PtrFromString(lnkPath)
+	if err != nil {
+		return
+	}
+	aumidPtr, err := syscall.UTF16PtrFromString(aumid)
+	if err != nil {
+		return
+	}
+	clsidShellLink := comGUID{0x00021401, 0x0000, 0x0000, [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	iidPersistFile := comGUID{0x0000010B, 0x0000, 0x0000, [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	iidPropStore := comGUID{0x886D8EEB, 0x8CF2, 0x4446, [8]byte{0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99}}
+	pkeyAUMID := comPropertyKey{
+		fmtid: comGUID{0x9F4C2855, 0x9F79, 0x4B39, [8]byte{0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}},
+		pid:   5,
+	}
+
+	var pf *iPersistFile
+	// CLSCTX_INPROC_SERVER = 1
+	hr, _, _ := procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidShellLink)),
+		0,
+		1,
+		uintptr(unsafe.Pointer(&iidPersistFile)),
+		uintptr(unsafe.Pointer(&pf)),
+	)
+	if int32(hr) < 0 || pf == nil || pf.lpVtbl == nil {
+		return
+	}
+	defer syscall.SyscallN(pf.lpVtbl.Release, uintptr(unsafe.Pointer(pf)))
+
+	// STGM_READWRITE = 2
+	hr, _, _ = syscall.SyscallN(pf.lpVtbl.Load, uintptr(unsafe.Pointer(pf)), uintptr(unsafe.Pointer(pathPtr)), 2)
+	if int32(hr) < 0 {
+		return
+	}
+	var ps *iPropertyStore
+	hr, _, _ = syscall.SyscallN(pf.lpVtbl.QueryInterface, uintptr(unsafe.Pointer(pf)), uintptr(unsafe.Pointer(&iidPropStore)), uintptr(unsafe.Pointer(&ps)))
+	if int32(hr) < 0 || ps == nil || ps.lpVtbl == nil {
+		return
+	}
+	defer syscall.SyscallN(ps.lpVtbl.Release, uintptr(unsafe.Pointer(ps)))
+
+	pv := propVariantLPWSTR{vt: 31, ptr: aumidPtr} // VT_LPWSTR = 31
+	hr, _, _ = syscall.SyscallN(ps.lpVtbl.SetValue, uintptr(unsafe.Pointer(ps)), uintptr(unsafe.Pointer(&pkeyAUMID)), uintptr(unsafe.Pointer(&pv)))
+	if int32(hr) < 0 {
+		return
+	}
+	hr, _, _ = syscall.SyscallN(ps.lpVtbl.Commit, uintptr(unsafe.Pointer(ps)))
+	if int32(hr) < 0 {
+		return
+	}
+	syscall.SyscallN(pf.lpVtbl.Save, uintptr(unsafe.Pointer(pf)), uintptr(unsafe.Pointer(pathPtr)), 1)
+}
+
+func syncShortcutAUMIDs(aumid string) {
+	appData := os.Getenv("APPDATA")
+	userProfile := os.Getenv("USERPROFILE")
+	var paths []string
+	if appData != "" {
+		paths = append(paths,
+			filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Outpost", "Outpost.lnk"),
+			filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Outpost.lnk"),
+		)
+		pinnedDir := filepath.Join(appData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar")
+		if matches, err := filepath.Glob(filepath.Join(pinnedDir, "Outpost*.lnk")); err == nil {
+			paths = append(paths, matches...)
+		}
+	}
+	if userProfile != "" {
+		paths = append(paths, filepath.Join(userProfile, "Desktop", "Outpost.lnk"))
+	}
+
+	var existing []string
+	for _, p := range paths {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			existing = append(existing, p)
+		}
+	}
+	if len(existing) == 0 {
+		return
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procCoInitializeEx.Call(0, 0x2) // COINIT_APARTMENTTHREADED
+	if int32(hr) >= 0 {
+		defer procCoUninitialize.Call()
+	}
+	for _, p := range existing {
+		stampLnkAUMID(p, aumid)
 	}
 }
 
@@ -1266,8 +1421,12 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 			dpi = int(d)
 		}
 	}
-	// Windows 11 taskbar renders icons at 24px * DPI/96 (24, 30, 36, 48) — match 1:1 to avoid bilinear downscaling
-	bigSize := int(math.Round(24.0 * float64(dpi) / 96.0))
+	// Render ICON_BIG at >=64px (or 48px * DPI scale) so Windows never upscales it into
+	// SM_CXICON (32-64px) before downscaling onto the taskbar/Alt-Tab.
+	bigSize := int(math.Round(48.0 * float64(dpi) / 96.0))
+	if bigSize < 64 {
+		bigSize = 64
+	}
 	smSize := int(math.Round(16.0 * float64(dpi) / 96.0))
 	hBig := createDynamicHIcon(bigSize, theme, accentHex)
 	hSm := createDynamicHIcon(smSize, theme, accentHex)
