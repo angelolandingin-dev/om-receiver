@@ -228,6 +228,8 @@ var (
 	procSetForegroundWindow     = modUser32.NewProc("SetForegroundWindow")
 	procShowWindow              = modUser32.NewProc("ShowWindow")
 	procIsIconic                = modUser32.NewProc("IsIconic")
+	procIsWindowVisible         = modUser32.NewProc("IsWindowVisible")
+	procGetWindowLongPtrW       = modUser32.NewProc("GetWindowLongPtrW")
 	procFindWindowW             = modUser32.NewProc("FindWindowW")
 	procEnumWindows             = modUser32.NewProc("EnumWindows")
 	procGetWindowThreadProcID   = modUser32.NewProc("GetWindowThreadProcessId")
@@ -1174,39 +1176,61 @@ func syncInstalledICO(theme, accentHex string) {
 }
 
 var (
-	enumWndMu      sync.Mutex
-	enumWndPID     uintptr
-	enumWndExclude uintptr
-	enumWndTitle   string
-	enumWndFound   uintptr
+	enumWndMu       sync.Mutex
+	enumWndPID      uintptr
+	enumWndExclude  uintptr
+	enumWndExclude2 uintptr
+	enumWndTitle    string
+	enumWndFound    uintptr
+	enumWndFallback uintptr
 )
 
 var enumMainWndCB = syscall.NewCallback(func(hwnd uintptr, lParam uintptr) uintptr {
-	if hwnd == enumWndExclude {
+	if hwnd == enumWndExclude || hwnd == enumWndExclude2 {
 		return 1
 	}
 	var pid uint32
 	procGetWindowThreadProcID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	if uintptr(pid) == enumWndPID {
+		const gwlExStyle = ^uintptr(19) // -20
+		const wsExToolWindow = 0x00000080
+		exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+		if exStyle&wsExToolWindow != 0 {
+			return 1
+		}
 		var buf [256]uint16
 		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		if n > 0 && syscall.UTF16ToString(buf[:n]) == enumWndTitle {
-			enumWndFound = hwnd
-			return 0
+		if n > 0 {
+			title := syscall.UTF16ToString(buf[:n])
+			if title == enumWndTitle || strings.Contains(title, enumWndTitle) {
+				vis, _, _ := procIsWindowVisible.Call(hwnd)
+				if vis != 0 {
+					enumWndFound = hwnd
+					return 0
+				}
+				if enumWndFallback == 0 {
+					enumWndFallback = hwnd
+				}
+			}
 		}
 	}
 	return 1
 })
 
-func findMainAppHWND(windowTitle string, excludeHWND uintptr) uintptr {
+func findMainAppHWND(windowTitle string, excludeHWND, excludeHWND2 uintptr) uintptr {
 	myPID, _, _ := procGetCurrentProcessId.Call()
 	enumWndMu.Lock()
 	enumWndPID = myPID
 	enumWndExclude = excludeHWND
+	enumWndExclude2 = excludeHWND2
 	enumWndTitle = windowTitle
 	enumWndFound = 0
+	enumWndFallback = 0
 	procEnumWindows.Call(enumMainWndCB, 0)
 	found := enumWndFound
+	if found == 0 {
+		found = enumWndFallback
+	}
 	enumWndMu.Unlock()
 	if found != 0 {
 		return found
@@ -1219,15 +1243,16 @@ func findMainAppHWND(windowTitle string, excludeHWND uintptr) uintptr {
 }
 
 func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
-	var trayHWND uintptr
+	var trayHWND, toastHWND uintptr
 	if tm != nil {
 		<-tm.ready
 		tm.mu.Lock()
 		trayHWND = tm.hwnd
+		toastHWND = tm.toastHwnd
 		tm.mu.Unlock()
 	}
 
-	hwnd := findMainAppHWND(windowTitle, trayHWND)
+	hwnd := findMainAppHWND(windowTitle, trayHWND, toastHWND)
 	dpi := 96
 	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
 		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 && d <= 480 {
@@ -1313,13 +1338,14 @@ func ApplyAppWindowIcon(windowTitle string) {
 }
 
 func FlashAppWindow(windowTitle string, urgent bool) {
-	var exclude uintptr
+	var exclude, exclude2 uintptr
 	if globalTray != nil {
 		globalTray.mu.Lock()
 		exclude = globalTray.hwnd
+		exclude2 = globalTray.toastHwnd
 		globalTray.mu.Unlock()
 	}
-	hwnd := findMainAppHWND(windowTitle, exclude)
+	hwnd := findMainAppHWND(windowTitle, exclude, exclude2)
 	if hwnd == 0 {
 		return
 	}
@@ -1338,13 +1364,14 @@ func FlashAppWindow(windowTitle string, urgent bool) {
 }
 
 func BringAppWindowToFront(windowTitle string) {
-	var exclude uintptr
+	var exclude, exclude2 uintptr
 	if globalTray != nil {
 		globalTray.mu.Lock()
 		exclude = globalTray.hwnd
+		exclude2 = globalTray.toastHwnd
 		globalTray.mu.Unlock()
 	}
-	hwnd := findMainAppHWND(windowTitle, exclude)
+	hwnd := findMainAppHWND(windowTitle, exclude, exclude2)
 	if hwnd == 0 {
 		return
 	}

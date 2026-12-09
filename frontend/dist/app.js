@@ -85,7 +85,6 @@
 
   const TAB_TITLES = {
     all: "Messages",
-    recent: "Recent Chats",
     dms: "Direct Messages",
     rooms: "Chat Rooms",
     directory: "People",
@@ -893,74 +892,133 @@
       };
 
       if (preset === "thunder") {
-        // Sharp lightning crack + deep rolling thunder rumble
-        const len = Math.floor(ctx.sampleRate * 1.15);
+        // Multi-stage thunderclap: sharp electric crack + heavy brown-noise rolling rumble + sub-bass boom + aftershock
+        const dur = 2.6;
+        const len = Math.floor(ctx.sampleRate * dur);
         const buf = ctx.createBuffer(1, len, ctx.sampleRate);
         const data = buf.getChannelData(0);
+        let brown = 0;
         for (let i = 0; i < len; i++) {
           const t = i / ctx.sampleRate;
-          const env = t < 0.06 ? 1.0 : Math.exp(-(t - 0.06) * 2.8);
-          data[i] = (Math.random() * 2 - 1) * env;
+          const white = Math.random() * 2 - 1;
+          brown = (brown + 0.045 * white) / 1.045;
+          const crack = t < 0.09 ? white * Math.exp(-t * 28) * 1.4 : 0;
+          const crack2 = t >= 0.14 && t < 0.26 ? white * Math.exp(-(t - 0.14) * 22) * 1.15 : 0;
+          const swell = (t >= 0.05 ? Math.exp(-(t - 0.05) * 1.15) : t / 0.05) * (0.75 + 0.35 * Math.sin(t * 9.5) + 0.25 * Math.sin(t * 4.2));
+          data[i] = Math.max(-1, Math.min(1, crack + crack2 + brown * 3.8 * swell));
         }
-        const noise = ctx.createBufferSource();
-        noise.buffer = buf;
-        const filter = ctx.createBiquadFilter();
-        filter.type = "lowpass";
-        filter.frequency.setValueAtTime(2600, now);
-        filter.frequency.exponentialRampToValueAtTime(110, now + 0.9);
-        const gain = ctx.createGain();
-        gain.gain.setValueAtTime(0.55 * vol, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.12);
-        noise.connect(filter).connect(gain).connect(ctx.destination);
-        noise.start(now);
-        playTone("sine", 95, now, 0.75, 0.36, 38);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+
+        // Low-end rolling rumble path
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(1600, now);
+        lp.frequency.exponentialRampToValueAtTime(180, now + 0.35);
+        lp.frequency.exponentialRampToValueAtTime(75, now + 2.4);
+        const gLow = ctx.createGain();
+        gLow.gain.setValueAtTime(0.88 * vol, now);
+        gLow.gain.exponentialRampToValueAtTime(0.001, now + dur);
+        src.connect(lp).connect(gLow).connect(ctx.destination);
+
+        // Mid-high lightning snap path
+        const hp = ctx.createBiquadFilter();
+        hp.type = "bandpass";
+        hp.frequency.setValueAtTime(1400, now);
+        hp.Q.setValueAtTime(0.7, now);
+        const gSnap = ctx.createGain();
+        gSnap.gain.setValueAtTime(0.65 * vol, now);
+        gSnap.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+        src.connect(hp).connect(gSnap).connect(ctx.destination);
+        src.start(now);
+
+        // Deep sub-bass thunder impact
+        playTone("sine", 78, now, 1.35, 0.52, 28);
+        playTone("triangle", 54, now + 0.18, 1.85, 0.34, 24);
       } else if (preset === "klaxon") {
-        [0, 0.24].forEach((offset) => {
-          playTone("sawtooth", 440, now + offset, 0.19, 0.24, 587);
-          playTone("square", 220, now + offset, 0.19, 0.14, 293);
+        [0, 0.42, 0.84].forEach((offset) => {
+          playTone("sawtooth", 420, now + offset, 0.34, 0.32, 620);
+          playTone("square", 210, now + offset, 0.34, 0.20, 310);
+          playTone("sawtooth", 840, now + offset, 0.32, 0.14, 1240);
         });
       } else if (preset === "sonar") {
-        playTone("sine", 1320, now, 0.35, 0.28);
-        playTone("sine", 1320, now + 0.28, 0.45, 0.18);
+        [
+          [0, 0.42, 0.55],
+          [0.48, 0.26, 0.60],
+          [0.98, 0.14, 0.65],
+          [1.48, 0.07, 0.70],
+        ].forEach(([offset, peak, d]) => {
+          playTone("sine", 1318.5, now + offset, d, peak);
+          playTone("sine", 2637, now + offset, d * 0.6, peak * 0.22);
+        });
       } else if (preset === "doorbell") {
-        playTone("triangle", 659.25, now, 0.34, 0.30);
-        playTone("triangle", 523.25, now + 0.26, 0.48, 0.28);
+        // Resonant 4-note chime (E5 -> C5 -> D5 -> G4) with harmonic overtones
+        const notes = [
+          [0, 659.25, 0.55],
+          [0.36, 523.25, 0.55],
+          [0.72, 587.33, 0.55],
+          [1.08, 392.0, 0.95],
+        ];
+        notes.forEach(([offset, freq, d]) => {
+          playTone("triangle", freq, now + offset, d, 0.36);
+          playTone("sine", freq * 2, now + offset, d * 0.7, 0.14);
+        });
       } else if (preset === "retro") {
-        [523, 659, 784, 1046].forEach((f, idx) => {
-          playTone("square", f, now + idx * 0.065, 0.08, 0.18);
+        const seq = [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5, 1318.5];
+        seq.forEach((f, idx) => {
+          const t = now + idx * 0.11;
+          const d = idx === seq.length - 1 ? 0.55 : 0.12;
+          playTone("square", f, t, d, 0.24);
+          playTone("triangle", f / 2, t, d, 0.18);
         });
       } else {
-        // Classic urgent double-burst buzzer
-        [0, 0.22].forEach((offset) => {
+        // Classic urgent double-burst buzzer with stronger impact & fuller duration
+        [0, 0.38, 0.76].forEach((offset) => {
           const osc = ctx.createOscillator();
+          const osc2 = ctx.createOscillator();
           const mod = ctx.createOscillator();
           const modGain = ctx.createGain();
           const gain = ctx.createGain();
 
           osc.type = "sawtooth";
-          osc.frequency.setValueAtTime(195, now + offset);
+          osc.frequency.setValueAtTime(185, now + offset);
+          osc2.type = "square";
+          osc2.frequency.setValueAtTime(92.5, now + offset);
           mod.type = "square";
-          mod.frequency.setValueAtTime(28, now + offset);
-          modGain.gain.setValueAtTime(42, now + offset);
+          mod.frequency.setValueAtTime(30, now + offset);
+          modGain.gain.setValueAtTime(48, now + offset);
 
           mod.connect(modGain).connect(osc.frequency);
           gain.gain.setValueAtTime(0.001, now + offset);
-          gain.gain.linearRampToValueAtTime(0.32 * vol, now + offset + 0.015);
-          gain.gain.setValueAtTime(0.30 * vol, now + offset + 0.14);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.19);
+          gain.gain.linearRampToValueAtTime(0.38 * vol, now + offset + 0.015);
+          gain.gain.setValueAtTime(0.34 * vol, now + offset + 0.24);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.33);
 
           osc.connect(gain).connect(ctx.destination);
+          osc2.connect(gain);
           mod.start(now + offset);
           osc.start(now + offset);
-          mod.stop(now + offset + 0.2);
-          osc.stop(now + offset + 0.2);
+          osc2.start(now + offset);
+          mod.stop(now + offset + 0.34);
+          osc.stop(now + offset + 0.34);
+          osc2.stop(now + offset + 0.34);
         });
       }
     } catch (_) {}
   }
 
-  function triggerBuzzAlert(senderName, forceSound = false) {
+  function triggerBuzzAlert(senderName, forceSound = false, hideSettingsDuringPreview = false) {
     const cfg = state.draftConfig || state.config;
+    const settingsEl = $("settingsBackdrop");
+    const shouldTemporarilyHide = hideSettingsDuringPreview && settingsEl && !settingsEl.classList.contains("hidden");
+    if (shouldTemporarilyHide) {
+      settingsEl.classList.add("buzz-preview-hide");
+      clearTimeout(state.buzzPreviewRestoreTimer);
+      state.buzzPreviewRestoreTimer = setTimeout(() => {
+        settingsEl.classList.remove("buzz-preview-hide");
+      }, 1750);
+    }
+
     playBuzzSound(forceSound);
 
     const animOn = cfg.buzzAnimEnabled !== false;
@@ -972,7 +1030,7 @@
         shell.classList.remove("buzzing");
         void shell.offsetWidth;
         shell.classList.add("buzzing");
-        setTimeout(() => shell.classList.remove("buzzing"), 520);
+        setTimeout(() => shell.classList.remove("buzzing"), 560);
       }
       const fx = $("buzzFxOverlay");
       if (fx && (animStyle === "thunder" || animStyle === "pulse")) {
@@ -982,7 +1040,7 @@
         clearTimeout(state.buzzFxTimer);
         state.buzzFxTimer = setTimeout(() => {
           fx.className = "buzz-fx-overlay hidden";
-        }, 980);
+        }, 1800);
       }
     }
 
@@ -1109,6 +1167,7 @@
     if (!tl) return;
     const path = (cfg.chatWallpaper || "").trim();
     if (!path) {
+      tl.classList.remove("has-wallpaper");
       tl.style.removeProperty("background-image");
       tl.style.removeProperty("background-size");
       tl.style.removeProperty("background-position");
@@ -1123,8 +1182,14 @@
       }
       if (token !== wallpaperReqToken || !dataUrl) return;
       const dim = Math.max(0, Math.min(90, Number(cfg.wallpaperDim ?? 55))) / 100;
-      const isLight = ["light", "latte", "solarized", "sakura"].includes(cfg.theme);
+      const customBg = String(cfg.bgColor || "").trim();
+      let isLight = ["light", "latte", "solarized", "sakura"].includes(cfg.theme);
+      if (/^#[0-9a-f]{6}$/i.test(customBg)) {
+        const lum = 0.299 * parseInt(customBg.slice(1, 3), 16) + 0.587 * parseInt(customBg.slice(3, 5), 16) + 0.114 * parseInt(customBg.slice(5, 7), 16);
+        isLight = lum >= 138;
+      }
       const tint = isLight ? `rgba(255, 255, 255, ${dim})` : `rgba(10, 12, 18, ${dim})`;
+      tl.classList.add("has-wallpaper");
       tl.style.backgroundImage = `linear-gradient(${tint}, ${tint}), url("${dataUrl}")`;
       tl.style.backgroundSize = "cover";
       tl.style.backgroundPosition = "center";
@@ -1567,6 +1632,7 @@
     $("onlineOnlyBtn").classList.toggle("active", state.onlineOnly);
 
     if (state.tab === "directory") {
+      renderRecentTabs(convos);
       const visibleContacts = state.contacts.filter((c) => !c.isHidden);
       const onlineTotal = visibleContacts.filter((c) => Boolean(statusClass(c.status))).length;
       $("onlineOnlyBtn").textContent = state.onlineOnly ? `Online (${onlineTotal})` : `All (${visibleContacts.length})`;
@@ -1645,6 +1711,7 @@
     }
 
     if (state.tab === "starred") {
+      renderRecentTabs(convos);
       const convoTitleMap = new Map(convos.map((c) => [c.key, c]));
       const starredMsgs = state.messages
         .filter((m) => {
@@ -1701,22 +1768,7 @@
       return;
     }
 
-    let listSource = convos;
-    if (state.tab === "recent") {
-      const recentOrder = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
-      const byKey = new Map(convos.map((c) => [c.key, c]));
-      const ordered = [];
-      for (const rk of recentOrder) {
-        if (byKey.has(rk)) ordered.push(byKey.get(rk));
-      }
-      if (!ordered.length) {
-        // Seed initial Recent view with top 15 active conversations if user hasn't opened any yet
-        ordered.push(...convos.filter((c) => c.lastMsg).slice(0, 15));
-      }
-      listSource = ordered;
-    }
-
-    const filtered = listSource.filter((c) => {
+    const filtered = convos.filter((c) => {
       if (state.tab === "rooms" && !c.isRoom) return false;
       if (state.unreadOnly && !(state.unreadByConvo.get(c.key) > 0)) return false;
       if (!q) return true;
@@ -1730,12 +1782,9 @@
 
     if (!filtered.length) {
       $("convoList").innerHTML = `<div class="sidebar-empty">${
-        state.tab === "recent"
-          ? "No recent chats yet — open any conversation to pin it here"
-          : state.unreadOnly
-            ? "All caught up — no unread chats"
-            : "No matching conversations"
+        state.unreadOnly ? "All caught up — no unread chats" : "No matching conversations"
       }</div>`;
+      renderRecentTabs(convos);
       return;
     }
 
@@ -1783,13 +1832,13 @@
                   ${isConvoPinned(c.key) ? `<span class="convo-flag" title="Pinned">📌</span>` : ""}
                   ${isConvoMuted(c.key) ? `<span class="convo-flag" title="Muted">🔇</span>` : ""}
                   ${unread > 0 ? `<span class="unread-pill">${unread}</span>` : ""}
-                  ${state.tab === "recent" ? `<span class="recent-remove-btn" data-remove-recent="${esc(c.key)}" title="Remove from Recent">✕</span>` : ""}
                 </span>
               </div>
             </div>
           </button>`;
       })
       .join("");
+    renderRecentTabs(convos);
   }
 
   function renderHeader() {
@@ -2930,13 +2979,88 @@
     renderAttachQueue();
   }
 
-  function touchRecentConvo(key) {
+  function renderRecentTabs(convosArg) {
+    const bar = $("recentTabsBar");
+    const listEl = $("recentTabsList");
+    const clearBtn = $("clearRecentTabsBtn");
+    if (!bar || !listEl) return;
+
+    const recentKeys = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
+    if (!recentKeys.length) {
+      bar.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+
+    const convos = convosArg || buildConversations();
+    const byKey = new Map(convos.map((c) => [c.key, c]));
+    const items = [];
+    for (const rk of recentKeys) {
+      if (byKey.has(rk)) {
+        items.push(byKey.get(rk));
+      } else if (rk.startsWith("dm:")) {
+        const rawName = rk.slice(3);
+        const contact = (state.contacts || []).find((c) => (c.displayName || "").trim().toLowerCase() === rawName);
+        if (contact) {
+          items.push({
+            key: rk,
+            title: contact.displayName,
+            isRoom: false,
+            status: contact.status || "",
+            avatarUrl: contact.avatarUrl || "",
+          });
+        }
+      }
+    }
+
+    if (!items.length) {
+      bar.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+
+    bar.classList.remove("hidden");
+    if (clearBtn) clearBtn.classList.toggle("hidden", items.length < 3);
+
+    listEl.innerHTML = items
+      .map((c) => {
+        const active = state.activeConvo === c.key ? "active" : "";
+        const unread = state.unreadByConvo.get(c.key) || 0;
+        const [fg, bg] = hashColor(c.title);
+        const sc = !c.isRoom ? statusClass(c.status) : "";
+        const avHtml = avatarInner(c.title, c.isRoom, c.avatarUrl);
+        return `
+          <div class="recent-tab ${active}" role="button" tabindex="0" data-rtab="${esc(c.key)}" title="${esc(c.title)}">
+            <span class="recent-tab-av-wrap">
+              <span class="recent-tab-av" style="color:${fg};background:${bg};">${avHtml}</span>
+              ${sc ? `<span class="recent-tab-dot ${sc}"></span>` : ""}
+            </span>
+            <span class="recent-tab-name">${esc(c.title)}</span>
+            ${unread > 0 ? `<span class="recent-tab-unread">${unread > 99 ? "99+" : unread}</span>` : ""}
+            <span class="recent-tab-close" data-rtab-close="${esc(c.key)}" title="Close tab">✕</span>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function touchRecentConvo(key, bringToFrontIfNew = true) {
     if (!key) return;
     const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
-    const next = [key, ...prev.filter((k) => k !== key)].slice(0, 25);
-    if (prev[0] === next[0] && prev.length === next.length) return;
+    // If already open in the strip, keep its position so tabs don't jump under the cursor
+    if (prev.includes(key)) return;
+    if (!bringToFrontIfNew) return;
+    const next = [key, ...prev].slice(0, 12);
     state.config.recentConvos = next;
     api()?.SaveConfig?.(state.config).catch(() => {});
+  }
+
+  function closeRecentTab(key) {
+    if (!key) return;
+    const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
+    const next = prev.filter((x) => x !== key);
+    state.config.recentConvos = next;
+    api()?.SaveConfig?.(state.config).catch(() => {});
+    renderRecentTabs();
   }
 
   function selectConversation(key, jumpMsgId = "", jumpMsgKey = "") {
@@ -3940,16 +4064,31 @@
   async function loadMyProfileForm() {
     profileDraft = { photoPath: "", removePhoto: false, dirty: false };
     const meName = state.status.selfName || state.auth.displayName || state.auth.username || "Not signed in";
-    if ($("profileNameLabel")) $("profileNameLabel").textContent = meName;
-    if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "";
+    const myBare = (state.auth?.myJid || "").toLowerCase().split("/")[0];
+    const cachedSelf = (state.contacts || []).find((c) => {
+      const ck = (c.userKey || "").toLowerCase().split("/")[0];
+      return (myBare && ck === myBare) || (meName && (c.displayName || "").toLowerCase() === meName.toLowerCase());
+    });
+    // Populate immediately from local state so the Account tab renders in 0ms without waiting on vCard IQ
+    if ($("profileNameLabel")) $("profileNameLabel").textContent = (cachedSelf && cachedSelf.displayName) || meName;
+    if ($("profileTitleInput")) $("profileTitleInput").value = (cachedSelf && cachedSelf.title) || "";
+    if ($("profileEmailInput")) $("profileEmailInput").value = (cachedSelf && cachedSelf.email) || "";
+    if ($("profilePhoneInput")) $("profilePhoneInput").value = (cachedSelf && cachedSelf.phone) || "";
+    if ($("profileAvatarPreview")) {
+      const cachedAv = cachedSelf && cachedSelf.avatarUrl;
+      $("profileAvatarPreview").innerHTML = cachedAv
+        ? `<img src="${cachedAv}" alt="" />`
+        : esc(initials((cachedSelf && cachedSelf.displayName) || meName));
+    }
+    if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "Changes apply when you click Save Changes below.";
     try {
       const p = await api()?.GetMyProfile?.();
-      if (!p) return;
+      if (!p || profileDraft.dirty) return;
       if ($("profileNameLabel")) $("profileNameLabel").textContent = p.displayName || meName;
       if ($("profileTitleInput")) $("profileTitleInput").value = p.title || "";
       if ($("profileEmailInput")) $("profileEmailInput").value = p.email || "";
       if ($("profilePhoneInput")) $("profilePhoneInput").value = p.phone || "";
-      if ($("profileAvatarPreview")) {
+      if ($("profileAvatarPreview") && !profileDraft.photoPath && !profileDraft.removePhoto) {
         $("profileAvatarPreview").innerHTML = p.avatarUrl
           ? `<img src="${p.avatarUrl}" alt="" />`
           : esc(initials(p.displayName || meName));
@@ -4508,20 +4647,45 @@
     };
 
     $("convoList").onclick = (e) => {
-      const rem = e.target.closest("[data-remove-recent]");
-      if (rem) {
-        e.stopPropagation();
-        const k = rem.dataset.removeRecent;
-        const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
-        state.config.recentConvos = prev.filter((x) => x !== k);
-        api()?.SaveConfig?.(state.config).catch(() => {});
-        renderSidebar();
-        return;
-      }
       const row = e.target.closest(".convo-row");
       if (!row) return;
       selectConversation(row.dataset.convo, row.dataset.jumpId || "", row.dataset.jumpKey || "");
     };
+
+    if ($("recentTabsList")) {
+      $("recentTabsList").onclick = (e) => {
+        const closeBtn = e.target.closest("[data-rtab-close]");
+        if (closeBtn) {
+          e.stopPropagation();
+          closeRecentTab(closeBtn.dataset.rtabClose);
+          return;
+        }
+        const tab = e.target.closest("[data-rtab]");
+        if (tab) selectConversation(tab.dataset.rtab);
+      };
+      $("recentTabsList").addEventListener("auxclick", (e) => {
+        if (e.button === 1) {
+          const tab = e.target.closest("[data-rtab]");
+          if (tab) {
+            e.preventDefault();
+            closeRecentTab(tab.dataset.rtab);
+          }
+        }
+      });
+      $("recentTabsList").addEventListener("wheel", (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          $("recentTabsList").scrollLeft += e.deltaY;
+          e.preventDefault();
+        }
+      }, { passive: false });
+    }
+    if ($("clearRecentTabsBtn")) {
+      $("clearRecentTabsBtn").onclick = () => {
+        state.config.recentConvos = [];
+        api()?.SaveConfig?.(state.config).catch(() => {});
+        renderRecentTabs();
+      };
+    }
 
     $("searchInput").oninput = (e) => {
       state.search = e.target.value;
@@ -5589,7 +5753,7 @@
         if (!btn || !state.draftConfig) return;
         state.draftConfig.buzzAnimStyle = btn.dataset.buzzAnim;
         syncSettingsUI(state.draftConfig);
-        triggerBuzzAlert("Preview", true);
+        triggerBuzzAlert("Preview", true, true);
       };
     }
 
@@ -5865,7 +6029,7 @@
     };
 
     $("testSoundBtn").onclick = () => playMessageSound(true);
-    $("testBuzzBtn").onclick = () => triggerBuzzAlert("Test Buzz", true);
+    $("testBuzzBtn").onclick = () => triggerBuzzAlert("Test Buzz", true, true);
 
     $("saveSettingsBtn").onclick = async () => {
       if (!state.draftConfig) return;
@@ -5966,7 +6130,6 @@
       state.messages.push(msg);
 
       const key = messageConvoKey(msg);
-      touchRecentConvo(key);
       const freshKey = `${msg.table}:${msg.logId}`;
       state.freshIds.add(freshKey);
       setTimeout(() => state.freshIds.delete(freshKey), 2500);

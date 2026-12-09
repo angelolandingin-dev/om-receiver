@@ -2026,7 +2026,9 @@ func (c *XMPPClient) FetchMyVCard() (VCardInfo, error) {
 func (c *XMPPClient) UpdateMyVCard(title, email, phone string, photoJPEG []byte, removePhoto bool) error {
 	id := "vc_set_" + generateHexID(4)
 	var b strings.Builder
-	fmt.Fprintf(&b, `<iq id='%s' type='set' from='%s'><vCard xmlns='vcard-temp'>`, xmlEscape(id), xmlEscape(c.myJID))
+	// Output Messenger's frmSettings.PublishUserProfile sends <iq id='...' type='set'><vCard ...>
+	// without a 'from' attribute and does not block waiting for an IQ result (server does not reply).
+	fmt.Fprintf(&b, `<iq id='%s' type='set'><vCard xmlns='vcard-temp'>`, xmlEscape(id))
 	fmt.Fprintf(&b, `<MOBILE_PHONE>%s</MOBILE_PHONE>`, xmlEscape(phone))
 	fmt.Fprintf(&b, `<EMAIL>%s</EMAIL>`, xmlEscape(email))
 	fmt.Fprintf(&b, `<TITLE>%s</TITLE>`, xmlEscape(title))
@@ -2036,14 +2038,7 @@ func (c *XMPPClient) UpdateMyVCard(title, email, phone string, photoJPEG []byte,
 		fmt.Fprintf(&b, `<PHOTO><TYPE>image/jpeg</TYPE><BINVAL>%s</BINVAL></PHOTO>`, base64.StdEncoding.EncodeToString(photoJPEG))
 	}
 	b.WriteString(`</vCard></iq>`)
-	resp, err := c.sendIQAndWait(id, b.String(), 15*time.Second)
-	if err != nil {
-		return err
-	}
-	if resp.Type == "error" {
-		return errors.New("server rejected profile update")
-	}
-	return nil
+	return c.sendRaw(b.String())
 }
 
 func socks5Connect(sock net.Conn, dstHash string) error {
