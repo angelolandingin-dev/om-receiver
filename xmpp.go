@@ -1407,9 +1407,20 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	now := time.Now()
 	bareFrom := bareJID(pending.FromJID)
 	srvID, _ := strconv.ParseInt(jidLocalPart(bareFrom), 10, 64)
-	msgID := pending.MessageID
+	// Use pending.Hash (the 40-char SI transfer hash) so MessageID matches sender & OMLog.db3 read receipts
+	msgID := strings.TrimSpace(pending.Hash)
+	if msgID == "" {
+		msgID = strings.TrimSpace(pending.MessageID)
+	}
 	if msgID == "" {
 		msgID = generateMessageID()
+	}
+	// Send XEP-0022 <delivered/> ack now that file bytes are saved locally
+	if !pending.IsRoom && bareFrom != "" {
+		_ = c.sendRaw(fmt.Sprintf(
+			`<message to='%s' from='%s'><x xmlns='jabber:x:event'><delivered/><id>%s</id></x></message>`,
+			xmlEscape(bareFrom), xmlEscape(c.myJID), xmlEscape(msgID),
+		))
 	}
 	msg := Message{
 		Table:      "M" + now.Format("200601"),
@@ -1422,10 +1433,12 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		To:         c.selfName,
 		ChatKey:    bareFrom,
 		IsChatroom: pending.IsRoom,
+		IsUnread:   true,
 		IsFile:     true,
 		FileName:   filepath.Base(outPath),
 		FilePath:   outPath,
 		FileSize:   formatByteSize(written),
+		FileMode:   "file received",
 		MessageID:  msgID,
 	}
 	if pending.IsRoom {
