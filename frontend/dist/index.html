@@ -790,19 +790,18 @@
                 </div>
               </div>
 
-              <div class="setting-row">
+              <div class="setting-row setting-row-stack">
                 <div>
                   <div class="setting-title">Notification chime style</div>
-                  <div class="setting-desc">Pick the tone for incoming messages</div>
+                  <div class="setting-desc">Pick the tone for incoming messages (click to preview)</div>
                 </div>
-                <div class="segmented segmented-wrap" id="soundPresetPicker">
+                <div class="option-grid option-grid-3" id="soundPresetPicker">
                   <button data-sound-val="chime">Chime</button>
                   <button data-sound-val="pop">Soft Pop</button>
-                  <button data-sound-val="ping">Crisp Ping</button>
-                  <button data-sound-val="droplet">Droplet</button>
                   <button data-sound-val="marimba">Marimba</button>
-                  <button data-sound-val="glass">Glass</button>
-                  <button data-sound-val="blip">Subtle Blip</button>
+                  <button data-sound-val="woodtap">Wood Tap</button>
+                  <button data-sound-val="bloop">Bloop</button>
+                  <button data-sound-val="chord">Warm Chord</button>
                 </div>
               </div>
 
@@ -820,17 +819,17 @@
 
             <div class="setting-section">
               <div class="section-label">Buzz Alerts &amp; Animations</div>
-              <div class="setting-row">
+              <div class="setting-row setting-row-stack">
                 <div>
                   <div class="setting-title">Buzz sound effect</div>
-                  <div class="setting-desc">Choose the audio alert played when someone buzzes you</div>
+                  <div class="setting-desc">Choose the audio alert played when someone buzzes you (click to preview)</div>
                 </div>
-                <div class="segmented segmented-wrap" id="buzzSoundPicker">
+                <div class="option-grid option-grid-3" id="buzzSoundPicker">
                   <button data-buzz-sound="thunder">Thunder</button>
                   <button data-buzz-sound="bees">Swarm</button>
-                  <button data-buzz-sound="klaxon">Red Alert</button>
-                  <button data-buzz-sound="sonar">Sonar</button>
-                  <button data-buzz-sound="knock">Knock</button>
+                  <button data-buzz-sound="klaxon">Alert</button>
+                  <button data-buzz-sound="firestorm">Firestorm</button>
+                  <button data-buzz-sound="quake">Quake</button>
                   <button data-buzz-sound="glitch">Glitch</button>
                 </div>
               </div>
@@ -843,17 +842,17 @@
                 <label class="switch"><input type="checkbox" id="buzzAnimToggle" /><span class="slider"></span></label>
               </div>
 
-              <div class="setting-row" id="buzzAnimStyleRow">
+              <div class="setting-row setting-row-stack" id="buzzAnimStyleRow">
                 <div>
                   <div class="setting-title">Buzz animation style</div>
                   <div class="setting-desc">Matched to each sound effect — mix and match freely</div>
                 </div>
-                <div class="segmented segmented-wrap" id="buzzAnimPicker">
+                <div class="option-grid option-grid-4" id="buzzAnimPicker">
                   <button data-buzz-anim="thunder">Thunder</button>
                   <button data-buzz-anim="bees">Swarm</button>
-                  <button data-buzz-anim="klaxon">Red Alert</button>
-                  <button data-buzz-anim="sonar">Sonar</button>
-                  <button data-buzz-anim="knock">Knock</button>
+                  <button data-buzz-anim="klaxon">Alert</button>
+                  <button data-buzz-anim="firestorm">Firestorm</button>
+                  <button data-buzz-anim="quake">Quake</button>
                   <button data-buzz-anim="glitch">Glitch</button>
                   <button data-buzz-anim="none">None</button>
                 </div>

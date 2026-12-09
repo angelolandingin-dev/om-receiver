@@ -860,26 +860,53 @@
       if (preset === "pop") {
         playTone("sine", 540, now, 0.09, 0.28);
         playTone("sine", 820, now + 0.045, 0.12, 0.22);
-      } else if (preset === "ping") {
-        playTone("sine", 1318.5, now, 0.22, 0.26);
-      } else if (preset === "droplet") {
-        // Crisp water-drop plink with quick upward pitch bend
-        playTone("sine", 460, now, 0.11, 0.30, 1220);
-        playTone("sine", 1480, now + 0.06, 0.14, 0.12, 1680);
       } else if (preset === "marimba") {
         // Warm woody mallet double-tap (G5 -> D6)
         playTone("triangle", 783.99, now, 0.14, 0.30);
         playTone("sine", 1567.98, now, 0.07, 0.10);
         playTone("triangle", 1174.66, now + 0.09, 0.19, 0.28);
         playTone("sine", 2349.32, now + 0.09, 0.08, 0.09);
-      } else if (preset === "glass") {
-        // Airy crystal bell shimmer
-        playTone("sine", 1760, now, 0.34, 0.18);
-        playTone("sine", 2637.02, now + 0.015, 0.28, 0.11);
-        playTone("triangle", 880, now, 0.18, 0.08);
-      } else if (preset === "blip") {
-        // Minimalist quiet-office micro-blip
-        playTone("sine", 680, now, 0.055, 0.22, 900);
+      } else if (preset === "woodtap") {
+        // Quiet tactile double wood-block tap (Slack Knock Brush vibe)
+        [
+          [0.00, 620, 440, 0.055, 0.28],
+          [0.075, 790, 560, 0.065, 0.24],
+        ].forEach(([st, f1, f2, d, pk]) => {
+          playTone("triangle", f1, now + st, d, pk, f2);
+          playTone("sine", f1 * 2.1, now + st, d * 0.45, pk * 0.32, f2 * 1.8);
+        });
+      } else if (preset === "bloop") {
+        // Round, friendly two-note upward synth pluck (F5 -> C6)
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(1600, now);
+        lp.connect(ctx.destination);
+        [
+          [0.00, 698.46, 0.11, 0.26],
+          [0.075, 1046.5, 0.17, 0.28],
+        ].forEach(([st, f, d, pk]) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(f * 0.94, now + st);
+          osc.frequency.exponentialRampToValueAtTime(f, now + st + 0.025);
+          g.gain.setValueAtTime(0.0001, now + st);
+          g.gain.linearRampToValueAtTime(pk * vol, now + st + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.0008, now + st + d);
+          osc.connect(g).connect(lp);
+          osc.start(now + st);
+          osc.stop(now + st + d + 0.02);
+        });
+      } else if (preset === "chord") {
+        // Soft electric-piano major-7th pluck (C5 + G5 + B5)
+        [
+          [0.00, 523.25, 0.30, 0.16],
+          [0.02, 783.99, 0.28, 0.14],
+          [0.04, 987.77, 0.26, 0.12],
+        ].forEach(([st, f, d, pk]) => {
+          playTone("sine", f, now + st, d, pk);
+          playTone("triangle", f * 2, now + st, d * 0.35, pk * 0.22);
+        });
       } else {
         // Crisp two-tone desktop messenger chime (C6 -> G6)
         playTone("triangle", 1046.5, now, 0.16, 0.24);
@@ -888,21 +915,27 @@
     } catch (_) {}
   }
 
+  function normalizeSoundPreset(raw) {
+    const k = String(raw || "chime").toLowerCase();
+    return ["chime", "pop", "marimba", "woodtap", "bloop", "chord"].includes(k) ? k : "chime";
+  }
+
   function normalizeBuzzSound(raw) {
     const k = String(raw || "thunder").toLowerCase();
     if (k === "classic") return "bees";
-    if (k === "doorbell") return "knock";
+    if (k === "sonar") return "firestorm";
+    if (k === "doorbell" || k === "knock") return "quake";
     if (k === "retro") return "glitch";
-    return ["thunder", "bees", "klaxon", "sonar", "knock", "glitch"].includes(k) ? k : "thunder";
+    return ["thunder", "bees", "klaxon", "firestorm", "quake", "glitch"].includes(k) ? k : "thunder";
   }
 
   function normalizeBuzzAnim(raw) {
     const k = String(raw || "thunder").toLowerCase();
     if (k === "classic" || k === "shake") return "bees";
-    if (k === "pulse") return "sonar";
-    if (k === "doorbell") return "knock";
+    if (k === "pulse" || k === "sonar") return "firestorm";
+    if (k === "doorbell" || k === "knock") return "quake";
     if (k === "retro") return "glitch";
-    return ["thunder", "bees", "klaxon", "sonar", "knock", "glitch", "none"].includes(k) ? k : "thunder";
+    return ["thunder", "bees", "klaxon", "firestorm", "quake", "glitch", "none"].includes(k) ? k : "thunder";
   }
 
   function playBuzzSound(force = false) {
@@ -1023,52 +1056,105 @@
           playTone("sawtooth", 780, now + offset, 0.36, 0.14, 1320);
           playTone("sine", 92, now + offset, 0.42, 0.28, 72);
         });
-      } else if (preset === "sonar") {
-        // Active submarine sonar ping + decaying watery echoes
-        [
-          [0.00, 0.44, 0.85, 1380],
-          [0.52, 0.24, 0.80, 1372],
-          [1.08, 0.12, 0.85, 1365],
-          [1.64, 0.05, 0.90, 1358],
-        ].forEach(([offset, peak, d, f]) => {
-          playTone("sine", f, now + offset, d, peak);
-          playTone("sine", f * 2.01, now + offset, d * 0.55, peak * 0.24);
-          playTone("triangle", f * 0.5, now + offset, d * 0.45, peak * 0.10);
-        });
-      } else if (preset === "knock") {
-        // Realistic 3+2 hollow wooden door knock (bandpass wood-thud + resonant knock body)
-        const knocks = [
-          [0.00, 0.92, 190],
-          [0.22, 0.88, 178],
-          [0.44, 0.96, 185],
-          [0.94, 1.00, 172],
-          [1.14, 0.94, 184],
-        ];
+      } else if (preset === "firestorm") {
+        // Roaring flame whoosh + bright crackling ember sparks (~2.4s)
+        const dur = 2.4;
         const sr = ctx.sampleRate;
-        knocks.forEach(([offset, amp, bodyHz]) => {
-          const nLen = Math.floor(sr * 0.09);
-          const nBuf = ctx.createBuffer(1, nLen, sr);
-          const nData = nBuf.getChannelData(0);
-          for (let i = 0; i < nLen; i++) {
-            const t = i / sr;
-            nData[i] = (Math.random() * 2 - 1) * Math.exp(-t * 58);
-          }
-          const src = ctx.createBufferSource();
-          src.buffer = nBuf;
-          const bp = ctx.createBiquadFilter();
-          bp.type = "bandpass";
-          bp.frequency.setValueAtTime(780, now + offset);
-          bp.Q.setValueAtTime(1.6, now + offset);
-          const ng = ctx.createGain();
-          ng.gain.setValueAtTime(0.95 * amp * vol, now + offset);
-          ng.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.085);
-          src.connect(bp).connect(ng).connect(ctx.destination);
-          src.start(now + offset);
+        const len = Math.floor(sr * dur);
+        const roarBuf = ctx.createBuffer(1, len, sr);
+        const roarData = roarBuf.getChannelData(0);
+        let pink = 0;
+        for (let i = 0; i < len; i++) {
+          const t = i / sr;
+          pink = 0.92 * pink + (Math.random() * 2 - 1) * 0.25;
+          const swell = t < 0.22 ? t / 0.22 : Math.exp(-(t - 0.22) * 1.15);
+          const surge = 1 + 0.35 * Math.sin(t * 7.5);
+          roarData[i] = Math.max(-1, Math.min(1, pink * 3.4 * swell * surge));
+        }
+        const roarSrc = ctx.createBufferSource();
+        roarSrc.buffer = roarBuf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(280, now);
+        bp.frequency.exponentialRampToValueAtTime(920, now + 0.30);
+        bp.frequency.exponentialRampToValueAtTime(320, now + dur);
+        bp.Q.setValueAtTime(0.85, now);
+        const rg = ctx.createGain();
+        rg.gain.setValueAtTime(0.85 * vol, now);
+        rg.gain.exponentialRampToValueAtTime(0.001, now + dur);
+        roarSrc.connect(bp).connect(rg).connect(ctx.destination);
+        roarSrc.start(now);
 
-          // Hollow wooden door resonance
-          playTone("triangle", bodyHz, now + offset, 0.11, 0.52 * amp, bodyHz * 0.58);
-          playTone("sine", bodyHz * 2.3, now + offset, 0.06, 0.22 * amp, bodyHz * 1.4);
-        });
+        // Crisp fire crackle pops
+        const popBuf = ctx.createBuffer(1, len, sr);
+        const popData = popBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          const t = i / sr;
+          if (Math.random() < 0.0045 * (1 - t / dur)) {
+            popData[i] = (Math.random() * 2 - 1) * 0.95;
+          }
+        }
+        const popSrc = ctx.createBufferSource();
+        popSrc.buffer = popBuf;
+        const hp = ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.setValueAtTime(1800, now);
+        const pg = ctx.createGain();
+        pg.gain.setValueAtTime(0.65 * vol, now);
+        popSrc.connect(hp).connect(pg).connect(ctx.destination);
+        popSrc.start(now);
+
+        playTone("sine", 110, now, 0.75, 0.36, 42);
+      } else if (preset === "quake") {
+        // Heavy seismic sub-bass rumble + twin impact thuds + falling gravel grit (~2.5s)
+        const dur = 2.5;
+        const sr = ctx.sampleRate;
+        const len = Math.floor(sr * dur);
+        const qBuf = ctx.createBuffer(1, len, sr);
+        const qData = qBuf.getChannelData(0);
+        let brown = 0;
+        for (let i = 0; i < len; i++) {
+          const t = i / sr;
+          brown = (brown + 0.036 * (Math.random() * 2 - 1)) / 1.036;
+          const shake1 = Math.exp(-Math.pow((t - 0.35) / 0.42, 2));
+          const shake2 = Math.exp(-Math.pow((t - 1.15) / 0.50, 2)) * 0.9;
+          const tremor = 0.75 + 0.25 * Math.sin(t * 28);
+          qData[i] = Math.max(-1, Math.min(1, brown * 5.6 * (shake1 + shake2) * tremor));
+        }
+        const qSrc = ctx.createBufferSource();
+        qSrc.buffer = qBuf;
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(190, now);
+        lp.frequency.exponentialRampToValueAtTime(75, now + dur);
+        const qg = ctx.createGain();
+        qg.gain.setValueAtTime(0.95 * vol, now);
+        qg.gain.exponentialRampToValueAtTime(0.001, now + dur);
+        qSrc.connect(lp).connect(qg).connect(ctx.destination);
+        qSrc.start(now);
+
+        // Heavy seismic impact thuds + crumbling debris crackle
+        playTone("sine", 78, now + 0.02, 0.65, 0.58, 24);
+        playTone("triangle", 64, now + 0.85, 0.80, 0.52, 20);
+        const gritBuf = ctx.createBuffer(1, Math.floor(sr * 1.8), sr);
+        const gritData = gritBuf.getChannelData(0);
+        for (let i = 0; i < gritData.length; i++) {
+          const t = i / sr;
+          if (Math.random() < 0.012 * (1 - t / 1.8)) {
+            gritData[i] = (Math.random() * 2 - 1) * 0.7;
+          }
+        }
+        const gritSrc = ctx.createBufferSource();
+        gritSrc.buffer = gritBuf;
+        const gbp = ctx.createBiquadFilter();
+        gbp.type = "bandpass";
+        gbp.frequency.setValueAtTime(950, now);
+        gbp.Q.setValueAtTime(0.9, now);
+        const gg = ctx.createGain();
+        gg.gain.setValueAtTime(0.45 * vol, now + 0.12);
+        gg.gain.exponentialRampToValueAtTime(0.001, now + 1.9);
+        gritSrc.connect(gbp).connect(gg).connect(ctx.destination);
+        gritSrc.start(now + 0.12);
       } else if (preset === "glitch") {
         // Cyberpunk digital glitch burst: rapid FM data-chirps + static snaps + power-drop
         const chirps = [
@@ -1482,9 +1568,8 @@
     }
 
     if (animStyle === "klaxon") {
-      // Red Alert: dual sweeping volumetric emergency beacons + pulsing crimson vignette + scrolling hazard chevron bars
-      const totalDur = 2.25;
-      const barH = 18;
+      // Alert: sleek crimson peripheral glow + sweeping soft spotlight + minimal corner HUD brackets
+      const totalDur = 2.15;
       const frame = (now) => {
         const t = (now - start) / 1000;
         if (t >= totalDur) {
@@ -1492,181 +1577,53 @@
           return;
         }
         const env = t < 0.12 ? t / 0.12 : t > totalDur - 0.35 ? (totalDur - t) / 0.35 : 1;
-        const pulse = 0.55 + 0.45 * Math.sin(t * Math.PI * 3.85);
+        const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * Math.PI * 3.8));
         ctx.clearRect(0, 0, w, h);
 
-        // Pulsing red-alert edge vignette
-        const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.2, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+        // Clean crimson peripheral vignette
+        const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
         vig.addColorStop(0, "rgba(220, 38, 38, 0)");
-        vig.addColorStop(1, `rgba(220, 38, 38, ${(0.42 * env * pulse).toFixed(3)})`);
+        vig.addColorStop(1, `rgba(220, 38, 38, ${(0.36 * env * pulse).toFixed(3)})`);
         ctx.fillStyle = vig;
         ctx.fillRect(0, 0, w, h);
 
-        // Two sweeping emergency spotlight cones from top-left and top-right
-        const beamLen = Math.hypot(w, h) * 1.05;
-        const drawBeam = (ox, oy, ang, colorRgba) => {
-          ctx.save();
-          ctx.translate(ox, oy);
-          ctx.rotate(ang);
-          const grad = ctx.createLinearGradient(0, 0, beamLen, 0);
-          grad.addColorStop(0, colorRgba.replace("ALPHA", (0.48 * env).toFixed(3)));
-          grad.addColorStop(0.55, colorRgba.replace("ALPHA", (0.16 * env).toFixed(3)));
-          grad.addColorStop(1, colorRgba.replace("ALPHA", "0"));
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.moveTo(0, 0);
-          ctx.lineTo(beamLen, -beamLen * 0.22);
-          ctx.lineTo(beamLen, beamLen * 0.22);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        };
-        const sweepL = 0.35 + Math.sin(t * 4.4) * 0.55;
-        const sweepR = Math.PI - 0.35 - Math.sin(t * 4.4 + 0.6) * 0.55;
-        drawBeam(0, 0, sweepL, "rgba(239, 68, 68, ALPHA)");
-        drawBeam(w, 0, sweepR, "rgba(245, 158, 11, ALPHA)");
-
-        // Scrolling diagonal hazard chevron strips at top & bottom edges
-        const drawHazardBar = (y, dir) => {
-          ctx.save();
-          ctx.globalAlpha = 0.82 * env * (0.65 + 0.35 * pulse);
-          ctx.beginPath();
-          ctx.rect(0, y, w, barH);
-          ctx.clip();
-          ctx.fillStyle = "rgba(18, 18, 22, 0.92)";
-          ctx.fillRect(0, y, w, barH);
-          const stripeW = 28;
-          const shift = ((t * 95 * dir) % (stripeW * 2) + stripeW * 2) % (stripeW * 2);
-          ctx.fillStyle = "#ef4444";
-          for (let x = -stripeW * 4 + shift; x < w + stripeW * 4; x += stripeW * 2) {
-            ctx.beginPath();
-            ctx.moveTo(x, y + barH);
-            ctx.lineTo(x + stripeW, y + barH);
-            ctx.lineTo(x + stripeW + barH, y);
-            ctx.lineTo(x + barH, y);
-            ctx.closePath();
-            ctx.fill();
-          }
-          ctx.restore();
-        };
-        drawHazardBar(0, 1);
-        drawHazardBar(h - barH, -1);
-
-        state.buzzFxRaf = requestAnimationFrame(frame);
-      };
-      state.buzzFxRaf = requestAnimationFrame(frame);
-      return;
-    }
-
-    if (animStyle === "sonar") {
-      // Submarine Radar Sweep: emerald reticle + rotating phosphor wedge + glowing target blips
-      const totalDur = 2.4;
-      const cx = w * 0.5;
-      const cy = h * 0.5;
-      const radius = Math.min(w, h) * 0.42;
-      const blips = Array.from({ length: 6 }, (_, i) => {
-        const ang = (i / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
-        const r = radius * (0.24 + Math.random() * 0.66);
-        return { ang: (ang + Math.PI * 2) % (Math.PI * 2), x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, pingAt: -1 };
-      });
-      let prevSweep = -Math.PI / 2;
-
-      const frame = (now) => {
-        const t = (now - start) / 1000;
-        if (t >= totalDur) {
-          stopBuzzFxCanvas();
-          return;
-        }
-        const env = t < 0.15 ? t / 0.15 : t > totalDur - 0.45 ? (totalDur - t) / 0.45 : 1;
-        ctx.clearRect(0, 0, w, h);
-
-        // Subtle dark radar backdrop disc
-        const bg = ctx.createRadialGradient(cx, cy, radius * 0.05, cx, cy, radius * 1.08);
-        bg.addColorStop(0, `rgba(4, 34, 28, ${(0.34 * env).toFixed(3)})`);
-        bg.addColorStop(0.85, `rgba(4, 28, 24, ${(0.22 * env).toFixed(3)})`);
-        bg.addColorStop(1, "rgba(4, 28, 24, 0)");
-        ctx.fillStyle = bg;
+        // Subtle sweeping spotlight glow from top-center
+        const beamLen = Math.hypot(w, h) * 0.95;
+        ctx.save();
+        ctx.translate(w * 0.5, -10);
+        ctx.rotate(Math.PI * 0.5 + Math.sin(t * 3.8) * 0.78);
+        const grad = ctx.createLinearGradient(0, 0, beamLen, 0);
+        grad.addColorStop(0, `rgba(239, 68, 68, ${(0.28 * env).toFixed(3)})`);
+        grad.addColorStop(0.55, `rgba(239, 68, 68, ${(0.08 * env).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(239, 68, 68, 0)");
+        ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(cx, cy, radius * 1.08, 0, Math.PI * 2);
+        ctx.moveTo(0, 0);
+        ctx.lineTo(beamLen, -beamLen * 0.18);
+        ctx.lineTo(beamLen, beamLen * 0.18);
+        ctx.closePath();
         ctx.fill();
-
-        // Range rings + crosshair axes
-        ctx.save();
-        ctx.strokeStyle = `rgba(52, 211, 153, ${(0.36 * env).toFixed(3)})`;
-        ctx.lineWidth = 1.2;
-        for (const frac of [0.25, 0.5, 0.75, 1.0]) {
-          ctx.beginPath();
-          ctx.arc(cx, cy, radius * frac, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        ctx.strokeStyle = `rgba(52, 211, 153, ${(0.22 * env).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.moveTo(cx - radius, cy);
-        ctx.lineTo(cx + radius, cy);
-        ctx.moveTo(cx, cy - radius);
-        ctx.lineTo(cx, cy + radius);
-        ctx.stroke();
         ctx.restore();
 
-        // Rotating sweep beam (1.35 rotations over duration)
-        const sweepAng = -Math.PI / 2 + (t / totalDur) * Math.PI * 2 * 1.35;
-        const trailSpan = 0.85;
-        const steps = 18;
-        for (let i = 0; i < steps; i++) {
-          const a0 = sweepAng - (i / steps) * trailSpan;
-          const a1 = sweepAng - ((i + 1) / steps) * trailSpan;
-          const frac = 1 - i / steps;
-          ctx.fillStyle = `rgba(16, 185, 129, ${(0.30 * frac * frac * env).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.arc(cx, cy, radius, a1, a0);
-          ctx.closePath();
-          ctx.fill();
-        }
-
-        // Leading bright phosphor line
+        // Crisp thin corner HUD brackets
+        const m = 18;
+        const bLen = 28;
         ctx.save();
-        ctx.strokeStyle = `rgba(167, 243, 208, ${(0.95 * env).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(248, 113, 113, ${(0.88 * env * pulse).toFixed(3)})`;
         ctx.lineWidth = 2.2;
-        ctx.shadowColor = "rgba(52, 211, 153, 0.95)";
-        ctx.shadowBlur = 14;
+        ctx.shadowColor = "rgba(239, 68, 68, 0.85)";
+        ctx.shadowBlur = 12;
         ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(sweepAng) * radius, cy + Math.sin(sweepAng) * radius);
+        // Top-left
+        ctx.moveTo(m, m + bLen); ctx.lineTo(m, m); ctx.lineTo(m + bLen, m);
+        // Top-right
+        ctx.moveTo(w - m - bLen, m); ctx.lineTo(w - m, m); ctx.lineTo(w - m, m + bLen);
+        // Bottom-left
+        ctx.moveTo(m, h - m - bLen); ctx.lineTo(m, h - m); ctx.lineTo(m + bLen, h - m);
+        // Bottom-right
+        ctx.moveTo(w - m - bLen, h - m); ctx.lineTo(w - m, h - m); ctx.lineTo(w - m, h - m - bLen);
         ctx.stroke();
         ctx.restore();
-
-        // Trigger blips as sweep passes over their angle
-        const normPrev = ((prevSweep % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-        const normCur = ((sweepAng % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-        for (const b of blips) {
-          const crossed = normCur >= normPrev
-            ? (b.ang >= normPrev && b.ang <= normCur)
-            : (b.ang >= normPrev || b.ang <= normCur);
-          if (crossed) b.pingAt = t;
-          if (b.pingAt >= 0) {
-            const age = t - b.pingAt;
-            if (age < 1.15) {
-              const ba = (1 - age / 1.15) * env;
-              // Expanding blip echo ring
-              ctx.strokeStyle = `rgba(110, 231, 183, ${(0.75 * ba).toFixed(3)})`;
-              ctx.lineWidth = 1.5;
-              ctx.beginPath();
-              ctx.arc(b.x, b.y, 4 + age * 28, 0, Math.PI * 2);
-              ctx.stroke();
-              // Bright phosphor target dot
-              ctx.save();
-              ctx.fillStyle = `rgba(209, 250, 229, ${ba.toFixed(3)})`;
-              ctx.shadowColor = "rgba(16, 185, 129, 0.95)";
-              ctx.shadowBlur = 12;
-              ctx.beginPath();
-              ctx.arc(b.x, b.y, 4.2, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.restore();
-            }
-          }
-        }
-        prevSweep = sweepAng;
 
         state.buzzFxRaf = requestAnimationFrame(frame);
       };
@@ -1674,17 +1631,25 @@
       return;
     }
 
-    if (animStyle === "knock") {
-      // 5 synced wood-knock impacts with comic shock-lines, concentric thump ripples & screen jolt
-      const totalDur = 1.85;
-      const knocks = [
-        { t0: 0.00, x: w * 0.44, y: h * 0.42, scale: 1.0, jolted: false },
-        { t0: 0.22, x: w * 0.56, y: h * 0.46, scale: 0.96, jolted: false },
-        { t0: 0.44, x: w * 0.48, y: h * 0.55, scale: 1.08, jolted: false },
-        { t0: 0.94, x: w * 0.53, y: h * 0.44, scale: 1.18, jolted: false },
-        { t0: 1.14, x: w * 0.46, y: h * 0.52, scale: 1.12, jolted: false },
-      ];
-      const shell = $("appShell");
+    if (animStyle === "firestorm") {
+      // Firestorm: heat-wave inferno glow at bottom + 60 rising glowing embers & swirling sparks
+      const totalDur = 2.4;
+      const embers = Array.from({ length: 64 }, () => ({
+        x: Math.random() * w,
+        y: h + 10 + Math.random() * 110,
+        vx: (Math.random() - 0.5) * 95,
+        vy: -(160 + Math.random() * 340),
+        size: 1.6 + Math.random() * 4.2,
+        wobble: Math.random() * Math.PI * 2,
+        wobbleFreq: 4 + Math.random() * 6,
+        delay: Math.random() * 0.55,
+        hot: Math.random(),
+      }));
+      const plumes = Array.from({ length: 12 }, (_, i) => ({
+        x: (i / 11) * w,
+        phase: Math.random() * Math.PI * 2,
+        r: 90 + Math.random() * 110,
+      }));
 
       const frame = (now) => {
         const t = (now - start) / 1000;
@@ -1692,62 +1657,148 @@
           stopBuzzFxCanvas();
           return;
         }
+        const env = t < 0.18 ? t / 0.18 : t > totalDur - 0.55 ? (totalDur - t) / 0.55 : 1;
         ctx.clearRect(0, 0, w, h);
 
-        for (const k of knocks) {
-          const lt = t - k.t0;
+        // Warm inferno horizon glow at bottom
+        const horizon = ctx.createLinearGradient(0, h, 0, h * 0.35);
+        horizon.addColorStop(0, `rgba(234, 88, 12, ${(0.52 * env).toFixed(3)})`);
+        horizon.addColorStop(0.35, `rgba(249, 115, 22, ${(0.24 * env).toFixed(3)})`);
+        horizon.addColorStop(0.75, `rgba(251, 146, 60, ${(0.06 * env).toFixed(3)})`);
+        horizon.addColorStop(1, "rgba(251, 146, 60, 0)");
+        ctx.fillStyle = horizon;
+        ctx.fillRect(0, 0, w, h);
+
+        // Flickering flame tongues along bottom edge
+        for (const pl of plumes) {
+          const flick = 0.72 + 0.28 * Math.sin(t * 11 + pl.phase);
+          const pr = pl.r * flick;
+          const pg = ctx.createRadialGradient(pl.x, h + 12, 8, pl.x, h - pr * 0.25, pr);
+          pg.addColorStop(0, `rgba(254, 240, 138, ${(0.45 * env * flick).toFixed(3)})`);
+          pg.addColorStop(0.45, `rgba(249, 115, 22, ${(0.26 * env * flick).toFixed(3)})`);
+          pg.addColorStop(1, "rgba(220, 38, 38, 0)");
+          ctx.fillStyle = pg;
+          ctx.beginPath();
+          ctx.arc(pl.x, h - pr * 0.12, pr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Rising glowing embers & streaks
+        ctx.save();
+        for (const e of embers) {
+          const lt = t - e.delay;
           if (lt < 0) continue;
-          if (!k.jolted && shell) {
-            k.jolted = true;
+          const x = e.x + e.vx * lt + Math.sin(lt * e.wobbleFreq + e.wobble) * 26;
+          const y = e.y + e.vy * lt - 28 * lt * lt;
+          if (y < -20) continue;
+          const lifeAlpha = Math.max(0, 1 - lt / (totalDur - e.delay)) * env;
+          const col = e.hot > 0.65 ? `rgba(254, 249, 195, ${lifeAlpha.toFixed(3)})`
+            : e.hot > 0.3 ? `rgba(251, 146, 60, ${lifeAlpha.toFixed(3)})`
+            : `rgba(239, 68, 68, ${lifeAlpha.toFixed(3)})`;
+          ctx.fillStyle = col;
+          ctx.shadowColor = "rgba(249, 115, 22, 0.9)";
+          ctx.shadowBlur = 10;
+          ctx.beginPath();
+          ctx.ellipse(x, y, e.size * 0.7, e.size * 1.45, -e.vx * 0.002, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        state.buzzFxRaf = requestAnimationFrame(frame);
+      };
+      state.buzzFxRaf = requestAnimationFrame(frame);
+      return;
+    }
+
+    if (animStyle === "quake") {
+      // Quake: twin seismic shakes + falling rock/debris chunks from top + rising dust clouds at bottom
+      const totalDur = 2.35;
+      const rocks = Array.from({ length: 34 }, () => {
+        const sides = 5 + Math.floor(Math.random() * 3);
+        const r = 3 + Math.random() * 7.5;
+        const pts = Array.from({ length: sides }, (_, idx) => {
+          const ang = (idx / sides) * Math.PI * 2;
+          const rr = r * (0.68 + Math.random() * 0.45);
+          return [Math.cos(ang) * rr, Math.sin(ang) * rr];
+        });
+        return {
+          x: Math.random() * w,
+          y: -15 - Math.random() * 90,
+          vx: (Math.random() - 0.5) * 60,
+          vy: 120 + Math.random() * 210,
+          rot: Math.random() * Math.PI * 2,
+          vrot: (Math.random() - 0.5) * 8,
+          delay: Math.random() * 0.95,
+          pts,
+          shade: Math.floor(110 + Math.random() * 75),
+        };
+      });
+      const dust = Array.from({ length: 18 }, (_, i) => ({
+        x: (i / 17) * w + (Math.random() - 0.5) * 40,
+        r: 45 + Math.random() * 75,
+        vy: -(18 + Math.random() * 30),
+        delay: Math.random() * 0.5,
+      }));
+      const shell = $("appShell");
+      let secondShakeFired = false;
+
+      const frame = (now) => {
+        const t = (now - start) / 1000;
+        if (t >= totalDur) {
+          stopBuzzFxCanvas();
+          return;
+        }
+        if (!secondShakeFired && t >= 0.85) {
+          secondShakeFired = true;
+          api()?.ShakeWindow?.();
+          if (shell) {
             shell.classList.remove("buzzing");
             void shell.offsetWidth;
             shell.classList.add("buzzing");
           }
-          if (lt > 0.58) continue;
-          const p = lt / 0.58;
-          const ease = 1 - Math.pow(1 - p, 3);
-          const alpha = 1 - p;
+        }
+        const env = t < 0.10 ? t / 0.10 : t > totalDur - 0.5 ? (totalDur - t) / 0.5 : 1;
+        ctx.clearRect(0, 0, w, h);
 
-          // Warm amber impact flash core
-          const coreR = (14 + ease * 42) * k.scale;
-          const grad = ctx.createRadialGradient(k.x, k.y, 2, k.x, k.y, coreR);
-          grad.addColorStop(0, `rgba(255, 245, 220, ${(0.85 * alpha).toFixed(3)})`);
-          grad.addColorStop(0.5, `rgba(251, 191, 36, ${(0.40 * alpha).toFixed(3)})`);
-          grad.addColorStop(1, "rgba(251, 191, 36, 0)");
-          ctx.fillStyle = grad;
+        // Rising seismic dust clouds along bottom
+        for (const d of dust) {
+          const lt = t - d.delay;
+          if (lt < 0) continue;
+          const a = Math.max(0, 1 - lt / 1.8) * 0.26 * env;
+          const rad = d.r * (0.85 + lt * 0.45);
+          const cy = h + 10 + d.vy * lt;
+          const g = ctx.createRadialGradient(d.x, cy, 4, d.x, cy, rad);
+          g.addColorStop(0, `rgba(180, 165, 145, ${a.toFixed(3)})`);
+          g.addColorStop(1, "rgba(140, 125, 108, 0)");
+          ctx.fillStyle = g;
           ctx.beginPath();
-          ctx.arc(k.x, k.y, coreR, 0, Math.PI * 2);
+          ctx.arc(d.x, cy, rad, 0, Math.PI * 2);
           ctx.fill();
+        }
 
-          // Double shock rings
+        // Falling jagged debris chunks & dust streaks from top edge
+        for (const rk of rocks) {
+          const lt = t - rk.delay;
+          if (lt < 0) continue;
+          const x = rk.x + rk.vx * lt;
+          const y = rk.y + rk.vy * lt + 420 * lt * lt;
+          if (y > h + 30) continue;
+          const a = Math.min(1, env * 0.92);
           ctx.save();
-          ctx.strokeStyle = `rgba(253, 224, 71, ${(0.88 * alpha).toFixed(3)})`;
-          ctx.lineWidth = Math.max(1.5, 5.5 * (1 - p));
+          ctx.translate(x, y);
+          ctx.rotate(rk.rot + rk.vrot * lt);
+          ctx.fillStyle = `rgba(${rk.shade}, ${rk.shade - 8}, ${rk.shade - 18}, ${a.toFixed(3)})`;
+          ctx.strokeStyle = `rgba(40, 36, 32, ${(0.55 * a).toFixed(3)})`;
+          ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.arc(k.x, k.y, (18 + ease * 115) * k.scale, 0, Math.PI * 2);
+          ctx.moveTo(rk.pts[0][0], rk.pts[0][1]);
+          for (let i = 1; i < rk.pts.length; i++) ctx.lineTo(rk.pts[i][0], rk.pts[i][1]);
+          ctx.closePath();
+          ctx.fill();
           ctx.stroke();
-
-          ctx.strokeStyle = `rgba(255, 255, 255, ${(0.65 * alpha).toFixed(3)})`;
-          ctx.lineWidth = Math.max(1, 3 * (1 - p));
-          ctx.beginPath();
-          ctx.arc(k.x, k.y, (10 + ease * 72) * k.scale, 0, Math.PI * 2);
-          ctx.stroke();
-
-          // 12 crisp radial impact spikes
-          ctx.strokeStyle = `rgba(254, 240, 138, ${(0.9 * alpha).toFixed(3)})`;
-          ctx.lineCap = "round";
-          ctx.lineWidth = Math.max(1.2, 3.2 * (1 - p));
-          for (let i = 0; i < 12; i++) {
-            const ang = (i / 12) * Math.PI * 2 + (k.t0 * 5);
-            const r1 = (20 + ease * 58) * k.scale;
-            const r2 = (38 + ease * 125) * k.scale;
-            ctx.beginPath();
-            ctx.moveTo(k.x + Math.cos(ang) * r1, k.y + Math.sin(ang) * r1);
-            ctx.lineTo(k.x + Math.cos(ang) * r2, k.y + Math.sin(ang) * r2);
-            ctx.stroke();
-          }
           ctx.restore();
         }
+
         state.buzzFxRaf = requestAnimationFrame(frame);
       };
       state.buzzFxRaf = requestAnimationFrame(frame);
@@ -1829,7 +1880,7 @@
     const animOn = cfg.buzzAnimEnabled !== false;
     const animStyle = normalizeBuzzAnim(cfg.buzzAnimStyle);
     if (animOn && animStyle !== "none") {
-      if (animStyle === "thunder" || animStyle === "bees" || animStyle === "klaxon" || animStyle === "glitch") {
+      if (animStyle === "thunder" || animStyle === "bees" || animStyle === "klaxon" || animStyle === "quake" || animStyle === "glitch") {
         api()?.ShakeWindow?.();
         const shell = $("appShell");
         shell.classList.remove("buzzing");
@@ -4697,7 +4748,7 @@
       b.classList.toggle("active", b.dataset.fontVal === (cfg.fontFamily || "system"))
     );
     document.querySelectorAll("#soundPresetPicker button").forEach((b) =>
-      b.classList.toggle("active", b.dataset.soundVal === (cfg.soundPreset || "chime"))
+      b.classList.toggle("active", b.dataset.soundVal === normalizeSoundPreset(cfg.soundPreset))
     );
     document.querySelectorAll("#buzzSoundPicker button").forEach((b) =>
       b.classList.toggle("active", b.dataset.buzzSound === normalizeBuzzSound(cfg.buzzSound))
