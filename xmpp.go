@@ -1684,22 +1684,39 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		return
 	}
 
-	// Prefer non-SSL SOCKS5 streamhosts first (port 14127 uses standard SOCKS5, whereas ssl='1' port 14122 uses custom SSLFileRouter)
-	orderedHosts := make([]rawStreamHost, 0, len(iq.Query.StreamHosts))
-	for _, sh := range iq.Query.StreamHosts {
-		if sh.SSL == "" && sh.SSL2 == "" {
-			orderedHosts = append(orderedHosts, sh)
-		}
+	// Order streamhosts:
+	// 1. Non-SSL server relay (streamer / port 14127) first — avoids 20s stalls on unreachable peer LAN IPs
+	// 2. Non-SSL peer direct streamhosts (fast 2s timeout, no c.host fallback on peer P2P ports)
+	// 3. SSL streamhosts last (port 14122 uses Output Messenger's custom SSLFileRouter)
+	c.streamMu.RLock()
+	knownStreamer := c.streamerJID
+	c.streamMu.RUnlock()
+	isRelayHost := func(sh rawStreamHost) bool {
+		j := strings.ToLower(strings.TrimSpace(sh.JID))
+		h := strings.TrimSpace(sh.Host)
+		return h == "" || h == "0.0.0.0" || h == "127.0.0.1" ||
+			(knownStreamer != "" && strings.EqualFold(sh.JID, knownStreamer)) ||
+			strings.Contains(j, "streamer") || strings.Contains(j, "proxy")
 	}
+	var tier1, tier2, tier3 []rawStreamHost
 	for _, sh := range iq.Query.StreamHosts {
 		if sh.SSL != "" || sh.SSL2 != "" {
-			orderedHosts = append(orderedHosts, sh)
+			tier3 = append(tier3, sh)
+		} else if isRelayHost(sh) {
+			tier1 = append(tier1, sh)
+		} else {
+			tier2 = append(tier2, sh)
 		}
 	}
+	orderedHosts := make([]rawStreamHost, 0, len(iq.Query.StreamHosts))
+	orderedHosts = append(orderedHosts, tier1...)
+	orderedHosts = append(orderedHosts, tier2...)
+	orderedHosts = append(orderedHosts, tier3...)
 
 	var sock net.Conn
 	var usedJID string
 	for _, sh := range orderedHosts {
+		relay := isRelayHost(sh)
 		host := strings.TrimSpace(sh.Host)
 		if host == "" || host == "0.0.0.0" || host == "127.0.0.1" {
 			host = c.host
@@ -1709,15 +1726,19 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			continue
 		}
 		useSSL := sh.SSL != "" || sh.SSL2 != ""
+		timeout := 6 * time.Second
+		if !relay {
+			timeout = 2 * time.Second
+		}
 		dial := func(h string) (net.Conn, error) {
 			a := net.JoinHostPort(h, strconv.Itoa(port))
 			if useSSL {
-				return tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", a, &tls.Config{InsecureSkipVerify: true})
+				return tls.DialWithDialer(&net.Dialer{Timeout: timeout}, "tcp", a, &tls.Config{InsecureSkipVerify: true})
 			}
-			return net.DialTimeout("tcp", a, 10*time.Second)
+			return net.DialTimeout("tcp", a, timeout)
 		}
 		conn, err := dial(host)
-		if err != nil && host != c.host && c.host != "" {
+		if err != nil && relay && host != c.host && c.host != "" {
 			conn, err = dial(c.host)
 		}
 		if err != nil {

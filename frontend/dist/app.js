@@ -892,49 +892,93 @@
       };
 
       if (preset === "thunder") {
-        // Multi-stage thunderclap: sharp electric crack + heavy brown-noise rolling rumble + sub-bass boom + aftershock
-        const dur = 2.6;
-        const len = Math.floor(ctx.sampleRate * dur);
-        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-        const data = buf.getChannelData(0);
+        // Sharp multi-strike crackling lightning + long rolling multi-wave thunder (~4.0s)
+        const dur = 4.0;
+        const sr = ctx.sampleRate;
+        const len = Math.floor(sr * dur);
+
+        // 1. Sharp crackling lightning strikes (multiple crisp bursts + micro-crackles)
+        const crackBuf = ctx.createBuffer(1, len, sr);
+        const crackData = crackBuf.getChannelData(0);
+        const strikes = [
+          [0.00, 1.00, 42],
+          [0.06, 0.85, 55],
+          [0.14, 0.95, 34],
+          [0.29, 0.72, 48],
+          [0.48, 0.90, 30],
+          [0.74, 0.65, 40],
+          [1.12, 0.50, 28],
+        ];
+        for (let i = 0; i < len; i++) {
+          const t = i / sr;
+          let env = 0;
+          for (const [st, amp, decay] of strikes) {
+            if (t >= st && t < st + 0.25) {
+              env += amp * Math.exp(-(t - st) * decay);
+            }
+          }
+          // Add sporadic sharp electric crackle sparks during the first 1.6s
+          if (t < 1.6 && Math.random() < 0.006) {
+            env += 0.65 * (1 - t / 1.6);
+          }
+          const w = Math.random() * 2 - 1;
+          crackData[i] = Math.max(-1, Math.min(1, w * env));
+        }
+        const crackSrc = ctx.createBufferSource();
+        crackSrc.buffer = crackBuf;
+        const crackHP = ctx.createBiquadFilter();
+        crackHP.type = "highpass";
+        crackHP.frequency.setValueAtTime(650, now);
+        const crackPeak = ctx.createBiquadFilter();
+        crackPeak.type = "peaking";
+        crackPeak.frequency.setValueAtTime(2400, now);
+        crackPeak.Q.setValueAtTime(1.1, now);
+        crackPeak.gain.setValueAtTime(9, now);
+        const shaper = ctx.createWaveShaper();
+        const curve = new Float32Array(256);
+        for (let k = 0; k < 256; k++) {
+          const x = (k * 2) / 256 - 1;
+          curve[k] = Math.tanh(x * 3.2);
+        }
+        shaper.curve = curve;
+        const crackGain = ctx.createGain();
+        crackGain.gain.setValueAtTime(0.82 * vol, now);
+        crackGain.gain.exponentialRampToValueAtTime(0.001, now + 2.0);
+        crackSrc.connect(crackHP).connect(crackPeak).connect(shaper).connect(crackGain).connect(ctx.destination);
+        crackSrc.start(now);
+
+        // 2. Deep rolling multi-wave thunder rumble (brown noise with undulating echoes out to 4.0s)
+        const rumbleBuf = ctx.createBuffer(1, len, sr);
+        const rumbleData = rumbleBuf.getChannelData(0);
         let brown = 0;
         for (let i = 0; i < len; i++) {
-          const t = i / ctx.sampleRate;
-          const white = Math.random() * 2 - 1;
-          brown = (brown + 0.045 * white) / 1.045;
-          const crack = t < 0.09 ? white * Math.exp(-t * 28) * 1.4 : 0;
-          const crack2 = t >= 0.14 && t < 0.26 ? white * Math.exp(-(t - 0.14) * 22) * 1.15 : 0;
-          const swell = (t >= 0.05 ? Math.exp(-(t - 0.05) * 1.15) : t / 0.05) * (0.75 + 0.35 * Math.sin(t * 9.5) + 0.25 * Math.sin(t * 4.2));
-          data[i] = Math.max(-1, Math.min(1, crack + crack2 + brown * 3.8 * swell));
+          const t = i / sr;
+          brown = (brown + 0.032 * (Math.random() * 2 - 1)) / 1.032;
+          const wave1 = Math.exp(-Math.pow((t - 0.28) / 0.45, 2)) * 1.0;
+          const wave2 = Math.exp(-Math.pow((t - 0.95) / 0.55, 2)) * 0.85;
+          const wave3 = Math.exp(-Math.pow((t - 1.85) / 0.65, 2)) * 0.65;
+          const wave4 = Math.exp(-Math.pow((t - 2.85) / 0.75, 2)) * 0.40;
+          const tail = t < 0.05 ? t / 0.05 : Math.exp(-(t - 0.05) * 0.72);
+          const swell = (wave1 + wave2 + wave3 + wave4) * 0.7 + tail * 0.45;
+          rumbleData[i] = Math.max(-1, Math.min(1, brown * 4.8 * swell));
         }
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
+        const rumbleSrc = ctx.createBufferSource();
+        rumbleSrc.buffer = rumbleBuf;
+        const rumbleLP = ctx.createBiquadFilter();
+        rumbleLP.type = "lowpass";
+        rumbleLP.frequency.setValueAtTime(420, now);
+        rumbleLP.frequency.exponentialRampToValueAtTime(160, now + 0.9);
+        rumbleLP.frequency.exponentialRampToValueAtTime(85, now + 3.8);
+        const rumbleGain = ctx.createGain();
+        rumbleGain.gain.setValueAtTime(0.95 * vol, now);
+        rumbleGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+        rumbleSrc.connect(rumbleLP).connect(rumbleGain).connect(ctx.destination);
+        rumbleSrc.start(now);
 
-        // Low-end rolling rumble path
-        const lp = ctx.createBiquadFilter();
-        lp.type = "lowpass";
-        lp.frequency.setValueAtTime(1600, now);
-        lp.frequency.exponentialRampToValueAtTime(180, now + 0.35);
-        lp.frequency.exponentialRampToValueAtTime(75, now + 2.4);
-        const gLow = ctx.createGain();
-        gLow.gain.setValueAtTime(0.88 * vol, now);
-        gLow.gain.exponentialRampToValueAtTime(0.001, now + dur);
-        src.connect(lp).connect(gLow).connect(ctx.destination);
-
-        // Mid-high lightning snap path
-        const hp = ctx.createBiquadFilter();
-        hp.type = "bandpass";
-        hp.frequency.setValueAtTime(1400, now);
-        hp.Q.setValueAtTime(0.7, now);
-        const gSnap = ctx.createGain();
-        gSnap.gain.setValueAtTime(0.65 * vol, now);
-        gSnap.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-        src.connect(hp).connect(gSnap).connect(ctx.destination);
-        src.start(now);
-
-        // Deep sub-bass thunder impact
-        playTone("sine", 78, now, 1.35, 0.52, 28);
-        playTone("triangle", 54, now + 0.18, 1.85, 0.34, 24);
+        // 3. Sub-bass chest-thump impacts synced to primary strikes
+        playTone("sine", 86, now + 0.02, 1.4, 0.55, 26);
+        playTone("triangle", 68, now + 0.48, 1.7, 0.42, 22);
+        playTone("sine", 52, now + 1.12, 1.9, 0.28, 20);
       } else if (preset === "klaxon") {
         [0, 0.42, 0.84].forEach((offset) => {
           playTone("sawtooth", 420, now + offset, 0.34, 0.32, 620);
@@ -1016,7 +1060,7 @@
       clearTimeout(state.buzzPreviewRestoreTimer);
       state.buzzPreviewRestoreTimer = setTimeout(() => {
         settingsEl.classList.remove("buzz-preview-hide");
-      }, 1750);
+      }, 2400);
     }
 
     playBuzzSound(forceSound);
@@ -1040,7 +1084,7 @@
         clearTimeout(state.buzzFxTimer);
         state.buzzFxTimer = setTimeout(() => {
           fx.className = "buzz-fx-overlay hidden";
-        }, 1800);
+        }, 2450);
       }
     }
 
@@ -1164,10 +1208,15 @@
   let wallpaperReqToken = 0;
   async function applyChatWallpaper(cfg) {
     const tl = $("timeline");
-    if (!tl) return;
+    const stage = tl ? tl.closest(".chat-stage") : null;
+    if (!tl || !stage) return;
     const path = (cfg.chatWallpaper || "").trim();
     if (!path) {
       tl.classList.remove("has-wallpaper");
+      stage.classList.remove("has-wallpaper");
+      stage.style.removeProperty("background-image");
+      stage.style.removeProperty("background-size");
+      stage.style.removeProperty("background-position");
       tl.style.removeProperty("background-image");
       tl.style.removeProperty("background-size");
       tl.style.removeProperty("background-position");
@@ -1190,9 +1239,12 @@
       }
       const tint = isLight ? `rgba(255, 255, 255, ${dim})` : `rgba(10, 12, 18, ${dim})`;
       tl.classList.add("has-wallpaper");
-      tl.style.backgroundImage = `linear-gradient(${tint}, ${tint}), url("${dataUrl}")`;
-      tl.style.backgroundSize = "cover";
-      tl.style.backgroundPosition = "center";
+      stage.classList.add("has-wallpaper");
+      // Anchor wallpaper to fixed-height .chat-stage so typing bar / reply strip never shifts it
+      stage.style.backgroundImage = `linear-gradient(${tint}, ${tint}), url("${dataUrl}")`;
+      stage.style.backgroundSize = "cover";
+      stage.style.backgroundPosition = "center";
+      tl.style.removeProperty("background-image");
     } catch (_) {}
   }
 

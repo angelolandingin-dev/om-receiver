@@ -4649,8 +4649,8 @@ html[data-theme="light"] .md-body code.md-inline-code {
 
 .buzz-fx-overlay.buzz-fx-thunder {
   background:
-    radial-gradient(circle at 50% 18%, rgba(235, 245, 255, 0.92), rgba(110, 155, 255, 0.38) 42%, rgba(20, 30, 65, 0.25) 75%, transparent 100%);
-  animation: buzzThunderFlash 1.75s ease-out forwards;
+    radial-gradient(circle at 50% 18%, rgba(235, 245, 255, 0.94), rgba(110, 155, 255, 0.40) 42%, rgba(20, 30, 65, 0.25) 75%, transparent 100%);
+  animation: buzzThunderFlash 2.4s ease-out forwards;
 }
 
 .buzz-fx-overlay.buzz-fx-pulse {
@@ -4711,8 +4711,18 @@ html[data-theme="light"] .md-body code.md-inline-code {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
 }
 
+.chat-stage.has-wallpaper .timeline {
+  background: transparent !important;
+}
+
+.chat-stage.has-wallpaper .typing-bar {
+  background: color-mix(in srgb, var(--bg-surface) 82%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--text-1);
+}
+
 .timeline.has-wallpaper .msg-status-sub.seen {
-  color: color-mix(in srgb, var(--online) 68%, var(--text-1));
+  color: var(--online);
 }
 
 .timeline.has-wallpaper .day-divider span {
