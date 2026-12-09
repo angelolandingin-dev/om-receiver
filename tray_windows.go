@@ -456,7 +456,6 @@ func (tm *TrayManager) showCompactToastOnThread() {
 	tm.mu.Lock()
 	th := tm.toastHwnd
 	compact := tm.toastCompact || strings.TrimSpace(tm.toastBody) == ""
-	urgent := tm.toastUrgent
 	tm.mu.Unlock()
 	if th == 0 {
 		return
