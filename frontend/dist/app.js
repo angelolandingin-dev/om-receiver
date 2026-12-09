@@ -6312,11 +6312,25 @@
 
     window.runtime.EventsOn("om:receipt", (ev) => {
       if (!ev || !ev.messageId) return;
-      const msg = state.messages.find((m) => m.messageId === ev.messageId);
+      const targetId = String(ev.messageId).trim().toLowerCase();
+      const msg = state.messages.find((m) => String(m.messageId || "").trim().toLowerCase() === targetId);
       if (!msg) return;
+      const nowSeen = new Date().toTimeString().slice(0, 5);
       if (ev.delivered) msg.isDelivered = true;
       if (ev.serverDelivered) msg.isServerDelivered = true;
-      if (ev.displayed) msg.seenDate = new Date().toTimeString().slice(0, 5);
+      if (ev.displayed) {
+        msg.seenDate = nowSeen;
+        // Mark any earlier un-seen outgoing messages in the same DM conversation as Seen too
+        if (!msg.isChatroom && msg.isOutgoing) {
+          const convoKey = messageConvoKey(msg);
+          for (const older of state.messages) {
+            if (older === msg) break;
+            if (older.isOutgoing && !older.isChatroom && messageConvoKey(older) === convoKey && !normalizeSeenDate(older.seenDate) && !normalizeSeenDate(older.messageReadDate)) {
+              older.seenDate = nowSeen;
+            }
+          }
+        }
+      }
 
       // Patch receipt state in-place without re-rendering the entire timeline
       const rowEl = document.querySelector(`.msg-group[data-msg-id="${CSS.escape(ev.messageId)}"]`);

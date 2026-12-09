@@ -555,11 +555,13 @@ type rawMessage struct {
 	Priority       string       `xml:"priority,attr"`
 	Body           string             `xml:"body"`
 	Subject        string             `xml:"subject"`
-	XEvent         *rawXEvent         `xml:"x"`
+	XList          []rawXEvent        `xml:"x"`
 	Replace        *rawMessageReplace `xml:"replace"`
 	Composing      *struct{}          `xml:"composing"`
 	Paused         *struct{}          `xml:"paused"`
 	Active         *struct{}          `xml:"active"`
+	Inactive       *struct{}          `xml:"inactive"`
+	Gone           *struct{}          `xml:"gone"`
 }
 
 type rawMessageReplace struct {
@@ -953,11 +955,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 
 	bareFrom := bareJID(strings.TrimSpace(rm.From))
-	// Ignore server-internal sync/control stanzas (no user/room JID or non-chat type like headline/normal/error)
+	// Ignore server-internal sync/control stanzas (no user/room JID)
 	if bareFrom == "" || !strings.Contains(bareFrom, "@") {
-		return
-	}
-	if rm.Type != "" && rm.Type != "chat" && rm.Type != "groupchat" && rm.Type != "normal" {
 		return
 	}
 
@@ -968,14 +967,19 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		c.peerResMu.Unlock()
 	}
 
-	// Handle x:event stanzas (reactions, receipts, typing)
-	if rm.XEvent != nil {
-		if rm.XEvent.Reacted != nil && rm.XEvent.ID != "" {
+	// Handle x:event stanzas (reactions, acks, receipts/seen, typing) BEFORE rm.Type filtering
+	// and iterate all <x> children so a sibling <x xmlns='jabber:x:delay'> never hides <x xmlns='jabber:x:event'>.
+	hasAckReq := false
+	for _, xe := range rm.XList {
+		if xe.Acknowledge != nil {
+			hasAckReq = true
+		}
+		if xe.Reacted != nil && xe.ID != "" {
 			if c.cb.OnReaction != nil {
 				c.cb.OnReaction(XMPPReactionEvent{
 					FromJID:   rm.From,
 					ChatKey:   bareFrom,
-					MessageID: rm.XEvent.ID,
+					MessageID: xe.ID,
 					Emoji:     rm.RM,
 					IsRoom:    isRoom,
 				})
@@ -984,12 +988,12 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				return
 			}
 		}
-		if rm.XEvent.Acknowledged != nil && rm.XEvent.ID != "" {
+		if xe.Acknowledged != nil && xe.ID != "" {
 			if c.cb.OnAck != nil {
 				c.cb.OnAck(XMPPAckEvent{
 					FromJID:   rm.From,
 					ChatKey:   bareFrom,
-					MessageID: rm.XEvent.ID,
+					MessageID: xe.ID,
 					IsRoom:    isRoom,
 				})
 			}
@@ -997,19 +1001,19 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				return
 			}
 		}
-		if (rm.XEvent.Delivered != nil || rm.XEvent.ServerDelivered != nil || rm.XEvent.Displayed != nil) && rm.XEvent.ID != "" {
+		if (xe.Delivered != nil || xe.ServerDelivered != nil || xe.Displayed != nil) && xe.ID != "" {
 			if c.cb.OnReceipt != nil {
 				// Output Messenger's SendDisplayedReport batches multiple IDs comma-separated in <id>
-				for _, rawID := range strings.Split(rm.XEvent.ID, ",") {
+				for _, rawID := range strings.Split(xe.ID, ",") {
 					id := strings.TrimSpace(rawID)
 					if id == "" {
 						continue
 					}
 					c.cb.OnReceipt(XMPPReceiptEvent{
 						MessageID:       id,
-						Delivered:       rm.XEvent.Delivered != nil,
-						ServerDelivered: rm.XEvent.ServerDelivered != nil,
-						Displayed:       rm.XEvent.Displayed != nil,
+						Delivered:       xe.Delivered != nil,
+						ServerDelivered: xe.ServerDelivered != nil,
+						Displayed:       xe.Displayed != nil,
 					})
 				}
 			}
@@ -1017,7 +1021,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				return
 			}
 		}
-		if rm.XEvent.Composing != nil && rm.Body == "" {
+		if xe.Composing != nil && rm.Body == "" {
 			if c.cb.OnTyping != nil {
 				c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, IsRoom: isRoom, Typing: true})
 			}
@@ -1031,10 +1035,14 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 		return
 	}
-	if (rm.Paused != nil || rm.Active != nil) && rm.Body == "" {
+	if (rm.Paused != nil || rm.Active != nil || rm.Inactive != nil || rm.Gone != nil) && rm.Body == "" {
 		if c.cb.OnTyping != nil {
 			c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, IsRoom: isRoom, Typing: false})
 		}
+		return
+	}
+
+	if rm.Type != "" && rm.Type != "chat" && rm.Type != "groupchat" && rm.Type != "normal" {
 		return
 	}
 
@@ -1134,7 +1142,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		Subject:           rm.Subject,
 		Priority:          rm.Priority,
 		IsBuzz:            rm.Buzz == "1" || strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
-		IsAcknowledgement: rm.XEvent != nil && rm.XEvent.Acknowledge != nil,
+		IsAcknowledgement: hasAckReq,
 		IsServerDelivered: isOutgoing,
 	}
 	if isOutgoing {
@@ -1180,8 +1188,8 @@ func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bo
 	}
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	stanza := fmt.Sprintf(
-		`<message id='%s' to='%s' from='%s' type='%s' dt='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/>%s</x></message>`,
-		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), msgType, xmlEscape(dt), extra, xmlEscape(body), ackTag,
+		`<message id='%s' messageid='%s' to='%s' from='%s' type='%s' dt='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/>%s</x></message>`,
+		xmlEscape(msgID), xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), msgType, xmlEscape(dt), extra, xmlEscape(body), ackTag,
 	)
 	return msgID, c.sendRaw(stanza)
 }
@@ -1303,12 +1311,14 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 		extra = ` chatroom='1'`
 	}
 	stateEl := "<paused/>"
+	chatStateEl := `<paused xmlns='http://jabber.org/protocol/chatstates'/>`
 	if typing {
 		stateEl = "<composing/>"
+		chatStateEl = `<composing xmlns='http://jabber.org/protocol/chatstates'/>`
 	}
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s><x xmlns='jabber:x:event'>%s</x></message>`,
-		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, stateEl,
+		`<message to='%s' from='%s' type='%s'%s><x xmlns='jabber:x:event'>%s</x>%s</message>`,
+		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, stateEl, chatStateEl,
 	)
 	return c.sendRaw(stanza)
 }
@@ -1673,6 +1683,25 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 	return msgID, nil
 }
 
+// omSSLRelayConnect implements Output Messenger's OM.File.SSLFileRouter handshake on port 14122:
+// 1. Plain TCP connect -> 2. Send raw UTF-8 hash/routing token -> 3. Read server banner -> 4. StartTLS upgrade.
+func omSSLRelayConnect(conn net.Conn, dst string) (net.Conn, error) {
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err := conn.Write([]byte(dst)); err != nil {
+		return nil, err
+	}
+	banner := make([]byte, 256)
+	n, err := conn.Read(banner)
+	if err != nil || n == 0 {
+		return nil, fmt.Errorf("SSLFileRouter banner read failed: %v", err)
+	}
+	tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
+	if err := tlsConn.Handshake(); err != nil {
+		return nil, fmt.Errorf("SSLFileRouter StartTLS failed: %w", err)
+	}
+	return tlsConn, nil
+}
+
 func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	sid := strings.TrimSpace(iq.Query.SID)
 	c.incomingMu.Lock()
@@ -1685,9 +1714,8 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 
 	// Order streamhosts:
-	// 1. Non-SSL server relay (streamer / port 14127) first — avoids 20s stalls on unreachable peer LAN IPs
-	// 2. Non-SSL peer direct streamhosts (fast 2s timeout, no c.host fallback on peer P2P ports)
-	// 3. SSL streamhosts last (port 14122 uses Output Messenger's custom SSLFileRouter)
+	// 1. Server relay (non-SSL 14127 first, then OM SSLFileRouter 14122) — avoids 20s stalls on unreachable peer LAN IPs
+	// 2. Peer direct streamhosts (fast 2s timeout, no c.host fallback on peer P2P ports)
 	c.streamMu.RLock()
 	knownStreamer := c.streamerJID
 	c.streamMu.RUnlock()
@@ -1698,25 +1726,48 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			(knownStreamer != "" && strings.EqualFold(sh.JID, knownStreamer)) ||
 			strings.Contains(j, "streamer") || strings.Contains(j, "proxy")
 	}
-	var tier1, tier2, tier3 []rawStreamHost
+	isOMSSLHost := func(sh rawStreamHost) bool {
+		return sh.SSL != "" || sh.SSL2 != "" || sh.Port == 14122
+	}
+	var tier1Plain, tier1SSL, tier2 []rawStreamHost
 	for _, sh := range iq.Query.StreamHosts {
-		if sh.SSL != "" || sh.SSL2 != "" {
-			tier3 = append(tier3, sh)
-		} else if isRelayHost(sh) {
-			tier1 = append(tier1, sh)
+		if isRelayHost(sh) {
+			if isOMSSLHost(sh) {
+				tier1SSL = append(tier1SSL, sh)
+			} else {
+				tier1Plain = append(tier1Plain, sh)
+			}
 		} else {
 			tier2 = append(tier2, sh)
 		}
 	}
 	orderedHosts := make([]rawStreamHost, 0, len(iq.Query.StreamHosts))
-	orderedHosts = append(orderedHosts, tier1...)
+	orderedHosts = append(orderedHosts, tier1Plain...)
+	orderedHosts = append(orderedHosts, tier1SSL...)
 	orderedHosts = append(orderedHosts, tier2...)
-	orderedHosts = append(orderedHosts, tier3...)
+
+	// Compute routing hash / token once
+	dstHash := strings.TrimSpace(pending.Hash)
+	if dstHash == "" {
+		targetForHash := strings.TrimSpace(iq.To)
+		if targetForHash == "" {
+			targetForHash = c.myJID
+		}
+		sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
+		dstHash = hex.EncodeToString(sum[:])
+	}
+	socksDst := dstHash
+	if pending.IsOffline {
+		if myBare := bareJID(c.myJID); myBare != "" {
+			socksDst = dstHash + "||" + myBare
+		}
+	}
 
 	var sock net.Conn
 	var usedJID string
 	for _, sh := range orderedHosts {
 		relay := isRelayHost(sh)
+		useOMSSL := isOMSSLHost(sh)
 		host := strings.TrimSpace(sh.Host)
 		if host == "" || host == "0.0.0.0" || host == "127.0.0.1" {
 			host = c.host
@@ -1725,27 +1776,32 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		if port <= 0 {
 			continue
 		}
-		useSSL := sh.SSL != "" || sh.SSL2 != ""
 		timeout := 6 * time.Second
 		if !relay {
 			timeout = 2 * time.Second
 		}
-		dial := func(h string) (net.Conn, error) {
-			a := net.JoinHostPort(h, strconv.Itoa(port))
-			if useSSL {
-				return tls.DialWithDialer(&net.Dialer{Timeout: timeout}, "tcp", a, &tls.Config{InsecureSkipVerify: true})
-			}
-			return net.DialTimeout("tcp", a, timeout)
+		dialPlain := func(h string) (net.Conn, error) {
+			return net.DialTimeout("tcp", net.JoinHostPort(h, strconv.Itoa(port)), timeout)
 		}
-		conn, err := dial(host)
+		conn, err := dialPlain(host)
 		if err != nil && relay && host != c.host && c.host != "" {
-			conn, err = dial(c.host)
+			conn, err = dialPlain(c.host)
 		}
 		if err != nil {
 			continue
 		}
+		if useOMSSL {
+			tlsConn, sslErr := omSSLRelayConnect(conn, socksDst)
+			if sslErr != nil {
+				conn.Close()
+				continue
+			}
+			sock = tlsConn
+			usedJID = sh.JID
+			break
+		}
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-		// SOCKS5 greeting
+		// Standard SOCKS5 greeting (port 14127)
 		if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
 			conn.Close()
 			continue
@@ -1754,22 +1810,6 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		if _, err := io.ReadFull(conn, gr); err != nil || gr[0] != 0x05 || gr[1] != 0x00 {
 			conn.Close()
 			continue
-		}
-		// SOCKS5 CONNECT: offline transfers require "<hash>||<bareMyJID>" (verified from OM.File.dll NextSocksConnection)
-		dstHash := strings.TrimSpace(pending.Hash)
-		if dstHash == "" {
-			targetForHash := strings.TrimSpace(iq.To)
-			if targetForHash == "" {
-				targetForHash = c.myJID
-			}
-			sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
-			dstHash = hex.EncodeToString(sum[:])
-		}
-		socksDst := dstHash
-		if pending.IsOffline {
-			if myBare := bareJID(c.myJID); myBare != "" {
-				socksDst = dstHash + "||" + myBare
-			}
 		}
 		req := make([]byte, 0, 7+len(socksDst))
 		req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(socksDst)))
@@ -1809,13 +1849,16 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 	defer sock.Close()
 
-	// Notify initiator that we connected to the streamhost (include hash & offline='true' matching OM.File.dll SendStreamHostUsedResponse)
+	// Notify initiator that we connected to the streamhost (include hash, offline='true', chatroom='1' matching OM.File.dll SendStreamHostUsedResponse)
 	extraAttrs := ""
 	if pending.Hash != "" {
 		extraAttrs += fmt.Sprintf(` hash='%s'`, xmlEscape(pending.Hash))
 	}
 	if pending.IsOffline {
 		extraAttrs += ` offline='true'`
+	}
+	if pending.IsRoom {
+		extraAttrs += ` chatroom='1'`
 	}
 	_ = c.sendRaw(fmt.Sprintf(
 		`<iq type='result' id='%s' to='%s' from='%s'%s><query xmlns='http://jabber.org/protocol/bytestreams'><streamhost-used jid='%s'/></query></iq>`,

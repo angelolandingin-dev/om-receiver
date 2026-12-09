@@ -1439,13 +1439,27 @@ button {
 }
 
 .typing-bar {
-  padding: 4px 26px 2px;
-  display: flex;
+  width: fit-content;
+  max-width: calc(100% - 48px);
+  margin: 0 0 6px 24px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 11.5px;
+  font-weight: 540;
   color: var(--text-2);
   flex-shrink: 0;
+  animation: typingPillIn 0.16s ease-out;
+}
+
+@keyframes typingPillIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .typing-dots {
@@ -4716,13 +4730,14 @@ html[data-theme="light"] .md-body code.md-inline-code {
 }
 
 .chat-stage.has-wallpaper .typing-bar {
-  background: color-mix(in srgb, var(--bg-surface) 82%, transparent);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  backdrop-filter: blur(10px);
+  border-color: color-mix(in srgb, var(--border-strong) 75%, transparent);
   color: var(--text-1);
 }
 
 .timeline.has-wallpaper .msg-status-sub.seen {
-  color: var(--online);
+  color: var(--green);
 }
 
 .timeline.has-wallpaper .day-divider span {
@@ -4773,16 +4788,16 @@ html[data-theme="light"] .md-body code.md-inline-code {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 8px 0 5px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px 0 4px;
   border-radius: 999px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 540;
-  max-width: 172px;
+  max-width: 124px;
   flex-shrink: 0;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
@@ -4841,9 +4856,9 @@ html[data-theme="light"] .md-body code.md-inline-code {
   border-color: var(--bg-elevated);
 }
 
-.recent-tab-dot.online { background: var(--online); }
-.recent-tab-dot.away { background: var(--away); }
-.recent-tab-dot.dnd { background: var(--dnd); }
+.recent-tab-dot.online { background: var(--green); }
+.recent-tab-dot.away { background: var(--amber); }
+.recent-tab-dot.dnd { background: var(--red); }
 
 .recent-tab-name {
   overflow: hidden;

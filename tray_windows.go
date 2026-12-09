@@ -1169,8 +1169,12 @@ func syncInstalledICO(theme, accentHex string) {
 	}
 	if p, err := syscall.UTF16PtrFromString(icoPath); err == nil {
 		const shcneUpdateItem = 0x00002000
+		const shcneAssocChanged = 0x08000000
 		const shcnfPathW = 0x0005
+		const shcnfIdList = 0x0000
 		procSHChangeNotify.Call(shcneUpdateItem, shcnfPathW, uintptr(unsafe.Pointer(p)), 0)
+		// Flush Explorer's pinned taskbar shortcut icon cache so pinned Outpost.lnk reflects theme changes
+		procSHChangeNotify.Call(shcneAssocChanged, shcnfIdList, 0, 0)
 	}
 }
 
