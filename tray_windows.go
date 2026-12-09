@@ -229,7 +229,6 @@ var (
 	procShowWindow              = modUser32.NewProc("ShowWindow")
 	procIsIconic                = modUser32.NewProc("IsIconic")
 	procIsWindowVisible         = modUser32.NewProc("IsWindowVisible")
-	procGetWindowLongPtrW       = modUser32.NewProc("GetWindowLongPtrW")
 	procFindWindowW             = modUser32.NewProc("FindWindowW")
 	procEnumWindows             = modUser32.NewProc("EnumWindows")
 	procGetWindowThreadProcID   = modUser32.NewProc("GetWindowThreadProcessId")
