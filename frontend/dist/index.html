@@ -335,6 +335,7 @@
     <button data-status-val="Busy"><span class="st-dot dnd"></span>Busy</button>
     <button data-status-val="Invisible"><span class="st-dot"></span>Invisible</button>
     <div class="popover-sep"></div>
+    <button id="popoverEditProfileBtn">Edit Profile…</button>
     <button class="danger-item" id="popoverLogoutBtn">Sign Out</button>
   </div>
 
@@ -838,6 +839,41 @@
           <!-- Tab 5: Account & Advanced -->
           <div class="settings-pane" data-spane="advanced">
             <div class="setting-section">
+              <div class="section-label">My Profile</div>
+              <div class="profile-editor-card">
+                <div class="profile-photo-row">
+                  <div class="profile-avatar-lg" id="profileAvatarPreview">ME</div>
+                  <div class="profile-photo-meta">
+                    <div class="setting-title" id="profileNameLabel">Not signed in</div>
+                    <div class="setting-desc">Display name is managed by your Output Messenger admin</div>
+                    <div class="inline-actions" style="margin-top:8px;">
+                      <button type="button" class="btn-ghost" id="pickProfilePhotoBtn">Change Photo…</button>
+                      <button type="button" class="btn-ghost" id="removeProfilePhotoBtn">Remove</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="profile-fields-grid">
+                  <label class="profile-field">
+                    <span>Job Title</span>
+                    <input type="text" id="profileTitleInput" placeholder="e.g. Software Developer" autocomplete="off" />
+                  </label>
+                  <label class="profile-field">
+                    <span>Email</span>
+                    <input type="email" id="profileEmailInput" placeholder="you@company.com" autocomplete="off" />
+                  </label>
+                  <label class="profile-field">
+                    <span>Mobile Phone</span>
+                    <input type="text" id="profilePhoneInput" placeholder="+63 9XX XXX XXXX" autocomplete="off" />
+                  </label>
+                </div>
+                <div class="profile-actions-row">
+                  <span class="setting-desc" id="profilePhotoStatus"></span>
+                  <button type="button" class="btn-primary" id="saveProfileBtn">Save Profile</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-section">
               <div class="section-label">Account &amp; Support</div>
               <div class="setting-row">
                 <div>
@@ -951,6 +987,26 @@
           <button class="btn-ghost" id="cancelForwardBtn">Cancel</button>
           <button class="btn-primary" id="confirmForwardBtn" disabled>Forward</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App Confirm Dialog -->
+  <div class="modal-backdrop hidden" id="confirmBackdrop">
+    <div class="modal modal-confirm">
+      <div class="modal-head">
+        <div>
+          <h2 id="confirmTitle">Confirm</h2>
+          <p id="confirmDesc"></p>
+        </div>
+        <button class="icon-btn" id="closeConfirmBtn">✕</button>
+      </div>
+      <div class="modal-body confirm-body hidden" id="confirmPreviewWrap">
+        <div class="forward-preview" id="confirmPreview"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="confirmCancelBtn">Cancel</button>
+        <button class="btn-primary" id="confirmOkBtn">Confirm</button>
       </div>
     </div>
   </div>

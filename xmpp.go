@@ -406,9 +406,29 @@ type rawIQ struct {
 	Offline           string    `xml:"offline,attr"`
 	Bind         *rawBind  `xml:"bind"`
 	Query        *rawQuery `xml:"query"`
-	SI           *rawSI    `xml:"si"`
-	Ping         *struct{} `xml:"ping"`
-	InnerXML     string    `xml:",innerxml"`
+	SI                *rawSI    `xml:"si"`
+	VCard             *rawVCard `xml:"vCard"`
+	Ping              *struct{} `xml:"ping"`
+	InnerXML          string    `xml:",innerxml"`
+}
+
+type rawVCard struct {
+	Title       string         `xml:"TITLE"`
+	Email       string         `xml:"EMAIL"`
+	MobilePhone string         `xml:"MOBILE_PHONE"`
+	Photo       *rawVCardPhoto `xml:"PHOTO"`
+}
+
+type rawVCardPhoto struct {
+	Type   string `xml:"TYPE"`
+	BinVal string `xml:"BINVAL"`
+}
+
+type VCardInfo struct {
+	Title        string
+	Email        string
+	Phone        string
+	PhotoDataURL string
 }
 
 type rawSI struct {
@@ -746,7 +766,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	if bareFrom == "" || !strings.Contains(bareFrom, "@") {
 		return
 	}
-	if rm.Type != "" && rm.Type != "chat" && rm.Type != "groupchat" {
+	if rm.Type != "" && rm.Type != "chat" && rm.Type != "groupchat" && rm.Type != "normal" {
 		return
 	}
 
@@ -783,12 +803,19 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 		if (rm.XEvent.Delivered != nil || rm.XEvent.ServerDelivered != nil || rm.XEvent.Displayed != nil) && rm.XEvent.ID != "" {
 			if c.cb.OnReceipt != nil {
-				c.cb.OnReceipt(XMPPReceiptEvent{
-					MessageID:       rm.XEvent.ID,
-					Delivered:       rm.XEvent.Delivered != nil,
-					ServerDelivered: rm.XEvent.ServerDelivered != nil,
-					Displayed:       rm.XEvent.Displayed != nil,
-				})
+				// Output Messenger's SendDisplayedReport batches multiple IDs comma-separated in <id>
+				for _, rawID := range strings.Split(rm.XEvent.ID, ",") {
+					id := strings.TrimSpace(rawID)
+					if id == "" {
+						continue
+					}
+					c.cb.OnReceipt(XMPPReceiptEvent{
+						MessageID:       id,
+						Delivered:       rm.XEvent.Delivered != nil,
+						ServerDelivered: rm.XEvent.ServerDelivered != nil,
+						Displayed:       rm.XEvent.Displayed != nil,
+					})
+				}
 			}
 			if rm.Body == "" {
 				return
@@ -828,6 +855,10 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				IsDelete:  strings.TrimSpace(rm.Body) == "",
 			})
 		}
+		return
+	}
+
+	if rm.Type == "normal" {
 		return
 	}
 
@@ -1594,6 +1625,137 @@ func (c *XMPPClient) SendPresence(presenceType, show, statusText string) error {
 	fmt.Fprintf(&b, "<status>%s</status>", xmlEscape(statusText))
 	b.WriteString("<priority>0</priority></presence>")
 	return c.sendRaw(b.String())
+}
+
+func (c *XMPPClient) FetchMyVCard() (VCardInfo, error) {
+	id := "vc_get_" + generateHexID(4)
+	stanza := fmt.Sprintf(`<iq id='%s' type='get'><vCard xmlns='vcard-temp'/></iq>`, xmlEscape(id))
+	resp, err := c.sendIQAndWait(id, stanza, 10*time.Second)
+	if err != nil {
+		return VCardInfo{}, err
+	}
+	if resp.Type == "error" || resp.VCard == nil {
+		return VCardInfo{}, errors.New("server returned no vCard")
+	}
+	out := VCardInfo{
+		Title: strings.TrimSpace(resp.VCard.Title),
+		Email: strings.TrimSpace(resp.VCard.Email),
+		Phone: strings.TrimSpace(resp.VCard.MobilePhone),
+	}
+	if resp.VCard.Photo != nil {
+		bv := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(resp.VCard.Photo.BinVal), "\r", ""), "\n", "")
+		if bv != "" {
+			mime := strings.TrimSpace(resp.VCard.Photo.Type)
+			if mime == "" {
+				mime = "image/jpeg"
+			}
+			out.PhotoDataURL = "data:" + mime + ";base64," + bv
+		}
+	}
+	return out, nil
+}
+
+func (c *XMPPClient) UpdateMyVCard(title, email, phone string, photoJPEG []byte, removePhoto bool) error {
+	id := "vc_set_" + generateHexID(4)
+	var b strings.Builder
+	fmt.Fprintf(&b, `<iq id='%s' type='set'><vCard xmlns='vcard-temp'>`, xmlEscape(id))
+	fmt.Fprintf(&b, `<MOBILE_PHONE>%s</MOBILE_PHONE>`, xmlEscape(phone))
+	fmt.Fprintf(&b, `<EMAIL>%s</EMAIL>`, xmlEscape(email))
+	fmt.Fprintf(&b, `<TITLE>%s</TITLE>`, xmlEscape(title))
+	if removePhoto {
+		b.WriteString(`<PHOTO/>`)
+	} else if len(photoJPEG) > 0 {
+		fmt.Fprintf(&b, `<PHOTO><TYPE>image/jpeg</TYPE><BINVAL>%s</BINVAL></PHOTO>`, base64.StdEncoding.EncodeToString(photoJPEG))
+	}
+	b.WriteString(`</vCard></iq>`)
+	resp, err := c.sendIQAndWait(id, b.String(), 15*time.Second)
+	if err != nil {
+		return err
+	}
+	if resp.Type == "error" {
+		return errors.New("server rejected profile update")
+	}
+	return nil
+}
+
+// UploadProfilePhoto mirrors Output Messenger's SendProfileAsFile SI transfer (uploadprofile='1' silent='1').
+func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return err
+	}
+	c.streamMu.RLock()
+	streamerJID, streamHost, streamPort, streamSSL := c.streamerJID, c.streamHost, c.streamPort, c.streamSSL
+	c.streamMu.RUnlock()
+	if streamerJID == "" || streamPort == 0 {
+		c.discoverStreamHost()
+		c.streamMu.RLock()
+		streamerJID, streamHost, streamPort, streamSSL = c.streamerJID, c.streamHost, c.streamPort, c.streamSSL
+		c.streamMu.RUnlock()
+	}
+	if streamerJID == "" || streamPort == 0 {
+		return errors.New("no streamhost")
+	}
+	toJID := c.myJID
+	fileName := filepath.Base(filePath)
+	sid := "pf_" + generateHexID(8)
+	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	initHashSum := sha1.Sum([]byte(sid + c.myJID + toJID))
+	initHash := hex.EncodeToString(initHashSum[:])
+
+	siID := "si_" + generateHexID(4)
+	siStanza := fmt.Sprintf(
+		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' dt='%s' silent='1' uploadprofile='1'>`+
+			`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer'>`+
+			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'><range/></file>`+
+			`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
+			`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
+			`</x></feature></si></iq>`,
+		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID), xmlEscape(initHash), xmlEscape(dt),
+		xmlEscape(sid), xmlEscape(fileName), xmlEscape(fileName), info.Size(),
+	)
+	siResp, err := c.sendIQAndWait(siID, siStanza, 10*time.Second)
+	if err != nil || siResp.Type == "error" {
+		return errors.New("profile photo offer rejected")
+	}
+
+	bsID := "bs_" + generateHexID(4)
+	bsStanza := fmt.Sprintf(
+		`<iq id='%s' type='set' to='%s' from='%s'>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s' enc='0'>`+
+			`<streamhost jid='%s' host='%s' port='%d'/>`+
+			`</query></iq>`,
+		xmlEscape(bsID), xmlEscape(toJID), xmlEscape(c.myJID),
+		xmlEscape(sid), xmlEscape(streamerJID), xmlEscape(streamHost), streamPort,
+	)
+	bsResp, err := c.sendIQAndWait(bsID, bsStanza, 10*time.Second)
+	if err != nil || bsResp.Type == "error" {
+		return errors.New("profile photo bytestream rejected")
+	}
+	if streamHost == "" || streamHost == "0.0.0.0" || streamHost == "127.0.0.1" {
+		streamHost = c.host
+	}
+	addr := net.JoinHostPort(streamHost, strconv.Itoa(streamPort))
+	var sock net.Conn
+	if streamSSL {
+		sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	} else {
+		sock, err = net.DialTimeout("tcp", addr, 10*time.Second)
+	}
+	if err != nil {
+		return err
+	}
+	defer sock.Close()
+	if err := socks5Connect(sock, initHash); err != nil {
+		return err
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(sock, f)
+	return err
 }
 
 func (c *XMPPClient) handleDisconnect(err error) {

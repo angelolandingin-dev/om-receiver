@@ -1098,9 +1098,13 @@ func (a *App) handleXMPPTyping(ev XMPPTypingEvent) {
 }
 
 func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
+	evID := strings.TrimSpace(ev.MessageID)
+	if evID == "" {
+		return
+	}
 	a.mu.Lock()
 	for i := len(a.messages) - 1; i >= 0; i-- {
-		if a.messages[i].MessageID == ev.MessageID {
+		if strings.EqualFold(strings.TrimSpace(a.messages[i].MessageID), evID) {
 			if ev.Delivered {
 				a.messages[i].IsDelivered = true
 			}
@@ -1114,7 +1118,7 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 			username := a.auth.Username
 			tbl := a.messages[i].Table
 			seen := a.messages[i].SeenDate
-			go updateOMLogReceipt(profDir, username, tbl, ev.MessageID, ev.Delivered, ev.ServerDelivered, seen)
+			go updateOMLogReceipt(profDir, username, tbl, a.messages[i].MessageID, ev.Delivered, ev.ServerDelivered, seen)
 			break
 		}
 	}

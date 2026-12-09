@@ -10,6 +10,7 @@
     check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
     reply: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>`,
     star: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    starFill: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
     ack: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
     clock: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
     smile: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>`,
@@ -2406,12 +2407,16 @@
           .join("")}</div>`
       : "";
 
-    // Status pills (priority, polls, star) + dedicated Ack footer strip
+    // Status pills (priority, polls) + side indicator icons (star, ack) + actionable ack button
     const pills = [];
     if (m.priority && m.priority !== "0" && m.priority.toLowerCase() !== "normal") {
       pills.push(`<span class="mini-pill">Priority: ${esc(m.priority)}</span>`);
     }
     let ackFooterHtml = "";
+    const sideFlags = [];
+    if (m.isStarred) {
+      sideFlags.push(`<span class="side-flag star" data-tip="Starred">${ICONS.starFill}</span>`);
+    }
     if (m.isAcknowledgement || m.acknowledgedUsers) {
       const ackList = parseAckUsers(m.acknowledgedUsers);
       const selfName = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
@@ -2419,23 +2424,19 @@
       if (!m.isOutgoing && m.isAcknowledgement && !selfAcked && m.messageId) {
         ackFooterHtml = `<div class="ack-footer"><button type="button" class="ack-action-btn" data-ack-key="${esc(freshKey)}" title="Send acknowledgement">${ICONS.ack}<span>Acknowledge</span></button></div>`;
       } else if (ackList.length) {
-        const names = ackList.map((a) => a.name);
-        const extra = names.length > 1 ? ` <span class="ack-extra">+${names.length - 1}</span>` : "";
-        const tip = ackList.map((a) => (a.time ? `${a.name} (${a.time})` : a.name)).join("\n");
-        ackFooterHtml = `<div class="ack-footer ack-done" title="${esc(tip)}"><span class="ack-icon">${ICONS.ack}</span><span class="ack-label">Acknowledged by <strong>${esc(names[0])}</strong>${extra}</span></div>`;
+        const tip = "Acknowledged by " + ackList.map((a) => (a.time ? `${a.name} (${a.time})` : a.name)).join(", ");
+        sideFlags.push(`<span class="side-flag ack-done" data-tip="${esc(tip)}">${ICONS.ack}</span>`);
       } else if (m.isAcknowledged) {
-        ackFooterHtml = `<div class="ack-footer ack-done"><span class="ack-icon">${ICONS.ack}</span><span class="ack-label">Acknowledged</span></div>`;
+        sideFlags.push(`<span class="side-flag ack-done" data-tip="Acknowledged">${ICONS.ack}</span>`);
       } else {
-        ackFooterHtml = `<div class="ack-footer ack-pending"><span class="ack-icon">${ICONS.clock}</span><span class="ack-label">Awaiting acknowledgement</span></div>`;
+        sideFlags.push(`<span class="side-flag ack-pending" data-tip="Awaiting acknowledgement">${ICONS.clock}</span>`);
       }
     }
     if (m.votedUsers) {
       pills.push(`<span class="mini-pill">Votes: ${esc(m.votedUsers)}</span>`);
     }
-    if (m.isStarred) {
-      pills.push(`<span class="mini-pill star">★ Starred</span>`);
-    }
     const pillsRow = pills.length ? `<div class="msg-badges-row">${pills.join("")}</div>` : "";
+    const sideFlagsHtml = sideFlags.length ? `<div class="msg-side-flags">${sideFlags.join("")}</div>` : "";
 
     let out = "";
     if (day && day !== prevDay) {
@@ -2456,6 +2457,7 @@
               ${isDeleted ? "" : pillsRow}
               ${isDeleted ? "" : ackFooterHtml}
             </div>
+            ${isDeleted ? "" : sideFlagsHtml}
             ${isDeleted ? "" : `<div class="msg-actions">
               ${sameSender ? `<span class="hover-time">${esc(clock)}</span>` : ""}
               ${m.messageId ? `<button class="mini-action" data-react-open="${esc(freshKey)}" title="Add reaction">${ICONS.smile}</button>` : ""}
@@ -2470,7 +2472,7 @@
                 : `<button class="mini-action" data-copy="${esc(displayText || m.fileDescription || text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
             </div>`}
           </div>
-          ${reactionsHtml}
+          ${isDeleted ? "" : reactionsHtml}
           ${statusSubHtml}
         </div>
       </div>`;
@@ -2832,10 +2834,52 @@
     }
   }
 
+  let confirmResolver = null;
+
+  function showConfirmDialog({ title = "Confirm", message = "", preview = "", confirmLabel = "Confirm", danger = false } = {}) {
+    return new Promise((resolve) => {
+      if (confirmResolver) confirmResolver(false);
+      confirmResolver = resolve;
+      $("confirmTitle").textContent = title;
+      $("confirmDesc").textContent = message;
+      const pw = $("confirmPreviewWrap");
+      if (preview) {
+        $("confirmPreview").innerHTML = `<span>${esc(preview)}</span>`;
+        pw.classList.remove("hidden");
+      } else {
+        pw.classList.add("hidden");
+      }
+      const okBtn = $("confirmOkBtn");
+      okBtn.textContent = confirmLabel;
+      okBtn.classList.toggle("btn-danger", Boolean(danger));
+      $("confirmBackdrop").classList.remove("hidden");
+      okBtn.focus();
+    });
+  }
+
+  function resolveConfirmDialog(val) {
+    $("confirmBackdrop").classList.add("hidden");
+    if (confirmResolver) {
+      const fn = confirmResolver;
+      confirmResolver = null;
+      fn(Boolean(val));
+    }
+  }
+
   async function deleteMessageByKey(msgKey) {
     const m = state.messages.find((x) => `${x.table}:${x.logId}` === msgKey);
     if (!m || !m.messageId || !m.isOutgoing || isDeletedMessage(m)) return;
-    if (!window.confirm("Delete this message for everyone?")) return;
+    const snippet = (m.isFile || m.filePath)
+      ? `📎 ${m.fileName || "Attachment"}`
+      : cleanBody(m).slice(0, 140);
+    const ok = await showConfirmDialog({
+      title: "Delete message?",
+      message: "This will remove the message for everyone in this conversation.",
+      preview: snippet,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
     const cur = getActiveConversationObj();
     const chatKey = m.chatKey || (cur && cur.chatKey) || "";
     try {
@@ -3553,9 +3597,40 @@
     $("profileSelect").innerHTML = opts.join("");
   }
 
-  function openSettings() {
+  let profileDraft = { photoPath: "", removePhoto: false };
+
+  async function loadMyProfileForm() {
+    profileDraft = { photoPath: "", removePhoto: false };
+    const meName = state.status.selfName || state.auth.displayName || state.auth.username || "Not signed in";
+    if ($("profileNameLabel")) $("profileNameLabel").textContent = meName;
+    if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "";
+    try {
+      const p = await api()?.GetMyProfile?.();
+      if (!p) return;
+      if ($("profileNameLabel")) $("profileNameLabel").textContent = p.displayName || meName;
+      if ($("profileTitleInput")) $("profileTitleInput").value = p.title || "";
+      if ($("profileEmailInput")) $("profileEmailInput").value = p.email || "";
+      if ($("profilePhoneInput")) $("profilePhoneInput").value = p.phone || "";
+      if ($("profileAvatarPreview")) {
+        $("profileAvatarPreview").innerHTML = p.avatarUrl
+          ? `<img src="${p.avatarUrl}" alt="" />`
+          : esc(initials(p.displayName || meName));
+      }
+    } catch (_) {}
+  }
+
+  function openSettings(initialTab = "") {
     state.draftConfig = { ...state.config };
     syncSettingsUI(state.draftConfig);
+    if (initialTab) {
+      document.querySelectorAll("#settingsNav .settings-nav-btn").forEach((b) =>
+        b.classList.toggle("active", b.dataset.stab === initialTab)
+      );
+      document.querySelectorAll(".settings-pane").forEach((p) =>
+        p.classList.toggle("active", p.dataset.spane === initialTab)
+      );
+    }
+    loadMyProfileForm();
     $("settingsBackdrop").classList.remove("hidden");
   }
 
@@ -3659,6 +3734,69 @@
     };
     $("popoverLogoutBtn").onclick = doLogout;
     $("settingsLogoutBtn").onclick = doLogout;
+
+    if ($("popoverEditProfileBtn")) {
+      $("popoverEditProfileBtn").onclick = (e) => {
+        e.stopPropagation();
+        $("statusPopover").classList.add("hidden");
+        openSettings("advanced");
+      };
+    }
+
+    if ($("pickProfilePhotoBtn")) {
+      $("pickProfilePhotoBtn").onclick = async () => {
+        try {
+          const picked = await api()?.PickProfilePhoto?.();
+          if (!picked) return;
+          profileDraft.photoPath = picked;
+          profileDraft.removePhoto = false;
+          if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = `Selected: ${picked.split(/[\\/]/).pop()}`;
+          const dataUrl = await api()?.ReadFileAsDataURL?.(picked);
+          if (dataUrl && $("profileAvatarPreview")) {
+            $("profileAvatarPreview").innerHTML = `<img src="${dataUrl}" alt="" />`;
+          }
+        } catch (err) {
+          showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3000);
+        }
+      };
+    }
+
+    if ($("removeProfilePhotoBtn")) {
+      $("removeProfilePhotoBtn").onclick = () => {
+        profileDraft.photoPath = "";
+        profileDraft.removePhoto = true;
+        const meName = state.status.selfName || state.auth.displayName || "ME";
+        if ($("profileAvatarPreview")) $("profileAvatarPreview").innerHTML = esc(initials(meName));
+        if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "Photo will be removed on save";
+      };
+    }
+
+    if ($("saveProfileBtn")) {
+      $("saveProfileBtn").onclick = async () => {
+        const btn = $("saveProfileBtn");
+        btn.disabled = true;
+        btn.textContent = "Saving…";
+        try {
+          await api().SaveMyProfile({
+            title: ($("profileTitleInput")?.value || "").trim(),
+            email: ($("profileEmailInput")?.value || "").trim(),
+            phone: ($("profilePhoneInput")?.value || "").trim(),
+            photoPath: profileDraft.photoPath,
+            removePhoto: profileDraft.removePhoto,
+          });
+          profileDraft = { photoPath: "", removePhoto: false };
+          if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "Saved";
+          renderStatus();
+          renderSidebar();
+          showToast("Profile updated", "success", 2000);
+        } catch (err) {
+          showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Save Profile";
+        }
+      };
+    }
 
     $("myStatusBtn").onclick = (e) => {
       e.stopPropagation();
@@ -3953,6 +4091,13 @@
       }
     };
     $("confirmForwardBtn").onclick = executeForward;
+
+    $("closeConfirmBtn").onclick = () => resolveConfirmDialog(false);
+    $("confirmCancelBtn").onclick = () => resolveConfirmDialog(false);
+    $("confirmOkBtn").onclick = () => resolveConfirmDialog(true);
+    $("confirmBackdrop").onclick = (e) => {
+      if (e.target === $("confirmBackdrop")) resolveConfirmDialog(false);
+    };
 
     $("openReleaseBtn").onclick = () => {
       const url = (state.update && state.update.releaseUrl) || state.status.repoUrl;
@@ -4903,6 +5048,7 @@
         if (!$("settingsBackdrop").classList.contains("hidden")) closeSettings(true);
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
         if (!$("forwardBackdrop").classList.contains("hidden")) closeForwardModal();
+        if (!$("confirmBackdrop").classList.contains("hidden")) resolveConfirmDialog(false);
       }
     });
 
@@ -5486,7 +5632,20 @@
       if (!ev) return;
       const cur = getActiveConversationObj();
       if (!cur) return;
-      const matches = cur.chatKey && cur.chatKey.toLowerCase() === String(ev.fromJid || "").toLowerCase();
+      const fromRaw = String(ev.fromJid || "").trim().toLowerCase();
+      const fromLocal = fromRaw.split("@")[0];
+      const curKey = String(cur.chatKey || "").trim().toLowerCase();
+      const curLocal = curKey.split("@")[0];
+      let matches = Boolean(curKey && (curKey === fromRaw || (fromLocal && curLocal === fromLocal)));
+      if (!matches && !cur.isRoom && fromLocal) {
+        const hit = (state.contacts || []).find((c) => {
+          const ck = String(c.userKey || "").toLowerCase();
+          return ck === fromRaw || ck.split("@")[0] === fromLocal || String(c.serverUserId || "") === fromLocal;
+        });
+        if (hit && hit.displayName && hit.displayName.toLowerCase() === String(cur.title || "").toLowerCase()) {
+          matches = true;
+        }
+      }
       if (!matches) return;
       if (ev.typing) {
         $("typingText").textContent = `${cur.title} is typing…`;
