@@ -100,6 +100,7 @@ type XMPPClient struct {
 
 type pendingIncomingFile struct {
 	SID         string
+	Hash        string
 	FromJID     string
 	FileName    string
 	Size        int64
@@ -262,37 +263,49 @@ func (c *XMPPClient) handshake(user, password string) error {
 		return fmt.Errorf("post-auth features failed: %w", err)
 	}
 
-	// Resource bind
-	bindIQ := `<iq type='set' id='bind_1'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>om-receiver</resource></bind></iq>`
-	if err := c.sendRaw(bindIQ); err != nil {
-		return fmt.Errorf("bind send failed: %w", err)
+	// Resource bind — prefer 'om' (Output Messenger's standard desktop resource so SI file offers
+	// addressed to bare/om route directly); fall back to 'om-receiver' if 'om' is already active.
+	tryBind := func(resource string) (string, error) {
+		bindIQ := fmt.Sprintf(`<iq type='set' id='bind_1'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>%s</resource></bind></iq>`, resource)
+		if err := c.sendRaw(bindIQ); err != nil {
+			return "", fmt.Errorf("bind send failed: %w", err)
+		}
+		for {
+			tok, err := dec.Token()
+			if err != nil {
+				return "", fmt.Errorf("bind response failed: %w", err)
+			}
+			se, ok := tok.(xml.StartElement)
+			if !ok {
+				continue
+			}
+			if se.Name.Local == "iq" {
+				var iq rawIQ
+				if err := dec.DecodeElement(&iq, &se); err != nil {
+					return "", fmt.Errorf("bind decode failed: %w", err)
+				}
+				if iq.Type == "error" {
+					return "", errors.New("server rejected resource bind (account may be active elsewhere)")
+				}
+				if iq.Bind != nil && iq.Bind.JID != "" {
+					return iq.Bind.JID, nil
+				}
+				return "", nil
+			}
+		}
 	}
-
-	for {
-		tok, err := dec.Token()
+	boundJID, err := tryBind("om")
+	if err != nil {
+		boundJID, err = tryBind("om-receiver")
 		if err != nil {
-			return fmt.Errorf("bind response failed: %w", err)
+			return err
 		}
-		se, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		if se.Name.Local == "iq" {
-			var iq rawIQ
-			if err := dec.DecodeElement(&iq, &se); err != nil {
-				return fmt.Errorf("bind decode failed: %w", err)
-			}
-			if iq.Type == "error" {
-				return errors.New("server rejected resource bind (account may be active elsewhere)")
-			}
-			if iq.Bind != nil && iq.Bind.JID != "" {
-				c.myJID = iq.Bind.JID
-			}
-			break
-		}
+	}
+	if boundJID != "" {
+		c.myJID = boundJID
 	}
 	if c.myJID == "" {
-		c.myJID = user + "@a/om-receiver"
+		c.myJID = user + "@a/om"
 	}
 
 	// Session IQ
@@ -361,6 +374,7 @@ type rawIQ struct {
 	ID       string    `xml:"id,attr"`
 	From     string    `xml:"from,attr"`
 	To       string    `xml:"to,attr"`
+	Hash     string    `xml:"hash,attr"`
 	Offline  string    `xml:"offline,attr"`
 	Bind     *rawBind  `xml:"bind"`
 	Query    *rawQuery `xml:"query"`
@@ -531,8 +545,18 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 				delete(c.incomingFiles, k)
 			}
 		}
+		siHash := strings.TrimSpace(iq.Hash)
+		if siHash == "" {
+			targetForHash := strings.TrimSpace(iq.To)
+			if targetForHash == "" {
+				targetForHash = c.myJID
+			}
+			sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
+			siHash = hex.EncodeToString(sum[:])
+		}
 		c.incomingFiles[sid] = pendingIncomingFile{
 			SID:         sid,
+			Hash:        siHash,
 			FromJID:     iq.From,
 			FileName:    fname,
 			Size:        iq.SI.File.Size,
@@ -543,15 +567,15 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		}
 		c.incomingMu.Unlock()
 
-		// Accept XEP-0096 SI file transfer with SOCKS5 bytestreams
+		// Accept XEP-0096 SI file transfer (include hash on <iq> and id on <si> matching OM.File.dll Acceptfile)
 		accept := fmt.Sprintf(
-			`<iq type='result' id='%s' to='%s' from='%s'>`+
-				`<si xmlns='http://jabber.org/protocol/si'>`+
+			`<iq type='result' id='%s' to='%s' from='%s' hash='%s'>`+
+				`<si xmlns='http://jabber.org/protocol/si' id='%s'>`+
 				`<feature xmlns='http://jabber.org/protocol/feature-neg'>`+
 				`<x xmlns='jabber:x:data' type='submit'>`+
 				`<field var='stream-method'><value>http://jabber.org/protocol/bytestreams</value></field>`+
 				`</x></feature></si></iq>`,
-			xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID),
+			xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(siHash), xmlEscape(sid),
 		)
 		_ = c.sendRaw(accept)
 		return
@@ -1292,13 +1316,16 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			conn.Close()
 			continue
 		}
-		// SOCKS5 CONNECT: SHA1(sid + initiatorJID + targetJID) — use iq.To so hash matches sender's toJID exactly
-		targetForHash := strings.TrimSpace(iq.To)
-		if targetForHash == "" {
-			targetForHash = c.myJID
+		// SOCKS5 CONNECT: use the exact FileTransfer._hash from the SI offer (matches OM.File.dll)
+		dstHash := strings.TrimSpace(pending.Hash)
+		if dstHash == "" {
+			targetForHash := strings.TrimSpace(iq.To)
+			if targetForHash == "" {
+				targetForHash = c.myJID
+			}
+			sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
+			dstHash = hex.EncodeToString(sum[:])
 		}
-		sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
-		dstHash := hex.EncodeToString(sum[:])
 		req := make([]byte, 0, 7+len(dstHash))
 		req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(dstHash)))
 		req = append(req, []byte(dstHash)...)
@@ -1337,10 +1364,14 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 	defer sock.Close()
 
-	// Notify initiator that we connected to the streamhost
+	// Notify initiator that we connected to the streamhost (include hash matching OM.File.dll SendStreamHostUsedResponse)
+	hashAttr := ""
+	if pending.Hash != "" {
+		hashAttr = fmt.Sprintf(` hash='%s'`, xmlEscape(pending.Hash))
+	}
 	_ = c.sendRaw(fmt.Sprintf(
-		`<iq type='result' id='%s' to='%s' from='%s'><query xmlns='http://jabber.org/protocol/bytestreams'><streamhost-used jid='%s'/></query></iq>`,
-		xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(usedJID),
+		`<iq type='result' id='%s' to='%s' from='%s'%s><query xmlns='http://jabber.org/protocol/bytestreams'><streamhost-used jid='%s'/></query></iq>`,
+		xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), hashAttr, xmlEscape(usedJID),
 	))
 
 	// Save incoming file directly into Output Messenger's shared Received Files\YYYYMM folder
