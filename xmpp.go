@@ -82,6 +82,7 @@ type XMPPCallbacks struct {
 	OnPresence     func(ev XMPPPresenceEvent)
 	OnTyping       func(ev XMPPTypingEvent)
 	OnReceipt      func(ev XMPPReceiptEvent)
+	OnProfileZip   func(zipPath string)
 	OnDisconnected func(err error)
 }
 
@@ -118,17 +119,18 @@ type XMPPClient struct {
 }
 
 type pendingIncomingFile struct {
-	SID             string
-	Hash            string
-	FromJID         string
-	FileName        string
-	FileDescription string
-	Size            int64
-	MessageID       string
-	IsRoom          bool
-	ChatroomKey     string
-	NeedAck         bool
-	CreatedAt       time.Time
+	SID               string
+	Hash              string
+	FromJID           string
+	FileName          string
+	FileDescription   string
+	Size              int64
+	MessageID         string
+	IsRoom            bool
+	ChatroomKey       string
+	NeedAck           bool
+	IsDownloadProfile bool
+	CreatedAt         time.Time
 }
 
 func xmlEscape(s string) string {
@@ -399,11 +401,13 @@ type rawIQ struct {
 	MessageID         string    `xml:"messageid,attr"`
 	FDescription      string    `xml:"fdescription,attr"`
 	Ack               string    `xml:"ack,attr"`
-	Silent            string    `xml:"silent,attr"`
-	SyncLog           string    `xml:"synclog,attr"`
-	UploadProfile     string    `xml:"uploadprofile,attr"`
-	UploadRoomProfile string    `xml:"uploadroomprofile,attr"`
-	Offline           string    `xml:"offline,attr"`
+	Silent              string    `xml:"silent,attr"`
+	SyncLog             string    `xml:"synclog,attr"`
+	UploadProfile       string    `xml:"uploadprofile,attr"`
+	UploadRoomProfile   string    `xml:"uploadroomprofile,attr"`
+	DownloadProfile     string    `xml:"downloadprofile,attr"`
+	DownloadRoomProfile string    `xml:"downloadroomprofile,attr"`
+	Offline             string    `xml:"offline,attr"`
 	Bind         *rawBind  `xml:"bind"`
 	Query        *rawQuery `xml:"query"`
 	SI                *rawSI    `xml:"si"`
@@ -419,6 +423,7 @@ type rawVCard struct {
 	Email       string         `xml:"EMAIL"`
 	EmailUserID string         `xml:"EMAIL>USERID"`
 	MobilePhone string         `xml:"MOBILE_PHONE"`
+	PhotoKey    string         `xml:"PHOTOKEY"`
 	Photo       *rawVCardPhoto `xml:"PHOTO"`
 }
 
@@ -433,6 +438,7 @@ type VCardInfo struct {
 	Title        string
 	Email        string
 	Phone        string
+	PhotoKey     string
 	PhotoDataURL string
 }
 
@@ -588,12 +594,15 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		}
 	}
 	if iq.Type == "set" && iq.SI != nil && iq.SI.File != nil && iq.ID != "" {
+		isDownloadProfile := iq.DownloadProfile == "1" || strings.EqualFold(iq.DownloadProfile, "true")
 		// Ignore Output Messenger internal transfers (log sync, profile/room avatar uploads, silent mode)
+		// except downloadprofile='1' which delivers the user profile photo ZIP requested via cmd='102'.
 		isInternalSI := iq.Silent == "1" || strings.EqualFold(iq.Silent, "true") ||
 			iq.SyncLog == "1" || strings.EqualFold(iq.SyncLog, "true") ||
 			iq.UploadProfile == "1" || strings.EqualFold(iq.UploadProfile, "true") ||
-			iq.UploadRoomProfile == "1" || strings.EqualFold(iq.UploadRoomProfile, "true")
-		if isInternalSI {
+			iq.UploadRoomProfile == "1" || strings.EqualFold(iq.UploadRoomProfile, "true") ||
+			iq.DownloadRoomProfile == "1" || strings.EqualFold(iq.DownloadRoomProfile, "true")
+		if isInternalSI && !isDownloadProfile {
 			return
 		}
 		sid := strings.TrimSpace(iq.SI.ID)
@@ -636,17 +645,18 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			siMsgID = strings.TrimSpace(iq.MessageID)
 		}
 		c.incomingFiles[sid] = pendingIncomingFile{
-			SID:             sid,
-			Hash:            siHash,
-			FromJID:         iq.From,
-			FileName:        fname,
-			FileDescription: fileDesc,
-			Size:            iq.SI.File.Size,
-			MessageID:       siMsgID,
-			IsRoom:          iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference."),
-			ChatroomKey:     strings.TrimSpace(iq.SI.ChatroomKey),
-			NeedAck:         iq.Ack == "1" || iq.SI.Ack == "1",
-			CreatedAt:       time.Now(),
+			SID:               sid,
+			Hash:              siHash,
+			FromJID:           iq.From,
+			FileName:          fname,
+			FileDescription:   fileDesc,
+			Size:              iq.SI.File.Size,
+			MessageID:         siMsgID,
+			IsRoom:            iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference."),
+			ChatroomKey:       strings.TrimSpace(iq.SI.ChatroomKey),
+			NeedAck:           iq.Ack == "1" || iq.SI.Ack == "1",
+			IsDownloadProfile: isDownloadProfile,
+			CreatedAt:         time.Now(),
 		}
 		c.incomingMu.Unlock()
 
@@ -675,6 +685,13 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		}
 		_ = c.sendRaw(fmt.Sprintf(`<iq type='result' id='%s'%s/>`, xmlEscape(iq.ID), toAttr))
 		return
+	}
+	if iq.VCard != nil && strings.TrimSpace(iq.VCard.PhotoKey) != "" && iq.From != "" {
+		if uid, err := strconv.ParseInt(jidLocalPart(bareJID(iq.From)), 10, 64); err == nil && uid > 0 {
+			go func(targetUID int64) {
+				_ = c.RequestDownloadProfiles([]int64{targetUID})
+			}(uid)
+		}
 	}
 	if iq.Query != nil && (iq.Query.XMLNS == "" || iq.Query.XMLNS == "jabber:iq:roster") && len(iq.Query.Items) > 0 && c.cb.OnRoster != nil {
 		contacts := make([]Contact, 0, len(iq.Query.Items))
@@ -776,6 +793,11 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 
 	isRoom := rm.Type == "groupchat" || rm.Chatroom == "1" || strings.Contains(rm.From, "@conference.")
+	if !isRoom && strings.Contains(rm.From, "/") {
+		c.peerResMu.Lock()
+		c.peerResources[strings.ToLower(bareFrom)] = strings.TrimSpace(rm.From)
+		c.peerResMu.Unlock()
+	}
 
 	// Handle x:event stanzas (reactions, receipts, typing)
 	if rm.XEvent != nil {
@@ -1274,16 +1296,23 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 	fileName := filepath.Base(filePath)
 	fileSize := info.Size()
 	msgID := generateMessageID()
-	sid := "ft_" + generateHexID(8)
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 
-	// Output Messenger routes SI <iq> offers to full JIDs (prefer live <presence> resource, fallback to /om)
-	if !isRoom && !strings.Contains(toJID, "/") {
-		if full := c.getPeerFullJID(toJID); full != "" {
-			toJID = full
-		} else {
-			toJID = toJID + "/om"
+	// Output Messenger routes SI <iq> offers to full JIDs; build fallback targets so a stale cached
+	// resource doesn't block uploads until the next <presence> packet arrives.
+	bareTo := bareJID(toJID)
+	var targetCandidates []string
+	if isRoom || strings.Contains(toJID, "/") {
+		targetCandidates = []string{toJID}
+	} else {
+		if full := c.getPeerFullJID(bareTo); full != "" {
+			targetCandidates = append(targetCandidates, full)
 		}
+		omFallback := bareTo + "/om"
+		if len(targetCandidates) == 0 || !strings.EqualFold(targetCandidates[0], omFallback) {
+			targetCandidates = append(targetCandidates, omFallback)
+		}
+		targetCandidates = append(targetCandidates, bareTo)
 	}
 
 	extraIQ := ""
@@ -1305,33 +1334,57 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 		extraSI += ` ack='1'`
 	}
 
-	// Precompute XEP-0065 transfer hash so official Output Messenger indexes the transfer cleanly
-	initHashSum := sha1.Sum([]byte(sid + c.myJID + toJID))
-	initHash := hex.EncodeToString(initHashSum[:])
-
 	// 1. XEP-0096 SI File Transfer offer (OM reads hash/messageid/dt/indx/fdescription on <iq> itself)
-	siID := "si_" + generateHexID(4)
-	siStanza := fmt.Sprintf(
-		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' messageid='%s' dt='%s' indx='1'%s>`+
-			`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer' messageid='%s' dt='%s'%s>`+
-			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'>%s<range/></file>`+
-			`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
-			`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
-			`</x></feature></si></iq>`,
-		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID),
-		xmlEscape(initHash), xmlEscape(msgID), xmlEscape(dt), extraIQ,
-		xmlEscape(sid), xmlEscape(msgID), xmlEscape(dt), extraSI,
-		xmlEscape(fileName), xmlEscape(fileName), fileSize, descTag,
-	)
-	siResp, err := c.sendIQAndWait(siID, siStanza, 20*time.Second)
-	if err != nil {
-		return "", fmt.Errorf("file offer failed: %w", err)
+	var sid, initHash, acceptedTo string
+	var siResp rawIQ
+	var lastSIOfferErr error
+	for idx, cand := range targetCandidates {
+		sid = "ft_" + generateHexID(8)
+		initHashSum := sha1.Sum([]byte(sid + c.myJID + cand))
+		initHash = hex.EncodeToString(initHashSum[:])
+		siID := "si_" + generateHexID(4)
+		siStanza := fmt.Sprintf(
+			`<iq id='%s' type='set' to='%s' from='%s' hash='%s' messageid='%s' dt='%s' indx='1'%s>`+
+				`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer' messageid='%s' dt='%s'%s>`+
+				`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'>%s<range/></file>`+
+				`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
+				`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
+				`</x></feature></si></iq>`,
+			xmlEscape(siID), xmlEscape(cand), xmlEscape(c.myJID),
+			xmlEscape(initHash), xmlEscape(msgID), xmlEscape(dt), extraIQ,
+			xmlEscape(sid), xmlEscape(msgID), xmlEscape(dt), extraSI,
+			xmlEscape(fileName), xmlEscape(fileName), fileSize, descTag,
+		)
+		waitDur := 15 * time.Second
+		if idx == 0 && len(targetCandidates) > 1 {
+			waitDur = 12 * time.Second
+		}
+		resp, err := c.sendIQAndWait(siID, siStanza, waitDur)
+		if err == nil && resp.Type != "error" {
+			siResp = resp
+			acceptedTo = cand
+			lastSIOfferErr = nil
+			break
+		}
+		if err != nil {
+			lastSIOfferErr = fmt.Errorf("file offer failed: %w", err)
+		} else {
+			lastSIOfferErr = errors.New("recipient or server rejected file offer")
+		}
+		// Evict stale cached resource if the first candidate failed so subsequent uploads don't stall on it
+		if !isRoom && idx == 0 && strings.Contains(cand, "/") {
+			c.peerResMu.Lock()
+			if strings.EqualFold(c.peerResources[strings.ToLower(bareTo)], cand) {
+				delete(c.peerResources, strings.ToLower(bareTo))
+			}
+			c.peerResMu.Unlock()
+		}
 	}
-	if siResp.Type == "error" {
-		return "", errors.New("recipient or server rejected file offer")
+	if lastSIOfferErr != nil {
+		return "", lastSIOfferErr
 	}
 
-	targetJID := toJID
+	targetJID := acceptedTo
 	if strings.TrimSpace(siResp.From) != "" {
 		targetJID = strings.TrimSpace(siResp.From)
 	}
@@ -1553,6 +1606,31 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), hashAttr, xmlEscape(usedJID),
 	))
 
+	// Handle server-pushed profile photo ZIP (cmd='102' / downloadprofile='1') without creating a chat message
+	if pending.IsDownloadProfile {
+		tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("om_profiles_%d_%s", time.Now().UnixNano(), pending.FileName))
+		f, err := os.Create(tmpZip)
+		if err != nil {
+			return
+		}
+		_ = sock.SetDeadline(time.Now().Add(2 * time.Minute))
+		var reader io.Reader = sock
+		if pending.Size > 0 {
+			reader = io.LimitReader(sock, pending.Size)
+		}
+		written, copyErr := io.Copy(f, reader)
+		_ = f.Close()
+		if copyErr != nil || written == 0 || (pending.Size > 0 && written < pending.Size) {
+			_ = os.Remove(tmpZip)
+			return
+		}
+		if c.cb.OnProfileZip != nil {
+			c.cb.OnProfileZip(tmpZip)
+		}
+		_ = os.Remove(tmpZip)
+		return
+	}
+
 	// Save incoming file directly into Output Messenger's shared Received Files\YYYYMM folder
 	dlRoot := resolveSharedFilesDir(c.profileDir, "Received Files", "Outpost")
 	dlDir := filepath.Join(dlRoot, time.Now().Format("200601"))
@@ -1662,7 +1740,7 @@ func (c *XMPPClient) FetchVCard(targetJID string) (VCardInfo, error) {
 	id := "vc_get_" + generateHexID(4)
 	// Output Messenger Server requires to='<bareJID>' and <filter xmlns='vcard-temp-filter'> to return profile fields
 	stanza := fmt.Sprintf(
-		`<iq id='%s' type='get' to='%s'><vCard xmlns='vcard-temp'><filter xmlns='vcard-temp-filter'><NICKNAME/><GROUPNAME/><MOBILE_PHONE/><EMAIL/><TITLE/><PHOTO/></filter></vCard></iq>`,
+		`<iq id='%s' type='get' to='%s'><vCard xmlns='vcard-temp'><filter xmlns='vcard-temp-filter'><NICKNAME/><GROUPNAME/><MOBILE_PHONE/><EMAIL/><TITLE/><PHOTO/><PHOTOKEY/></filter></vCard></iq>`,
 		xmlEscape(id), xmlEscape(to),
 	)
 	resp, err := c.sendIQAndWait(id, stanza, 10*time.Second)
@@ -1682,6 +1760,7 @@ func (c *XMPPClient) FetchVCard(targetJID string) (VCardInfo, error) {
 		Title:     strings.TrimSpace(resp.VCard.Title),
 		Email:     email,
 		Phone:     strings.TrimSpace(resp.VCard.MobilePhone),
+		PhotoKey:  strings.TrimSpace(resp.VCard.PhotoKey),
 	}
 	if resp.VCard.Photo != nil {
 		bv := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(resp.VCard.Photo.BinVal), "\r", ""), "\n", "")
@@ -1757,7 +1836,29 @@ func socks5Connect(sock net.Conn, dstHash string) error {
 	return nil
 }
 
-// UploadProfilePhoto mirrors Output Messenger's SendProfileAsFile SI transfer (uploadprofile='1' silent='1').
+// RequestDownloadProfiles mirrors Output Messenger's DownloadProfileHelper.RequestDownloadUserProfile.
+// Passing nil or an empty slice sends body "-1" to fetch all users' profile photos in a single ZIP.
+func (c *XMPPClient) RequestDownloadProfiles(userIDs []int64) error {
+	body := "-1"
+	if len(userIDs) > 0 {
+		parts := make([]string, 0, len(userIDs))
+		for _, id := range userIDs {
+			if id > 0 {
+				parts = append(parts, strconv.FormatInt(id, 10))
+			}
+		}
+		if len(parts) > 0 {
+			body = strings.Join(parts, ",")
+		}
+	}
+	stanza := fmt.Sprintf(
+		`<message type='custom' from='%s' mt='5' cmd='102'><body>%s</body></message>`,
+		xmlEscape(c.myJID), xmlEscape(body),
+	)
+	return c.sendRaw(stanza)
+}
+
+// UploadProfilePhoto mirrors Output Messenger's SendProfileAsFile SI transfer (uploadprofile='1' silent='true').
 func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -1773,7 +1874,7 @@ func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 		c.streamMu.RUnlock()
 	}
 	if streamerJID == "" || streamPort == 0 {
-		return errors.New("no streamhost")
+		return errors.New("no streamhost available for profile photo upload")
 	}
 	toJID := c.myJID
 	fileName := filepath.Base(filePath)
@@ -1784,7 +1885,7 @@ func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 
 	siID := "si_" + generateHexID(4)
 	siStanza := fmt.Sprintf(
-		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' dt='%s' silent='1' uploadprofile='1'>`+
+		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' dt='%s' silent='true' uploadprofile='1'>`+
 			`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer'>`+
 			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'><range/></file>`+
 			`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
@@ -1793,36 +1894,62 @@ func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID), xmlEscape(initHash), xmlEscape(dt),
 		xmlEscape(sid), xmlEscape(fileName), xmlEscape(fileName), info.Size(),
 	)
-	siResp, err := c.sendIQAndWait(siID, siStanza, 10*time.Second)
-	if err != nil || siResp.Type == "error" {
-		return errors.New("profile photo offer rejected")
+	siResp, err := c.sendIQAndWait(siID, siStanza, 15*time.Second)
+	if err != nil {
+		return fmt.Errorf("profile photo offer failed: %w", err)
+	}
+	if siResp.Type == "error" {
+		return errors.New("profile photo offer rejected by server")
+	}
+
+	targetJID := toJID
+	if strings.TrimSpace(siResp.From) != "" {
+		targetJID = strings.TrimSpace(siResp.From)
+	}
+	offlineAttr := ""
+	if siResp.Offline == "1" || strings.EqualFold(siResp.Offline, "true") || strings.Contains(siResp.InnerXML, `offline="1"`) || strings.Contains(siResp.InnerXML, `offline='1'`) {
+		offlineAttr = ` offline='1'`
 	}
 
 	bsID := "bs_" + generateHexID(4)
 	bsStanza := fmt.Sprintf(
 		`<iq id='%s' type='set' to='%s' from='%s'>`+
-			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s' enc='0'>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s' enc='0'%s>`+
 			`<streamhost jid='%s' host='%s' port='%d'/>`+
 			`</query></iq>`,
-		xmlEscape(bsID), xmlEscape(toJID), xmlEscape(c.myJID),
-		xmlEscape(sid), xmlEscape(streamerJID), xmlEscape(streamHost), streamPort,
+		xmlEscape(bsID), xmlEscape(targetJID), xmlEscape(c.myJID),
+		xmlEscape(sid), offlineAttr,
+		xmlEscape(streamerJID), xmlEscape(streamHost), streamPort,
 	)
-	bsResp, err := c.sendIQAndWait(bsID, bsStanza, 10*time.Second)
-	if err != nil || bsResp.Type == "error" {
-		return errors.New("profile photo bytestream rejected")
+	bsResp, err := c.sendIQAndWait(bsID, bsStanza, 15*time.Second)
+	if err != nil {
+		return fmt.Errorf("profile photo bytestream failed: %w", err)
 	}
-	if streamHost == "" || streamHost == "0.0.0.0" || streamHost == "127.0.0.1" {
-		streamHost = c.host
+	if bsResp.Type == "error" {
+		return errors.New("profile photo bytestream rejected by server")
 	}
-	addr := net.JoinHostPort(streamHost, strconv.Itoa(streamPort))
+
+	dialHost := streamHost
+	if dialHost == "" || dialHost == "0.0.0.0" || dialHost == "127.0.0.1" {
+		dialHost = c.host
+	}
+	addr := net.JoinHostPort(dialHost, strconv.Itoa(streamPort))
 	var sock net.Conn
 	if streamSSL {
 		sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
 	} else {
 		sock, err = net.DialTimeout("tcp", addr, 10*time.Second)
 	}
+	if err != nil && dialHost != c.host && c.host != "" {
+		addr2 := net.JoinHostPort(c.host, strconv.Itoa(streamPort))
+		if streamSSL {
+			sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr2, &tls.Config{InsecureSkipVerify: true})
+		} else {
+			sock, err = net.DialTimeout("tcp", addr2, 10*time.Second)
+		}
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("could not connect to streamhost %s: %w", addr, err)
 	}
 	defer sock.Close()
 	if err := socks5Connect(sock, initHash); err != nil {
@@ -1833,8 +1960,16 @@ func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(sock, f)
-	return err
+	_ = sock.SetDeadline(time.Now().Add(60 * time.Second))
+	if _, err := io.Copy(sock, f); err != nil {
+		return fmt.Errorf("profile photo upload interrupted: %w", err)
+	}
+	if tc, ok := sock.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	_ = sock.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.Copy(io.Discard, sock)
+	return nil
 }
 
 func (c *XMPPClient) handleDisconnect(err error) {

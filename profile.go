@@ -1,18 +1,115 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/base64"
 	"fmt"
 	"image"
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+func saveCachedAvatar(serverUserID int64, data []byte) {
+	if serverUserID <= 0 || len(data) == 0 {
+		return
+	}
+	dir := outpostAvatarsDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("u_%d.jpg", serverUserID)), data, 0o600)
+}
+
+func removeCachedAvatar(serverUserID int64) {
+	if serverUserID <= 0 {
+		return
+	}
+	dir := outpostAvatarsDir()
+	_ = os.Remove(filepath.Join(dir, fmt.Sprintf("u_%d.jpg", serverUserID)))
+	_ = os.Remove(filepath.Join(dir, fmt.Sprintf("u_%d.png", serverUserID)))
+}
+
+func (a *App) handleProfileZip(zipPath string) {
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return
+	}
+	defer r.Close()
+
+	updated := make(map[int64]string)
+	updatedKeys := make(map[int64]string)
+	for _, f := range r.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		stem := strings.TrimSuffix(base, filepath.Ext(base))
+		parts := strings.SplitN(stem, "_", 2)
+		if len(parts) == 0 {
+			continue
+		}
+		uid, parseErr := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
+		if parseErr != nil || uid <= 0 {
+			continue
+		}
+		rc, openErr := f.Open()
+		if openErr != nil {
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(rc, 512*1024))
+		_ = rc.Close()
+		if readErr != nil || len(data) == 0 {
+			continue
+		}
+		saveCachedAvatar(uid, data)
+		mime := detectImageMIME(data)
+		updated[uid] = "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+		if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+			updatedKeys[uid] = strings.TrimSpace(parts[1])
+		}
+	}
+	if len(updated) == 0 {
+		return
+	}
+
+	a.mu.Lock()
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if a.meta != nil {
+		for uid, key := range updatedKeys {
+			a.meta.PhotoKeysByServerID[uid] = key
+		}
+		for i := range a.meta.Contacts {
+			c := &a.meta.Contacts[i]
+			if dataURL, ok := updated[c.ServerUserID]; ok {
+				c.AvatarURL = dataURL
+				a.meta.UsersByServerID[c.ServerUserID] = *c
+				if c.DisplayName != "" {
+					a.meta.UsersByName[strings.ToLower(strings.TrimSpace(c.DisplayName))] = *c
+				}
+			}
+		}
+		contactsCopy = append([]Contact(nil), a.meta.Contacts...)
+		roomsCopy = append([]Chatroom(nil), a.meta.Chatrooms...)
+	}
+	a.mu.Unlock()
+
+	if a.ctx != nil && len(contactsCopy) > 0 {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+}
 
 type ProfileData struct {
 	DisplayName     string `json:"displayName"`
@@ -162,6 +259,7 @@ func (a *App) GetUserProfile(chatKey, displayName string) ProfileData {
 				out.AvatarURL = vc.PhotoDataURL
 			}
 			// Cache fetched vCard fields back into a.meta.Contacts
+			var refreshUID int64
 			a.mu.Lock()
 			if a.meta != nil {
 				for i := range a.meta.Contacts {
@@ -180,10 +278,27 @@ func (a *App) GetUserProfile(chatKey, displayName string) ProfileData {
 						if out.AvatarURL != "" {
 							c.AvatarURL = out.AvatarURL
 						}
+						if c.ServerUserID > 0 {
+							if vc.PhotoKey != "" && a.meta.PhotoKeysByServerID[c.ServerUserID] != vc.PhotoKey {
+								a.meta.PhotoKeysByServerID[c.ServerUserID] = vc.PhotoKey
+								refreshUID = c.ServerUserID
+							} else if c.AvatarURL == "" {
+								refreshUID = c.ServerUserID
+							}
+							a.meta.UsersByServerID[c.ServerUserID] = *c
+						}
+						if c.DisplayName != "" {
+							a.meta.UsersByName[strings.ToLower(strings.TrimSpace(c.DisplayName))] = *c
+						}
 					}
 				}
 			}
 			a.mu.Unlock()
+			if refreshUID > 0 {
+				go func(uid int64) {
+					_ = client.RequestDownloadProfiles([]int64{uid})
+				}(refreshUID)
+			}
 		}
 	}
 	return out
@@ -223,31 +338,69 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 		avatarDataURL = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(photoJPEG)
 	}
 
-	if err := client.UpdateMyVCard(title, email, phone, photoJPEG, req.RemovePhoto); err != nil {
-		return SendResult{OK: false, Detail: err.Error()}, err
+	// Resolve our numeric server user ID for Output Messenger's U<UserID><MMddhhmmss>.jpg naming
+	a.mu.RLock()
+	myBare := bareJID(a.auth.MyJID)
+	selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
+	var myServerID int64
+	if a.meta != nil {
+		for _, c := range a.meta.Contacts {
+			if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
+				(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+				if c.ServerUserID > 0 {
+					myServerID = c.ServerUserID
+					break
+				}
+			}
+		}
+	}
+	a.mu.RUnlock()
+	if myServerID == 0 {
+		myServerID, _ = strconv.ParseInt(jidLocalPart(bareJID(client.myJID)), 10, 64)
 	}
 
 	if len(photoJPEG) > 0 {
-		// Also upload via Output Messenger's >1.8.1 uploadprofile='1' SI file path asynchronously (non-blocking)
-		jpgCopy := append([]byte(nil), photoJPEG...)
-		go func() {
-			tmpPhoto := filepath.Join(os.TempDir(), "UserPhoto.jpg")
-			if os.WriteFile(tmpPhoto, jpgCopy, 0o600) == nil {
-				_ = client.UploadProfilePhoto(tmpPhoto)
-				_ = os.Remove(tmpPhoto)
+		// Output Messenger >1.8.1 uploads profile photos via SI file transfer (uploadprofile='1' silent='true')
+		// named U<UserID><MMddhhmmss>.jpg and omits <PHOTO> from the <vCard> set stanza.
+		uidPart := jidLocalPart(bareJID(client.myJID))
+		if myServerID > 0 {
+			uidPart = strconv.FormatInt(myServerID, 10)
+		}
+		photoFileName := fmt.Sprintf("U%s%s.jpg", uidPart, time.Now().Format("0102150405"))
+		tmpPhoto := filepath.Join(os.TempDir(), photoFileName)
+		if err := os.WriteFile(tmpPhoto, photoJPEG, 0o600); err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+		uploadErr := client.UploadProfilePhoto(tmpPhoto)
+		_ = os.Remove(tmpPhoto)
+		if uploadErr != nil {
+			// Fallback for <=1.8.1 servers that expect <PHOTO> inside <vCard>
+			if vcErr := client.UpdateMyVCard(title, email, phone, photoJPEG, false); vcErr != nil {
+				return SendResult{OK: false, Detail: uploadErr.Error()}, uploadErr
 			}
-		}()
+		} else {
+			if err := client.UpdateMyVCard(title, email, phone, nil, false); err != nil {
+				return SendResult{OK: false, Detail: err.Error()}, err
+			}
+		}
+		saveCachedAvatar(myServerID, photoJPEG)
+	} else {
+		if err := client.UpdateMyVCard(title, email, phone, nil, req.RemovePhoto); err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+		if req.RemovePhoto {
+			removeCachedAvatar(myServerID)
+		}
 	}
 
 	a.mu.Lock()
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
 	if a.meta != nil {
-		myBare := bareJID(a.auth.MyJID)
-		selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
 		for i := range a.meta.Contacts {
 			c := &a.meta.Contacts[i]
-			if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
+			if (myServerID > 0 && c.ServerUserID == myServerID) ||
+				(myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
 				(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
 				c.Title = title
 				c.Email = email
@@ -256,6 +409,12 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 					c.AvatarURL = ""
 				} else if avatarDataURL != "" {
 					c.AvatarURL = avatarDataURL
+				}
+				if c.ServerUserID > 0 {
+					a.meta.UsersByServerID[c.ServerUserID] = *c
+				}
+				if c.DisplayName != "" {
+					a.meta.UsersByName[strings.ToLower(strings.TrimSpace(c.DisplayName))] = *c
 				}
 			}
 		}

@@ -77,6 +77,7 @@ type App struct {
 	sentReadIDs     map[string]bool
 	lastPassword    string
 	reconnecting    bool
+	profilesSynced  bool
 	lastNotifConvo  string
 }
 
@@ -526,6 +527,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnPresence:     a.handleXMPPPresence,
 		OnTyping:       a.handleXMPPTyping,
 		OnReceipt:      a.handleXMPPReceipt,
+		OnProfileZip:   a.handleProfileZip,
 		OnDisconnected: a.handleXMPPDisconnect,
 	})
 	if err != nil {
@@ -555,6 +557,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	a.xmpp = client
 	a.lastPassword = password
 	a.reconnecting = false
+	a.profilesSynced = false
 	a.config.ServerHost = host
 	a.config.ServerPort = port
 	a.config.Username = username
@@ -619,6 +622,7 @@ func (a *App) Logout() BootstrapData {
 	a.xmpp = nil
 	a.lastPassword = ""
 	a.reconnecting = false
+	a.profilesSynced = false
 	a.config.SavedPassword = ""
 	a.config.RememberLogin = false
 	a.auth.Authenticated = false
@@ -674,9 +678,7 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			}
 		}
 		if c.AvatarURL == "" && c.ServerUserID > 0 {
-			if key := a.meta.PhotoKeysByServerID[c.ServerUserID]; key != "" {
-				c.AvatarURL = loadAvatarDataURL(key, c.ServerUserID)
-			}
+			c.AvatarURL = loadAvatarDataURL(a.meta.PhotoKeysByServerID[c.ServerUserID], c.ServerUserID)
 		}
 		items[i] = c
 		if c.ServerUserID > 0 {
@@ -704,17 +706,14 @@ func (a *App) handleXMPPRoster(items []Contact) {
 		}
 	}
 	a.meta.Contacts = merged
-	// Sync self personal message from server roster if not yet set locally
+	// Sync self personal message
 	statusChanged := false
-	needSelfAvatar := true
 	myBare := bareJID(a.auth.MyJID)
 	selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
-	for _, c := range merged {
+	for i := range merged {
+		c := &merged[i]
 		if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
 			(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
-			if c.AvatarURL != "" {
-				needSelfAvatar = false
-			}
 			if strings.TrimSpace(a.status.PersonalMessage) == "" {
 				if pm := strings.TrimSpace(c.PersonalMessage); pm != "" {
 					a.status.PersonalMessage = pm
@@ -724,6 +723,12 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			break
 		}
 	}
+	a.meta.Contacts = merged
+	needProfileSync := !a.profilesSynced && a.xmpp != nil
+	if needProfileSync {
+		a.profilesSynced = true
+	}
+	client := a.xmpp
 	statusCopy := a.status
 	contactsCopy := append([]Contact{}, a.meta.Contacts...)
 	roomsCopy := append([]Chatroom{}, a.meta.Chatrooms...)
@@ -738,20 +743,10 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 		}
 	}
-	if needSelfAvatar {
+	if needProfileSync && client != nil {
 		go func() {
-			p := a.GetMyProfile()
-			if p.AvatarURL != "" {
-				a.mu.RLock()
-				if a.meta != nil && a.ctx != nil {
-					cc := append([]Contact(nil), a.meta.Contacts...)
-					rc := append([]Chatroom(nil), a.meta.Chatrooms...)
-					a.mu.RUnlock()
-					runtime.EventsEmit(a.ctx, "om:directory", map[string]any{"contacts": cc, "chatrooms": rc})
-					return
-				}
-				a.mu.RUnlock()
-			}
+			// Mirror Output Messenger >1.8.1 DownloadProfileHelper: request all user profile photos from server
+			_ = client.RequestDownloadProfiles(nil)
 		}()
 	}
 }

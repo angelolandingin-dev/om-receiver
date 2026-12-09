@@ -157,13 +157,24 @@ func detectImageMIME(data []byte) string {
 	return "image/jpeg"
 }
 
+func outpostAvatarsDir() string {
+	return filepath.Join(filepath.Dir(configFilePath()), "avatars")
+}
+
 func loadAvatarDataURL(photoKey string, serverUserID int64) string {
+	var candidates []string
+	avDir := outpostAvatarsDir()
+	if serverUserID > 0 {
+		candidates = append(candidates,
+			filepath.Join(avDir, fmt.Sprintf("u_%d.jpg", serverUserID)),
+			filepath.Join(avDir, fmt.Sprintf("u_%d.png", serverUserID)),
+		)
+	}
 	progData := os.Getenv("PROGRAMDATA")
 	if progData == "" {
 		progData = `C:\ProgramData`
 	}
 	base := filepath.Join(progData, "Output Messenger", "Profile")
-	var candidates []string
 	key := strings.TrimSpace(photoKey)
 	if key != "" {
 		candidates = append(candidates,
@@ -400,8 +411,8 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 					c.Status = strings.TrimSpace(c.Status)
 					c.IsActive = toBool(isAct)
 					c.IsHidden = toBool(isHid)
-					if key := cache.PhotoKeysByServerID[c.ServerUserID]; key != "" {
-						c.AvatarURL = loadAvatarDataURL(key, c.ServerUserID)
+					if c.ServerUserID > 0 {
+						c.AvatarURL = loadAvatarDataURL(cache.PhotoKeysByServerID[c.ServerUserID], c.ServerUserID)
 					}
 
 					if c.DisplayName != "" {
