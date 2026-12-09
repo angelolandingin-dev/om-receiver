@@ -158,6 +158,7 @@
     chatSearchMatches: [],
     chatSearchIdx: 0,
     replyTo: null,
+    needAck: false,
     drafts: new Map(),
     sending: false,
     typingSentTimer: null,
@@ -329,6 +330,18 @@
 
   function cleanBody(m) {
     return parseMessageEnvelope(m).body;
+  }
+
+  function isDeletedMessage(m) {
+    return Boolean(
+      m &&
+      m.isEdit &&
+      !cleanBody(m) &&
+      !m.isFile &&
+      !m.filePath &&
+      !m.isBuzz &&
+      !m.isVoiceCall
+    );
   }
 
   function linkifyEscaped(text) {
@@ -2299,15 +2312,18 @@
       subjectHtml = `<div class="msg-subject mail-subj">${ICONS.mail}<span>${esc(m.subject || "Mail")}</span></div>`;
     }
 
-    const isBuzzMsg = m.isBuzz || text.toUpperCase() === "BUZZ!";
+    const isDeleted = isDeletedMessage(m);
+    const isBuzzMsg = !isDeleted && (m.isBuzz || text.toUpperCase() === "BUZZ!");
     const dupFileLabel = Boolean((m.isFile || m.filePath) && m.fileName && text.trim() === m.fileName.trim());
-    const displayText = dupFileLabel ? "" : text;
-    const isLongMsg = !isBuzzMsg && displayText.length > 1800;
+    const displayText = isDeleted || dupFileLabel ? "" : text;
+    const isLongMsg = !isDeleted && !isBuzzMsg && displayText.length > 1800;
     const formatBody = (s) =>
       state.config.renderMarkdown === false
         ? `<p>${esc(s).replace(/\n/g, "<br />")}</p>`
         : renderMarkdown(s);
-    const bodyHtml = isBuzzMsg
+    const bodyHtml = isDeleted
+      ? `<div class="msg-deleted">This message has been removed</div>`
+      : isBuzzMsg
       ? `<div class="buzz-card"><span>⚡</span><span>BUZZ!</span></div>`
       : displayText
         ? isLongMsg
@@ -2377,13 +2393,22 @@
     if (m.priority && m.priority !== "0" && m.priority.toLowerCase() !== "normal") {
       pills.push(`<span class="mini-pill">Priority: ${esc(m.priority)}</span>`);
     }
-    if (m.isAcknowledgement || m.isAcknowledged || m.acknowledgedUsers) {
-      const ackLabel = m.acknowledgedUsers
-        ? `Ack: ${m.acknowledgedUsers}`
-        : m.isAcknowledged
-          ? "Acknowledged"
-          : "Ack requested";
-      pills.push(`<span class="mini-pill ack">${esc(ackLabel)}</span>`);
+    if (m.isAcknowledgement || m.acknowledgedUsers) {
+      const ackList = parseAckUsers(m.acknowledgedUsers);
+      const selfName = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
+      const selfAcked = !m.isOutgoing && (m.isAcknowledged || ackList.some((a) => a.name.toLowerCase() === selfName));
+      if (!m.isOutgoing && m.isAcknowledgement && !selfAcked && m.messageId) {
+        pills.push(`<button type="button" class="ack-action-btn" data-ack-key="${esc(freshKey)}" title="Send acknowledgement">✓ Acknowledge</button>`);
+      } else if (ackList.length) {
+        const names = ackList.map((a) => a.name);
+        const summary = names.length === 1 ? `✓ Acknowledged by ${names[0]}` : `✓ Acknowledged by ${names[0]} +${names.length - 1}`;
+        const tip = ackList.map((a) => (a.time ? `${a.name} (${a.time})` : a.name)).join("\n");
+        pills.push(`<span class="mini-pill ack" title="${esc(tip)}">${esc(summary)}</span>`);
+      } else if (m.isAcknowledged) {
+        pills.push(`<span class="mini-pill ack">✓ Acknowledged</span>`);
+      } else {
+        pills.push(`<span class="mini-pill ack-pending">⏳ Awaiting acknowledgement</span>`);
+      }
     }
     if (m.votedUsers) {
       pills.push(`<span class="mini-pill">Votes: ${esc(m.votedUsers)}</span>`);
@@ -2404,14 +2429,14 @@
         <div class="msg-col">
           ${metaHtml}
           <div class="bubble-row">
-            <div class="bubble ${receiptCls}">
-              ${replyHtml}
-              ${subjectHtml}
+            <div class="bubble ${receiptCls}${isDeleted ? " is-deleted" : ""}">
+              ${isDeleted ? "" : replyHtml}
+              ${isDeleted ? "" : subjectHtml}
               ${bodyHtml}
-              ${fileHtml}
-              ${pillsRow}
+              ${isDeleted ? "" : fileHtml}
+              ${isDeleted ? "" : pillsRow}
             </div>
-            <div class="msg-actions">
+            ${isDeleted ? "" : `<div class="msg-actions">
               ${sameSender ? `<span class="hover-time">${esc(clock)}</span>` : ""}
               ${m.messageId ? `<button class="mini-action" data-react-open="${esc(freshKey)}" title="Add reaction">${ICONS.smile}</button>` : ""}
               <button class="mini-action" data-reply-key="${esc(freshKey)}" title="Quote reply">${ICONS.reply}</button>
@@ -2419,7 +2444,7 @@
               ${!displayText && !(m.fileDescription && m.fileDescription.trim()) && m.filePath
                 ? `<button class="mini-action" data-copy-file="${esc(m.filePath)}" data-copy-fallback="${esc(m.fileName || "")}" title="Copy file">${ICONS.copy}</button>`
                 : `<button class="mini-action" data-copy="${esc(displayText || m.fileDescription || text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
-            </div>
+            </div>`}
           </div>
           ${reactionsHtml}
           ${statusSubHtml}
@@ -2735,6 +2760,73 @@
     api()?.SendTyping?.(cur.title, cur.chatKey || "", !!cur.isRoom, !!typing);
   }
 
+  function parseAckUsers(raw) {
+    if (!raw) return [];
+    const out = [];
+    for (const part of String(raw).split(";")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const pieces = trimmed.split("||");
+      const name = (pieces[0] || "").trim();
+      const time = (pieces[1] || "").trim();
+      if (name) out.push({ name, time });
+    }
+    return out;
+  }
+
+  async function acknowledgeMessageByKey(msgKey) {
+    const m = state.messages.find((x) => `${x.table}:${x.logId}` === msgKey);
+    if (!m || !m.messageId) return;
+    const cur = getActiveConversationObj();
+    const chatKey = m.chatKey || (cur && cur.chatKey) || "";
+    try {
+      await api().AcknowledgeMessage({
+        chatKey,
+        messageId: m.messageId,
+        table: m.table || "",
+        isRoom: Boolean(m.isChatroom),
+      });
+      showToast("Acknowledged", "success", 1400);
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+    }
+  }
+
+  async function deleteMessageByKey(msgKey) {
+    const m = state.messages.find((x) => `${x.table}:${x.logId}` === msgKey);
+    if (!m || !m.messageId || !m.isOutgoing || isDeletedMessage(m)) return;
+    if (!window.confirm("Delete this message for everyone?")) return;
+    const cur = getActiveConversationObj();
+    const chatKey = m.chatKey || (cur && cur.chatKey) || "";
+    try {
+      await api().DeleteMessage({
+        chatKey,
+        messageId: m.messageId,
+        table: m.table || "",
+        isRoom: Boolean(m.isChatroom),
+        isFile: Boolean(m.isFile || m.filePath),
+      });
+      showToast("Message removed", "success", 1500);
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+    }
+  }
+
+  function setNeedAck(on) {
+    state.needAck = Boolean(on);
+    const btn = $("ackToggleBtn");
+    if (btn) btn.classList.toggle("active", state.needAck);
+    const inp = $("composerInput");
+    if (inp) {
+      const cur = getActiveConversationObj();
+      inp.placeholder = state.needAck
+        ? "Write a message requiring acknowledgement…"
+        : cur
+          ? `Message ${cur.title}…`
+          : "Write a message…";
+    }
+  }
+
   async function executeSend(mode = "chat", overrideText = "", filePath = "", statusText = "") {
     const cur = getActiveConversationObj();
     let text = overrideText || $("composerInput").value.trim();
@@ -2760,11 +2852,13 @@
         mode,
         filePath,
         statusText,
+        needAck: mode === "chat" && Boolean(state.needAck),
       });
       if (mode === "chat") {
         $("composerInput").value = "";
         $("composerInput").style.height = "auto";
         setReplyTarget(null);
+        setNeedAck(false);
         state.drafts.delete(state.activeConvo);
         sendTypingState(false);
       } else {
@@ -3227,7 +3321,9 @@
     document.querySelectorAll("#bgSwatches button").forEach((b) =>
       b.classList.toggle("active", (b.dataset.bg || "").toLowerCase() === bgCol)
     );
-    if ($("bgColorInput")) $("bgColorInput").value = /^#[0-9a-f]{6}$/i.test(bgCol) ? bgCol : "#0f1117";
+    const computedBg = getComputedStyle(document.documentElement).getPropertyValue("--bg-app").trim();
+    const fallbackBg = /^#[0-9a-f]{6}$/i.test(computedBg) ? computedBg : "#0f1117";
+    if ($("bgColorInput")) $("bgColorInput").value = /^#[0-9a-f]{6}$/i.test(bgCol) ? bgCol : fallbackBg;
     if ($("bgHexLabel")) $("bgHexLabel").textContent = bgCol || "Auto";
     $("outgoingColorInput").value = cfg.outgoingColor || acc;
     $("fontSizeRange").value = String(cfg.fontSize || 14);
@@ -3289,10 +3385,18 @@
 
   async function showUpdateModal(forceCheck = false) {
     $("updateBackdrop").classList.remove("hidden");
+    if (state.updateDownloading) {
+      $("updateProgressWrap").classList.remove("hidden");
+      $("installUpdateBtn").classList.remove("hidden");
+      $("installUpdateBtn").disabled = true;
+      $("installUpdateBtn").textContent = "Downloading…";
+      return;
+    }
     $("updateError").classList.add("hidden");
     $("updateProgressWrap").classList.add("hidden");
     $("installUpdateBtn").classList.add("hidden");
     $("installUpdateBtn").disabled = false;
+    $("installUpdateBtn").textContent = "Download & Restart";
     $("updateTitle").textContent = "Checking for Updates…";
     $("updateMeta").textContent = `Installed v${(state.status.version || "0.3.3").replace(/^v/, "")}`;
     $("updateNotes").textContent = "Contacting GitHub Releases…";
@@ -3313,12 +3417,12 @@
     if (info.hasUpdate) {
       $("updateTitle").textContent = `Outpost v${info.latestVersion}`;
       $("updateMeta").textContent = `Current v${info.currentVersion} → New v${info.latestVersion}`;
-      $("updateNotes").textContent = info.releaseNotes || "New release ready to install.";
+      $("updateNotes").innerHTML = renderMarkdown(info.releaseNotes || "New release ready to install.");
       if (info.downloadUrl) $("installUpdateBtn").classList.remove("hidden");
     } else {
       $("updateTitle").textContent = "You're Up to Date";
       $("updateMeta").textContent = `v${info.currentVersion} is the latest release`;
-      $("updateNotes").textContent = info.releaseNotes || "No newer GitHub Release found.";
+      $("updateNotes").innerHTML = renderMarkdown(info.releaseNotes || "No newer GitHub Release found.");
     }
   }
 
@@ -3610,9 +3714,19 @@
       api()?.OpenExternalURL(url);
     };
 
+    $("updateNotes").onclick = (e) => {
+      const link = e.target.closest("a[data-ext-url]");
+      if (link) {
+        e.preventDefault();
+        api()?.OpenExternalURL(link.dataset.extUrl);
+      }
+    };
+
     $("installUpdateBtn").onclick = async () => {
-      if (!state.update || !state.update.downloadUrl) return;
+      if (state.updateDownloading || !state.update || !state.update.downloadUrl) return;
+      state.updateDownloading = true;
       $("installUpdateBtn").disabled = true;
+      $("installUpdateBtn").textContent = "Downloading…";
       $("updateError").classList.add("hidden");
       $("updateProgressWrap").classList.remove("hidden");
       $("updateProgressFill").style.width = "6%";
@@ -3621,10 +3735,13 @@
         await api().InstallUpdate(state.update.downloadUrl);
         $("updateProgressFill").style.width = "100%";
         $("updateProgressLabel").textContent = "Restarting with new version…";
+        $("installUpdateBtn").textContent = "Restarting…";
       } catch (err) {
+        state.updateDownloading = false;
         $("updateError").textContent = String(err);
         $("updateError").classList.remove("hidden");
         $("installUpdateBtn").disabled = false;
+        $("installUpdateBtn").textContent = "Download & Restart";
       }
     };
 
@@ -3742,6 +3859,13 @@
         navigator.clipboard?.writeText(copyBtn.dataset.copy || "").catch(() => {});
         copyBtn.innerHTML = ICONS.check;
         setTimeout(() => (copyBtn.innerHTML = ICONS.copy), 1100);
+        return;
+      }
+
+      const ackBtn = e.target.closest("[data-ack-key]");
+      if (ackBtn) {
+        ackBtn.disabled = true;
+        acknowledgeMessageByKey(ackBtn.dataset.ackKey);
         return;
       }
 
@@ -4086,6 +4210,12 @@
     };
 
     $("buzzBtn").onclick = () => executeSend("buzz");
+    if ($("ackToggleBtn")) {
+      $("ackToggleBtn").onclick = () => {
+        setNeedAck(!state.needAck);
+        $("composerInput")?.focus();
+      };
+    }
 
     $("presetBtn").onclick = () => {
       const pop = $("presetPopover");
@@ -4294,9 +4424,18 @@
         const key = msgEl.dataset.msgKey;
         const m = state.messages.find((x) => `${x.table}:${x.logId}` === key);
         if (!m) return;
+        if (isDeletedMessage(m)) {
+          const items = [
+            { label: "Copy Timestamp", action: () => { navigator.clipboard?.writeText(`${m.date} ${m.time}`); showToast("Timestamp copied", "success", 1200); } },
+            ...(m.messageId ? [{ label: "Copy Message ID", action: () => { navigator.clipboard?.writeText(m.messageId); showToast("Message ID copied", "success", 1200); } }] : []),
+          ];
+          showContextMenu(e.clientX, e.clientY, items, "");
+          return;
+        }
         const text = cleanBody(m);
         const items = [
           ...(m.messageId ? [{ label: "Add Custom Emote…", action: () => openEmojiPanel("react", msgEl, key) }] : []),
+          ...(!m.isOutgoing && m.isAcknowledgement && !m.isAcknowledged && m.messageId ? [{ label: "✓ Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
           { label: "Quote Reply", action: () => setReplyTarget(m) },
           { label: "Copy Text", action: () => { navigator.clipboard?.writeText(text || m.fileName || ""); showToast("Copied", "success", 1200); } },
           { label: m.isStarred ? "Unstar Message" : "Star Message", action: async () => {
@@ -4316,6 +4455,10 @@
         items.push({ label: "Copy Timestamp", action: () => { navigator.clipboard?.writeText(`${m.date} ${m.time}`); showToast("Timestamp copied", "success", 1200); } });
         if (m.messageId) {
           items.push({ label: "Copy Message ID", action: () => { navigator.clipboard?.writeText(m.messageId); showToast("Message ID copied", "success", 1200); } });
+        }
+        if (m.isOutgoing && m.messageId) {
+          items.push({ sep: true });
+          items.push({ label: "Delete Message", danger: true, action: () => deleteMessageByKey(key) });
         }
         showContextMenu(e.clientX, e.clientY, items, m.messageId ? key : "");
         return;
@@ -4940,6 +5083,41 @@
           $("jumpLabel").textContent = `${state.pendingNewInView} new message${state.pendingNewInView > 1 ? "s" : ""}`;
           $("jumpBottomBtn").classList.remove("hidden");
         }
+      }
+    });
+
+    window.runtime.EventsOn("om:ack", (ev) => {
+      if (!ev || !ev.messageId) return;
+      const msg = state.messages.find((m) => m.messageId === ev.messageId);
+      if (!msg) return;
+      msg.isAcknowledged = true;
+      if (ev.acknowledgedUsers) msg.acknowledgedUsers = ev.acknowledgedUsers;
+      if (state.activeConvo && messageConvoKey(msg) === state.activeConvo) {
+        renderTimeline(false);
+      }
+    });
+
+    window.runtime.EventsOn("om:replace", (ev) => {
+      if (!ev || !ev.messageId) return;
+      const msg = state.messages.find((m) => (m.messageId || "").toLowerCase() === String(ev.messageId).toLowerCase());
+      if (!msg) return;
+      msg.isEdit = true;
+      if (ev.isDelete) {
+        msg.message = "";
+        msg.isFile = false;
+        msg.fileName = "";
+        msg.filePath = "";
+        msg.fileSize = "";
+        msg.fileMode = "";
+        msg.fileDescription = "";
+        msg.isBuzz = false;
+        msg.isStarred = false;
+      } else {
+        msg.message = ev.newBody || "";
+      }
+      renderSidebar();
+      if (state.activeConvo && messageConvoKey(msg) === state.activeConvo) {
+        renderTimeline(false);
       }
     });
 

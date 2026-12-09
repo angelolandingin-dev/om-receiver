@@ -13,6 +13,22 @@ type SendRequest struct {
 	Mode       string `json:"mode"`
 	FilePath   string `json:"filePath"`
 	StatusText string `json:"statusText"`
+	NeedAck    bool   `json:"needAck"`
+}
+
+type AckRequest struct {
+	ChatKey   string `json:"chatKey"`
+	MessageID string `json:"messageId"`
+	Table     string `json:"table"`
+	IsRoom    bool   `json:"isRoom"`
+}
+
+type DeleteRequest struct {
+	ChatKey   string `json:"chatKey"`
+	MessageID string `json:"messageId"`
+	Table     string `json:"table"`
+	IsRoom    bool   `json:"isRoom"`
+	IsFile    bool   `json:"isFile"`
 }
 
 type ReactRequest struct {

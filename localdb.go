@@ -231,6 +231,16 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 				sets = append(sets, `"reacted_users" = ?`)
 				vals = append(vals, msg.ReactedUsers)
 			}
+			if avail["is_acknowledgement"] && msg.IsAcknowledgement {
+				sets = append(sets, `"is_acknowledgement" = 1`)
+			}
+			if avail["is_acknowledged"] && msg.IsAcknowledged {
+				sets = append(sets, `"is_acknowledged" = 1`)
+			}
+			if avail["acknowledged_users"] && msg.AcknowledgedUsers != "" {
+				sets = append(sets, `"acknowledged_users" = ?`)
+				vals = append(vals, msg.AcknowledgedUsers)
+			}
 			if avail["file_path"] && msg.FilePath != "" {
 				sets = append(sets, `"file_path" = ?`)
 				vals = append(vals, msg.FilePath)
@@ -295,6 +305,9 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 		{"seen_date", seen},
 		{"message_read_date", readDate},
 		{"reacted_users", msg.ReactedUsers},
+		{"is_acknowledgement", boolToInt(msg.IsAcknowledgement)},
+		{"is_acknowledged", boolToInt(msg.IsAcknowledged)},
+		{"acknowledged_users", msg.AcknowledgedUsers},
 	}
 	var cols, phs []string
 	var vals []any
@@ -389,4 +402,84 @@ func updateOMLogRead(profileDir, username, table, msgID string) {
 		return
 	}
 	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "is_unread" = 0 WHERE message_id = ?`, tbl), msgID)
+}
+
+func updateOMLogAck(profileDir, username, table, msgID, acknowledgedUsers string) {
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if !avail["message_id"] {
+		return
+	}
+	var sets []string
+	var vals []any
+	if avail["is_acknowledged"] {
+		sets = append(sets, `"is_acknowledged" = 1`)
+	}
+	if avail["acknowledged_users"] {
+		sets = append(sets, `"acknowledged_users" = ?`)
+		vals = append(vals, acknowledgedUsers)
+	}
+	if len(sets) == 0 {
+		return
+	}
+	vals = append(vals, msgID)
+	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, tbl, strings.Join(sets, ", ")), vals...)
+}
+
+func updateOMLogReplace(profileDir, username, table, msgID, newBody string, isDelete bool) {
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if !avail["message_id"] {
+		return
+	}
+	var sets []string
+	var vals []any
+	if avail["is_edit"] {
+		sets = append(sets, `"is_edit" = 1`)
+	}
+	if avail["message"] {
+		sets = append(sets, `"message" = ?`)
+		if isDelete {
+			vals = append(vals, "")
+		} else {
+			vals = append(vals, newBody)
+		}
+	}
+	if isDelete {
+		if avail["is_file"] {
+			sets = append(sets, `"is_file" = 0`)
+		}
+		for _, col := range []string{"file_name", "file_path", "file_size", "file_mode", "file_description"} {
+			if avail[col] {
+				sets = append(sets, fmt.Sprintf(`"%s" = ''`, col))
+			}
+		}
+	}
+	if len(sets) > 0 {
+		vals = append(vals, msgID)
+		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ? COLLATE NOCASE`, tbl, strings.Join(sets, ", ")), vals...)
+	}
+	if isDelete {
+		_, _ = db.Exec(`DELETE FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE`, msgID)
+	}
 }

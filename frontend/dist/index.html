@@ -285,6 +285,9 @@
             <button class="tool-btn" id="presetBtn" title="Preset messages">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
             </button>
+            <button class="tool-btn ack-tool" id="ackToggleBtn" title="Need Acknowledgement (toggle for next message)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            </button>
             <button class="tool-btn buzz-tool" id="buzzBtn" title="Send Buzz (DM only)">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             </button>
@@ -459,34 +462,37 @@
                   <button class="accent-dot" data-color="#8b5cf6" style="background:#8b5cf6" title="Purple"></button>
                   <button class="accent-dot" data-color="#94a3b8" style="background:#94a3b8" title="Slate"></button>
                 </div>
-                <label class="custom-color-wrap">
+                <label class="custom-color-wrap" title="Pick custom accent color">
                   <span id="accentHexLabel">#638cff</span>
                   <input type="color" id="accentInput" />
                 </label>
               </div>
+            </div>
 
-              <div class="section-label" style="margin-top:12px;">Background Color</div>
+            <div class="setting-section">
+              <div class="section-label">Background Color</div>
               <div class="accent-row">
                 <div class="accent-swatches" id="bgSwatches">
-                  <button class="accent-dot" data-bg="" style="background:linear-gradient(135deg,#1e293b 50%,#f8fafc 50%)" title="Preset default (Auto)"></button>
-                  <button class="accent-dot" data-bg="#09090b" style="background:#09090b" title="Pitch Black"></button>
+                  <button class="accent-dot bg-auto-dot" data-bg="" title="Theme preset default (Auto)"></button>
                   <button class="accent-dot" data-bg="#0f1117" style="background:#0f1117" title="Obsidian"></button>
-                  <button class="accent-dot" data-bg="#141312" style="background:#141312" title="Charcoal"></button>
-                  <button class="accent-dot" data-bg="#101827" style="background:#101827" title="Deep Navy"></button>
-                  <button class="accent-dot" data-bg="#1a1625" style="background:#1a1625" title="Plum Dark"></button>
-                  <button class="accent-dot" data-bg="#101a16" style="background:#101a16" title="Pine Dark"></button>
-                  <button class="accent-dot" data-bg="#1d2021" style="background:#1d2021" title="Gruvbox"></button>
-                  <button class="accent-dot" data-bg="#f8fafc" style="background:#f8fafc" title="Snow"></button>
-                  <button class="accent-dot" data-bg="#fdf6e3" style="background:#fdf6e3" title="Cream"></button>
-                  <button class="accent-dot" data-bg="#fdf2f8" style="background:#fdf2f8" title="Blush"></button>
-                  <button class="accent-dot" data-bg="#eff6ff" style="background:#eff6ff" title="Ice"></button>
+                  <button class="accent-dot" data-bg="#182032" style="background:#182032" title="Midnight Navy"></button>
+                  <button class="accent-dot" data-bg="#231d33" style="background:#231d33" title="Deep Plum"></button>
+                  <button class="accent-dot" data-bg="#192923" style="background:#192923" title="Everforest"></button>
+                  <button class="accent-dot" data-bg="#262322" style="background:#262322" title="Warm Charcoal"></button>
+                  <button class="accent-dot" data-bg="#f4f6fa" style="background:#f4f6fa" title="Daylight"></button>
+                  <button class="accent-dot" data-bg="#f5efe2" style="background:#f5efe2" title="Parchment"></button>
+                  <button class="accent-dot" data-bg="#fbeaf2" style="background:#fbeaf2" title="Sakura Blush"></button>
+                  <button class="accent-dot" data-bg="#eaf2fb" style="background:#eaf2fb" title="Ice Blue"></button>
                 </div>
-                <label class="custom-color-wrap">
+                <label class="custom-color-wrap" title="Pick custom background color">
                   <span id="bgHexLabel">Auto</span>
                   <input type="color" id="bgColorInput" />
                 </label>
-                <button class="btn-ghost" id="clearBgColorBtn" title="Use theme preset background">Auto</button>
               </div>
+            </div>
+
+            <div class="setting-section">
+              <div class="section-label">Chat Canvas</div>
 
               <div class="setting-row">
                 <div>
@@ -866,7 +872,7 @@
         <button class="icon-btn" id="closeUpdateBtn">✕</button>
       </div>
       <div class="modal-body">
-        <div class="release-notes" id="updateNotes">Contacting GitHub…</div>
+        <div class="release-notes md-body" id="updateNotes">Contacting GitHub…</div>
         <div class="progress-wrap hidden" id="updateProgressWrap">
           <div class="progress-track"><div class="progress-fill" id="updateProgressFill"></div></div>
           <div class="progress-label" id="updateProgressLabel">Downloading…</div>

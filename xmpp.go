@@ -56,10 +56,29 @@ type XMPPReceiptEvent struct {
 	Displayed       bool
 }
 
+type XMPPAckEvent struct {
+	FromJID   string
+	ChatKey   string
+	MessageID string
+	IsRoom    bool
+}
+
+type XMPPReplaceEvent struct {
+	FromJID   string
+	ChatKey   string
+	MessageID string
+	NewBody   string
+	Table     string
+	IsRoom    bool
+	IsDelete  bool
+}
+
 type XMPPCallbacks struct {
 	OnRoster       func(contacts []Contact)
 	OnMessage      func(msg Message)
 	OnReaction     func(ev XMPPReactionEvent)
+	OnAck          func(ev XMPPAckEvent)
+	OnReplace      func(ev XMPPReplaceEvent)
 	OnPresence     func(ev XMPPPresenceEvent)
 	OnTyping       func(ev XMPPTypingEvent)
 	OnReceipt      func(ev XMPPReceiptEvent)
@@ -455,12 +474,17 @@ type rawMessage struct {
 	MTable         string       `xml:"mtable,attr"`
 	RM             string       `xml:"rm,attr"`
 	Priority       string       `xml:"priority,attr"`
-	Body           string       `xml:"body"`
-	Subject        string       `xml:"subject"`
-	XEvent         *rawXEvent   `xml:"x"`
-	Composing      *struct{}    `xml:"composing"`
-	Paused         *struct{}    `xml:"paused"`
-	Active         *struct{}    `xml:"active"`
+	Body           string             `xml:"body"`
+	Subject        string             `xml:"subject"`
+	XEvent         *rawXEvent         `xml:"x"`
+	Replace        *rawMessageReplace `xml:"replace"`
+	Composing      *struct{}          `xml:"composing"`
+	Paused         *struct{}          `xml:"paused"`
+	Active         *struct{}          `xml:"active"`
+}
+
+type rawMessageReplace struct {
+	ID string `xml:"id,attr"`
 }
 
 type rawXEvent struct {
@@ -469,6 +493,7 @@ type rawXEvent struct {
 	Delivered       *struct{} `xml:"delivered"`
 	ServerDelivered *struct{} `xml:"serverdelivered"`
 	Displayed       *struct{} `xml:"displayed"`
+	Acknowledge     *struct{} `xml:"acknowledge"`
 	Acknowledged    *struct{} `xml:"acknowledged"`
 	Composing       *struct{} `xml:"composing"`
 }
@@ -713,6 +738,19 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				return
 			}
 		}
+		if rm.XEvent.Acknowledged != nil && rm.XEvent.ID != "" {
+			if c.cb.OnAck != nil {
+				c.cb.OnAck(XMPPAckEvent{
+					FromJID:   rm.From,
+					ChatKey:   bareFrom,
+					MessageID: rm.XEvent.ID,
+					IsRoom:    isRoom,
+				})
+			}
+			if rm.Body == "" {
+				return
+			}
+		}
 		if (rm.XEvent.Delivered != nil || rm.XEvent.ServerDelivered != nil || rm.XEvent.Displayed != nil) && rm.XEvent.ID != "" {
 			if c.cb.OnReceipt != nil {
 				c.cb.OnReceipt(XMPPReceiptEvent{
@@ -743,6 +781,22 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	if (rm.Paused != nil || rm.Active != nil) && rm.Body == "" {
 		if c.cb.OnTyping != nil {
 			c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, IsRoom: isRoom, Typing: false})
+		}
+		return
+	}
+
+	// XEP-0308 Message Correction / Unsend (Output Messenger sends empty body for delete)
+	if rm.Replace != nil && strings.TrimSpace(rm.Replace.ID) != "" {
+		if c.cb.OnReplace != nil {
+			c.cb.OnReplace(XMPPReplaceEvent{
+				FromJID:   rm.From,
+				ChatKey:   bareFrom,
+				MessageID: strings.TrimSpace(rm.Replace.ID),
+				NewBody:   rm.Body,
+				Table:     strings.TrimSpace(rm.MTable),
+				IsRoom:    isRoom,
+				IsDelete:  strings.TrimSpace(rm.Body) == "",
+			})
 		}
 		return
 	}
@@ -823,6 +877,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		Subject:           rm.Subject,
 		Priority:          rm.Priority,
 		IsBuzz:            rm.Buzz == "1" || strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
+		IsAcknowledgement: rm.XEvent != nil && rm.XEvent.Acknowledge != nil,
 		IsServerDelivered: isOutgoing,
 	}
 	if isOutgoing {
@@ -851,7 +906,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 }
 
-func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom bool) (string, error) {
+func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
 	msgID := generateMessageID()
 	msgType := "chat"
 	extra := ""
@@ -862,10 +917,14 @@ func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom bool) (stri
 	if replyMsgID != "" {
 		extra += fmt.Sprintf(` reply_message_id='%s'`, xmlEscape(replyMsgID))
 	}
+	ackTag := ""
+	if needAck {
+		ackTag = `<acknowledge/>`
+	}
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	stanza := fmt.Sprintf(
-		`<message id='%s' to='%s' from='%s' type='%s' dt='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/></x></message>`,
-		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), msgType, xmlEscape(dt), extra, xmlEscape(body),
+		`<message id='%s' to='%s' from='%s' type='%s' dt='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/>%s</x></message>`,
+		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), msgType, xmlEscape(dt), extra, xmlEscape(body), ackTag,
 	)
 	return msgID, c.sendRaw(stanza)
 }
@@ -877,6 +936,29 @@ func (c *XMPPClient) SendBuzz(toJID string) (string, error) {
 		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID),
 	)
 	return msgID, c.sendRaw(stanza)
+}
+
+func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoom, isFile bool) error {
+	if tableName == "" {
+		tableName = "M" + time.Now().Format("200601")
+	}
+	msgType := "chat"
+	extra := ""
+	target := toJID
+	if isRoom {
+		msgType = "groupchat"
+		extra += ` chatroom='1'`
+	}
+	if isFile {
+		extra += ` file='1'`
+	}
+	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	stanza := fmt.Sprintf(
+		`<message to='%s' from='%s' type='%s'%s mtable='%s' dt='%s'><body></body><replace xmlns='urn:xmpp:message-correct:0' id='%s'/></message>`,
+		xmlEscape(target), xmlEscape(c.myJID), msgType, extra,
+		xmlEscape(tableName), xmlEscape(dt), xmlEscape(origMsgID),
+	)
+	return c.sendRaw(stanza)
 }
 
 func (c *XMPPClient) SendReaction(toJID, origMsgID, emoji, tableName string, isRoom bool) error {

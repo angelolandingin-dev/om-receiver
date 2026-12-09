@@ -393,6 +393,8 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnRoster:       a.handleXMPPRoster,
 		OnMessage:      a.handleXMPPMessage,
 		OnReaction:     a.handleXMPPReaction,
+		OnAck:          a.handleXMPPAck,
+		OnReplace:      a.handleXMPPReplace,
 		OnPresence:     a.handleXMPPPresence,
 		OnTyping:       a.handleXMPPTyping,
 		OnReceipt:      a.handleXMPPReceipt,
@@ -674,6 +676,226 @@ func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
 			"emoji":     ev.Emoji,
 		})
 	}
+}
+
+func appendAckUser(existing, actor, ts string) string {
+	entries := strings.Split(existing, ";")
+	kept := make([]string, 0, len(entries)+1)
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		parts := strings.Split(e, "||")
+		if len(parts) >= 1 && strings.EqualFold(strings.TrimSpace(parts[0]), actor) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	kept = append(kept, fmt.Sprintf("%s||%s", actor, ts))
+	return strings.Join(kept, ";")
+}
+
+func (a *App) handleXMPPAck(ev XMPPAckEvent) {
+	a.mu.Lock()
+	actor := jidLocalPart(ev.FromJID)
+	if ev.IsRoom && strings.Contains(ev.FromJID, "/") {
+		if res := strings.TrimSpace(strings.SplitN(ev.FromJID, "/", 2)[1]); res != "" {
+			actor = res
+		}
+	}
+	if a.meta != nil {
+		for _, c := range a.meta.Contacts {
+			if strings.EqualFold(c.UserKey, bareJID(ev.FromJID)) || fmt.Sprintf("%d", c.ServerUserID) == actor {
+				actor = c.DisplayName
+				break
+			}
+		}
+	}
+	nowTS := time.Now().Format("2006-01-02 15:04:05")
+	var updatedUsers string
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if a.messages[i].MessageID == ev.MessageID {
+			a.messages[i].IsAcknowledged = true
+			a.messages[i].AcknowledgedUsers = appendAckUser(a.messages[i].AcknowledgedUsers, actor, nowTS)
+			updatedUsers = a.messages[i].AcknowledgedUsers
+			profDir := a.profileDir
+			username := a.auth.Username
+			tbl := a.messages[i].Table
+			go updateOMLogAck(profDir, username, tbl, ev.MessageID, updatedUsers)
+			break
+		}
+	}
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:ack", map[string]any{
+			"messageId":         ev.MessageID,
+			"actor":             actor,
+			"acknowledgedUsers": updatedUsers,
+		})
+	}
+}
+
+func (a *App) AcknowledgeMessage(req AckRequest) (SendResult, error) {
+	a.mu.RLock()
+	client := a.xmpp
+	a.mu.RUnlock()
+	if client == nil {
+		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
+	}
+	toJID := strings.TrimSpace(req.ChatKey)
+	if toJID == "" {
+		return SendResult{OK: false, Detail: "Unknown chat JID"}, fmt.Errorf("unknown chat JID")
+	}
+	if !strings.Contains(toJID, "@") {
+		toJID += "@a"
+	}
+	tbl := strings.TrimSpace(req.Table)
+	if tbl == "" {
+		tbl = "M" + time.Now().Format("200601")
+	}
+	if err := client.SendAck(toJID, req.MessageID, tbl, req.IsRoom); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+
+	a.mu.Lock()
+	actor := a.auth.DisplayName
+	if actor == "" {
+		actor = a.status.SelfName
+	}
+	if actor == "" {
+		actor = a.auth.Username
+	}
+	nowTS := time.Now().Format("2006-01-02 15:04:05")
+	var updatedUsers string
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if a.messages[i].MessageID == req.MessageID {
+			a.messages[i].IsAcknowledged = true
+			a.messages[i].AcknowledgedUsers = appendAckUser(a.messages[i].AcknowledgedUsers, actor, nowTS)
+			updatedUsers = a.messages[i].AcknowledgedUsers
+			profDir := a.profileDir
+			username := a.auth.Username
+			msgTbl := a.messages[i].Table
+			go updateOMLogAck(profDir, username, msgTbl, req.MessageID, updatedUsers)
+			break
+		}
+	}
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:ack", map[string]any{
+			"messageId":         req.MessageID,
+			"actor":             actor,
+			"acknowledgedUsers": updatedUsers,
+		})
+	}
+	return SendResult{OK: true, Detail: "Acknowledged", Method: "xmpp"}, nil
+}
+
+func (a *App) handleXMPPReplace(ev XMPPReplaceEvent) {
+	msgID := strings.TrimSpace(ev.MessageID)
+	if msgID == "" {
+		return
+	}
+	a.mu.Lock()
+	profDir := a.profileDir
+	username := a.auth.Username
+	tbl := ev.Table
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if strings.EqualFold(a.messages[i].MessageID, msgID) {
+			a.messages[i].IsEdit = true
+			if ev.IsDelete {
+				a.messages[i].Message = ""
+				a.messages[i].IsFile = false
+				a.messages[i].FileName = ""
+				a.messages[i].FilePath = ""
+				a.messages[i].FileSize = ""
+				a.messages[i].FileMode = ""
+				a.messages[i].FileDescription = ""
+				a.messages[i].IsBuzz = false
+				a.messages[i].IsStarred = false
+			} else {
+				a.messages[i].Message = ev.NewBody
+			}
+			if a.messages[i].Table != "" {
+				tbl = a.messages[i].Table
+			}
+			break
+		}
+	}
+	a.mu.Unlock()
+
+	go updateOMLogReplace(profDir, username, tbl, msgID, ev.NewBody, ev.IsDelete)
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:replace", map[string]any{
+			"messageId": msgID,
+			"newBody":   ev.NewBody,
+			"isDelete":  ev.IsDelete,
+		})
+	}
+}
+
+func (a *App) DeleteMessage(req DeleteRequest) (SendResult, error) {
+	a.mu.RLock()
+	client := a.xmpp
+	a.mu.RUnlock()
+	if client == nil {
+		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
+	}
+	msgID := strings.TrimSpace(req.MessageID)
+	if msgID == "" {
+		return SendResult{OK: false, Detail: "Missing message ID"}, fmt.Errorf("missing message ID")
+	}
+	toJID := strings.TrimSpace(req.ChatKey)
+	if toJID == "" {
+		return SendResult{OK: false, Detail: "Unknown chat JID"}, fmt.Errorf("unknown chat JID")
+	}
+	if !strings.Contains(toJID, "@") {
+		toJID += "@a"
+	}
+	tbl := strings.TrimSpace(req.Table)
+	if tbl == "" {
+		tbl = "M" + time.Now().Format("200601")
+	}
+	if err := client.SendDeleteMessage(toJID, msgID, tbl, req.IsRoom, req.IsFile); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+
+	a.mu.Lock()
+	profDir := a.profileDir
+	username := a.auth.Username
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if strings.EqualFold(a.messages[i].MessageID, msgID) {
+			a.messages[i].IsEdit = true
+			a.messages[i].Message = ""
+			a.messages[i].IsFile = false
+			a.messages[i].FileName = ""
+			a.messages[i].FilePath = ""
+			a.messages[i].FileSize = ""
+			a.messages[i].FileMode = ""
+			a.messages[i].FileDescription = ""
+			a.messages[i].IsBuzz = false
+			a.messages[i].IsStarred = false
+			if a.messages[i].Table != "" {
+				tbl = a.messages[i].Table
+			}
+			break
+		}
+	}
+	a.mu.Unlock()
+
+	go updateOMLogReplace(profDir, username, tbl, msgID, "", true)
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:replace", map[string]any{
+			"messageId": msgID,
+			"newBody":   "",
+			"isDelete":  true,
+		})
+	}
+	return SendResult{OK: true, Detail: "Message removed", Method: "xmpp"}, nil
 }
 
 func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
@@ -1068,7 +1290,7 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		if err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
-		a.recordOutgoing(toJID, req.TargetName, "BUZZ!", msgID, "", false, selfName)
+		a.recordOutgoing(toJID, req.TargetName, "BUZZ!", msgID, "", false, selfName, false)
 		return SendResult{OK: true, Detail: "Sent Buzz", Method: "xmpp"}, nil
 	}
 
@@ -1084,11 +1306,11 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			if len(body) > 32000 {
 				body = body[:32000] + "\n\n...(truncated)"
 			}
-			msgID, err := client.SendChat(toJID, body, req.ReplyToID, isRoom)
+			msgID, err := client.SendChat(toJID, body, req.ReplyToID, isRoom, req.NeedAck)
 			if err != nil {
 				return SendResult{OK: false, Detail: err.Error()}, err
 			}
-			a.recordOutgoing(toJID, req.TargetName, body, msgID, req.ReplyToID, isRoom, selfName)
+			a.recordOutgoing(toJID, req.TargetName, body, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck)
 			return SendResult{OK: true, Detail: "Sent Markdown content", Method: "xmpp"}, nil
 		}
 		info, statErr := os.Stat(clean)
@@ -1104,15 +1326,15 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		return SendResult{OK: true, Detail: "Sent " + filepath.Base(clean), Method: "xmpp-bytestreams"}, nil
 	}
 
-	msgID, err := client.SendChat(toJID, req.Message, req.ReplyToID, isRoom)
+	msgID, err := client.SendChat(toJID, req.Message, req.ReplyToID, isRoom, req.NeedAck)
 	if err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
-	a.recordOutgoing(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName)
+	a.recordOutgoing(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck)
 	return SendResult{OK: true, Detail: "Sent", Method: "xmpp"}, nil
 }
 
-func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, isRoom bool, selfName string) {
+func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, isRoom bool, selfName string, needAck bool) {
 	now := time.Now()
 	msg := Message{
 		Table:             "M" + now.Format("200601"),
@@ -1130,6 +1352,7 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 		ReplyMessageID:    replyToID,
 		Message:           body,
 		IsBuzz:            strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
+		IsAcknowledgement: needAck,
 		IsServerDelivered: true,
 	}
 	if isRoom {
