@@ -46,6 +46,7 @@ type AppConfig struct {
 	BuzzSound            string   `json:"buzzSound"`
 	BuzzAnimEnabled      bool     `json:"buzzAnimEnabled"`
 	BuzzAnimStyle        string   `json:"buzzAnimStyle"`
+	BuzzBringToFront     bool     `json:"buzzBringToFront"`
 	ShowInlineImages     bool     `json:"showInlineImages"`
 	RenderMarkdown       bool     `json:"renderMarkdown"`
 	EnterToSend          bool     `json:"enterToSend"`
@@ -98,9 +99,10 @@ func defaultConfig() AppConfig {
 		SoundEnabled:         true,
 		SoundPreset:          "chime",
 		SoundVolume:          75,
-		BuzzSound:            "classic",
+		BuzzSound:            "thunder",
 		BuzzAnimEnabled:      true,
 		BuzzAnimStyle:        "thunder",
+		BuzzBringToFront:     true,
 		ShowInlineImages:     true,
 		RenderMarkdown:       true,
 		EnterToSend:          true,
@@ -160,17 +162,17 @@ func normalizeConfig(cfg *AppConfig) {
 		cfg.Density = "comfortable"
 	}
 	switch cfg.SoundPreset {
-	case "chime", "pop", "ping":
+	case "chime", "pop", "marimba", "woodtap", "bloop", "chord":
 	default:
 		cfg.SoundPreset = "chime"
 	}
 	switch cfg.BuzzSound {
-	case "classic", "thunder", "klaxon", "sonar", "doorbell", "retro":
+	case "thunder", "bees", "klaxon", "firestorm", "quake", "glitch", "classic", "sonar", "doorbell", "retro":
 	default:
-		cfg.BuzzSound = "classic"
+		cfg.BuzzSound = "thunder"
 	}
 	switch cfg.BuzzAnimStyle {
-	case "thunder", "shake", "pulse", "none":
+	case "thunder", "bees", "klaxon", "firestorm", "quake", "glitch", "none", "shake", "pulse":
 	default:
 		cfg.BuzzAnimStyle = "thunder"
 	}
@@ -186,7 +188,7 @@ func normalizeConfig(cfg *AppConfig) {
 	if cfg.BubbleRadius < 6 || cfg.BubbleRadius > 22 {
 		cfg.BubbleRadius = 15
 	}
-	if cfg.SidebarWidth < 240 || cfg.SidebarWidth > 360 {
+	if cfg.SidebarWidth < 210 || cfg.SidebarWidth > 420 {
 		cfg.SidebarWidth = 292
 	}
 	if cfg.MessageMaxWidth < 55 || cfg.MessageMaxWidth > 100 {

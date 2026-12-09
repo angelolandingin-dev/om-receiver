@@ -1877,6 +1877,10 @@
 
     playBuzzSound(forceSound);
 
+    if (!hideSettingsDuringPreview && cfg.buzzBringToFront !== false && !cfg.doNotDisturb) {
+      api()?.PopWindowForBuzz?.();
+    }
+
     const animOn = cfg.buzzAnimEnabled !== false;
     const animStyle = normalizeBuzzAnim(cfg.buzzAnimStyle);
     if (animOn && animStyle !== "none") {
@@ -4757,6 +4761,7 @@
       b.classList.toggle("active", b.dataset.buzzAnim === normalizeBuzzAnim(cfg.buzzAnimStyle))
     );
     if ($("buzzAnimToggle")) $("buzzAnimToggle").checked = cfg.buzzAnimEnabled !== false;
+    if ($("buzzBringToFrontToggle")) $("buzzBringToFrontToggle").checked = cfg.buzzBringToFront !== false;
     if ($("buzzAnimStyleRow")) {
       $("buzzAnimStyleRow").style.opacity = cfg.buzzAnimEnabled === false ? "0.45" : "1";
     }
@@ -6729,6 +6734,14 @@
       $("buzzAnimToggle").onchange = (e) => {
         if (!state.draftConfig) return;
         state.draftConfig.buzzAnimEnabled = e.target.checked;
+        syncSettingsUI(state.draftConfig);
+      };
+    }
+
+    if ($("buzzBringToFrontToggle")) {
+      $("buzzBringToFrontToggle").onchange = (e) => {
+        if (!state.draftConfig) return;
+        state.draftConfig.buzzBringToFront = e.target.checked;
         syncSettingsUI(state.draftConfig);
       };
     }

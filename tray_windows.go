@@ -181,6 +181,10 @@ var (
 	procCoUninitialize          = modOle32.NewProc("CoUninitialize")
 	procCoCreateInstance        = modOle32.NewProc("CoCreateInstance")
 	procGetForegroundWindow     = modUser32.NewProc("GetForegroundWindow")
+	procSetWindowLongPtrW       = modUser32.NewProc("SetWindowLongPtrW")
+	procAttachThreadInput       = modUser32.NewProc("AttachThreadInput")
+	procBringWindowToTop        = modUser32.NewProc("BringWindowToTop")
+	procGetCurrentThreadId      = modKernel32.NewProc("GetCurrentThreadId")
 	procRegOpenKeyExW           = modAdvapi32.NewProc("RegOpenKeyExW")
 	procRegSetValueExW          = modAdvapi32.NewProc("RegSetValueExW")
 	procRegDeleteValueW         = modAdvapi32.NewProc("RegDeleteValueW")
@@ -1599,7 +1603,36 @@ func FlashAppWindow(windowTitle string, urgent bool) {
 	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fwi)))
 }
 
+// EnableTaskbarClickMinimize restores WS_MINIMIZEBOX | WS_SYSMENU on frameless Wails windows
+// without adding WS_CAPTION, so clicking the focused Outpost taskbar icon minimizes it natively.
+func EnableTaskbarClickMinimize(windowTitle string) {
+	var exclude, exclude2 uintptr
+	if globalTray != nil {
+		globalTray.mu.Lock()
+		exclude = globalTray.hwnd
+		exclude2 = globalTray.toastHwnd
+		globalTray.mu.Unlock()
+	}
+	hwnd := findMainAppHWND(windowTitle, exclude, exclude2)
+	if hwnd == 0 {
+		return
+	}
+	const gwlStyle = ^uintptr(15) // -16
+	const wsMinimizeBox = 0x00020000
+	const wsSysMenu = 0x00080000
+	style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle)
+	newStyle := style | wsMinimizeBox | wsSysMenu
+	if newStyle != style {
+		procSetWindowLongPtrW.Call(hwnd, gwlStyle, newStyle)
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+	}
+}
+
 func BringAppWindowToFront(windowTitle string) {
+	ForcePopWindowToFront(windowTitle, false)
+}
+
+func ForcePopWindowToFront(windowTitle string, keepAlwaysOnTop bool) {
 	var exclude, exclude2 uintptr
 	if globalTray != nil {
 		globalTray.mu.Lock()
@@ -1617,7 +1650,33 @@ func BringAppWindowToFront(windowTitle string) {
 	} else {
 		procShowWindow.Call(hwnd, 5) // SW_SHOW preserves maximized state
 	}
+
+	// Bypass Windows foreground lock cleanly via AttachThreadInput + temporary HWND_TOPMOST bump
+	fgHwnd, _, _ := procGetForegroundWindow.Call()
+	var fgPID uint32
+	var fgTID uintptr
+	if fgHwnd != 0 && fgHwnd != hwnd {
+		fgTID, _, _ = procGetWindowThreadProcID.Call(fgHwnd, uintptr(unsafe.Pointer(&fgPID)))
+	}
+	myTID, _, _ := procGetCurrentThreadId.Call()
+	attached := false
+	if fgTID != 0 && fgTID != myTID {
+		res, _, _ := procAttachThreadInput.Call(myTID, fgTID, 1)
+		attached = res != 0
+	}
+
+	const hwndTopMost = ^uintptr(0)   // -1
+	const hwndNoTopMost = ^uintptr(1) // -2
+	procSetWindowPos.Call(hwnd, hwndTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpShowWindow)
+	if !keepAlwaysOnTop {
+		procSetWindowPos.Call(hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpShowWindow)
+	}
+	procBringWindowToTop.Call(hwnd)
 	procSetForegroundWindow.Call(hwnd)
+
+	if attached {
+		procAttachThreadInput.Call(myTID, fgTID, 0)
+	}
 }
 
 func AcquireSingleInstance(windowTitle string, waitForUpdate bool) bool {

@@ -190,6 +190,7 @@ func (a *App) startup(ctx context.Context) {
 	themeInit, accentInit := a.config.Theme, a.config.Accent
 	go func() {
 		time.Sleep(450 * time.Millisecond)
+		EnableTaskbarClickMinimize("Outpost")
 		if a.tray != nil {
 			a.tray.SetDynamicIcon("Outpost", themeInit, accentInit)
 		} else {
@@ -2602,12 +2603,48 @@ func (a *App) NotifyUser(title, body string, urgent bool, convoKey string) {
 	}
 }
 
+func (a *App) PopWindowForBuzz() {
+	if a.ctx == nil {
+		return
+	}
+	a.mu.RLock()
+	enabled := a.config.BuzzBringToFront
+	dnd := a.config.DoNotDisturb
+	alwaysOnTop := a.config.AlwaysOnTop
+	wasMax := a.wasMaximized
+	a.mu.RUnlock()
+	if !enabled || dnd {
+		return
+	}
+	go func() {
+		if runtime.WindowIsMinimised(a.ctx) {
+			runtime.WindowUnminimise(a.ctx)
+		}
+		runtime.WindowShow(a.ctx)
+		if wasMax && !runtime.WindowIsMaximised(a.ctx) {
+			runtime.WindowMaximise(a.ctx)
+		}
+		ForcePopWindowToFront("Outpost", alwaysOnTop)
+	}()
+}
+
 func (a *App) ShakeWindow() {
 	if a.ctx == nil {
 		return
 	}
+	a.mu.RLock()
+	bringToFront := a.config.BuzzBringToFront
+	dnd := a.config.DoNotDisturb
+	alwaysOnTop := a.config.AlwaysOnTop
+	a.mu.RUnlock()
 	go func() {
-		a.ShowWindow()
+		if bringToFront && !dnd {
+			if runtime.WindowIsMinimised(a.ctx) {
+				runtime.WindowUnminimise(a.ctx)
+			}
+			runtime.WindowShow(a.ctx)
+			ForcePopWindowToFront("Outpost", alwaysOnTop)
+		}
 		FlashAppWindow("Outpost", true)
 		if runtime.WindowIsMaximised(a.ctx) {
 			return
