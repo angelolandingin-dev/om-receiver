@@ -30,6 +30,7 @@ type Contact struct {
 	PinMessage      string `json:"pinMessage"`
 	DraftMessage    string `json:"draftMessage"`
 	Rank            int    `json:"rank"`
+	PhotoKey        string `json:"photoKey,omitempty"`
 	AvatarURL       string `json:"avatarUrl"`
 }
 
@@ -157,48 +158,137 @@ func detectImageMIME(data []byte) string {
 	return "image/jpeg"
 }
 
-func outpostAvatarsDir() string {
-	return filepath.Join(filepath.Dir(configFilePath()), "avatars")
-}
-
-func loadAvatarDataURL(photoKey string, serverUserID int64) string {
-	var candidates []string
-	avDir := outpostAvatarsDir()
-	if serverUserID > 0 {
-		candidates = append(candidates,
-			filepath.Join(avDir, fmt.Sprintf("u_%d.jpg", serverUserID)),
-			filepath.Join(avDir, fmt.Sprintf("u_%d.png", serverUserID)),
-		)
-	}
+func omProfileBaseDirs() []string {
 	progData := os.Getenv("PROGRAMDATA")
 	if progData == "" {
 		progData = `C:\ProgramData`
 	}
-	base := filepath.Join(progData, "Output Messenger", "Profile")
+	return []string{
+		filepath.Join(progData, "Output Messenger", "Profile"),
+		filepath.Join(filepath.Dir(configFilePath()), "Profile"),
+	}
+}
+
+func profilePhotoCandidates(base, photoKey string) []string {
+	key := strings.TrimSpace(photoKey)
+	if key == "" {
+		return nil
+	}
+	return []string{
+		filepath.Join(base, "Small", key),
+		filepath.Join(base, "Small", key+".jpg"),
+		filepath.Join(base, "Small", key+".png"),
+		filepath.Join(base, key),
+		filepath.Join(base, key+".jpg"),
+		filepath.Join(base, key+".png"),
+		filepath.Join(base, "Big", key+".jpg"),
+		filepath.Join(base, "Big", key+".png"),
+	}
+}
+
+func profilePhotoFileExists(photoKey string) bool {
+	key := strings.TrimSpace(photoKey)
+	if key == "" {
+		return false
+	}
+	for _, base := range omProfileBaseDirs() {
+		for _, p := range profilePhotoCandidates(base, key) {
+			if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func writeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string, data []byte) {
+	key := strings.TrimSpace(photoKey)
+	if key == "" || len(data) == 0 {
+		return
+	}
+	// Write directly to Output Messenger's ProgramData\Output Messenger\Profile layout
+	// (Big\<key>.jpg, <key>, Small\<key>), falling back to local Profile dir only if ProgramData is read-only.
+	for _, base := range omProfileBaseDirs() {
+		smallDir := filepath.Join(base, "Small")
+		bigDir := filepath.Join(base, "Big")
+		if err := os.MkdirAll(smallDir, 0o755); err != nil {
+			continue
+		}
+		if err := os.MkdirAll(bigDir, 0o755); err != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(bigDir, key+".jpg"), data, 0o644); err != nil {
+			continue
+		}
+		_ = os.WriteFile(filepath.Join(base, key), data, 0o644)
+		_ = os.WriteFile(filepath.Join(smallDir, key), data, 0o644)
+		break
+	}
+	if serverUserID > 0 && strings.TrimSpace(profileDir) != "" {
+		upsertOMDBUserPhoto(profileDir, serverUserID, key)
+	}
+}
+
+func removeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string) {
 	key := strings.TrimSpace(photoKey)
 	if key != "" {
-		candidates = append(candidates,
-			filepath.Join(base, "Small", key),
-			filepath.Join(base, "Small", key+".jpg"),
-			filepath.Join(base, "Small", key+".png"),
-			filepath.Join(base, key),
-			filepath.Join(base, key+".jpg"),
-			filepath.Join(base, key+".png"),
-			filepath.Join(base, "Big", key+".jpg"),
-			filepath.Join(base, "Big", key+".png"),
-		)
+		for _, base := range omProfileBaseDirs() {
+			for _, p := range profilePhotoCandidates(base, key) {
+				_ = os.Remove(p)
+			}
+		}
 	}
-	for _, p := range candidates {
-		info, err := os.Stat(p)
-		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 512*1024 {
-			continue
+	if serverUserID > 0 && strings.TrimSpace(profileDir) != "" {
+		dbPath := filepath.Join(profileDir, "OM.db3")
+		if _, err := os.Stat(dbPath); err == nil {
+			if db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000"); err == nil {
+				_, _ = db.Exec(`DELETE FROM om_user_photo WHERE server_user_id = ?`, serverUserID)
+				_ = db.Close()
+			}
 		}
-		data, err := os.ReadFile(p)
-		if err != nil || len(data) == 0 {
-			continue
+	}
+}
+
+func upsertOMDBUserPhoto(profileDir string, serverUserID int64, photoKey string) {
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	res, err := db.Exec(`UPDATE om_user_photo SET photo_key = ?, photo_format = 'Jpeg' WHERE server_user_id = ?`, photoKey, serverUserID)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			return
 		}
-		mime := detectImageMIME(data)
-		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+	}
+	_, _ = db.Exec(
+		`INSERT INTO om_user_photo (user_id, server_user_id, photo_key, photo_format) VALUES (COALESCE((SELECT user_id FROM om_user_master WHERE server_user_id = ? LIMIT 1), 0), ?, ?, 'Jpeg')`,
+		serverUserID, serverUserID, photoKey,
+	)
+}
+
+func loadAvatarDataURL(photoKey string, serverUserID int64) string {
+	key := strings.TrimSpace(photoKey)
+	if key == "" {
+		return ""
+	}
+	for _, base := range omProfileBaseDirs() {
+		for _, p := range profilePhotoCandidates(base, key) {
+			info, err := os.Stat(p)
+			if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 512*1024 {
+				continue
+			}
+			data, err := os.ReadFile(p)
+			if err != nil || len(data) == 0 {
+				continue
+			}
+			mime := detectImageMIME(data)
+			return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+		}
 	}
 	return ""
 }
@@ -412,7 +502,10 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 					c.IsActive = toBool(isAct)
 					c.IsHidden = toBool(isHid)
 					if c.ServerUserID > 0 {
-						c.AvatarURL = loadAvatarDataURL(cache.PhotoKeysByServerID[c.ServerUserID], c.ServerUserID)
+						if key := cache.PhotoKeysByServerID[c.ServerUserID]; key != "" {
+							c.PhotoKey = key
+							c.AvatarURL = loadAvatarDataURL(key, c.ServerUserID)
+						}
 					}
 
 					if c.DisplayName != "" {

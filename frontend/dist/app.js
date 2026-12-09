@@ -1351,16 +1351,16 @@
     $("versionBadge").textContent = "v" + (s.version || "0.7.14").replace(/^v/, "");
 
     const meName = s.selfName || state.auth.displayName || state.auth.username || "Me";
-    const meAvatar = getContactAvatar(meName);
-    $("myAvatarInitials").innerHTML = meAvatar ? `<img src="${meAvatar}" alt="" />` : esc(initials(meName));
-    $("statusPopoverUser").textContent = `${meName} · ${normalizeStatusLabel(s.myStatus || "Online")}`;
-    const mySc = statusClass(s.myStatus || "Online");
-    $("myStatusDot").className = `avatar-presence ${mySc}`;
     const selfContact = (state.contacts || []).find((c) => {
       const ck = (c.userKey || "").toLowerCase().split("/")[0];
       const myJ = (state.auth?.myJid || "").toLowerCase().split("/")[0];
       return (myJ && ck === myJ) || (meName && (c.displayName || "").toLowerCase() === meName.toLowerCase());
     });
+    const meAvatar = (selfContact && selfContact.avatarUrl) || getContactAvatar(meName);
+    $("myAvatarInitials").innerHTML = meAvatar ? `<img src="${meAvatar}" alt="" />` : esc(initials(meName));
+    $("statusPopoverUser").textContent = `${meName} · ${normalizeStatusLabel(s.myStatus || "Online")}`;
+    const mySc = statusClass(s.myStatus || "Online");
+    $("myStatusDot").className = `avatar-presence ${mySc}`;
     const pmNote = (s.personalMessage || (selfContact && selfContact.personalMessage) || "").trim();
     $("myStatusBtn").title = pmNote
       ? `${meName} (${normalizeStatusLabel(s.myStatus || "Online")}) — "${pmNote}"`
@@ -3718,10 +3718,10 @@
     }
   }
 
-  let profileDraft = { photoPath: "", removePhoto: false };
+  let profileDraft = { photoPath: "", removePhoto: false, dirty: false };
 
   async function loadMyProfileForm() {
-    profileDraft = { photoPath: "", removePhoto: false };
+    profileDraft = { photoPath: "", removePhoto: false, dirty: false };
     const meName = state.status.selfName || state.auth.displayName || state.auth.username || "Not signed in";
     if ($("profileNameLabel")) $("profileNameLabel").textContent = meName;
     if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "";
@@ -3872,6 +3872,7 @@
           if (!picked) return;
           profileDraft.photoPath = picked;
           profileDraft.removePhoto = false;
+          profileDraft.dirty = true;
           if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = `Selected: ${picked.split(/[\\/]/).pop()}`;
           const dataUrl = await api()?.GetImageDataURL?.(picked);
           if (dataUrl && $("profileAvatarPreview")) {
@@ -3887,11 +3888,16 @@
       $("removeProfilePhotoBtn").onclick = () => {
         profileDraft.photoPath = "";
         profileDraft.removePhoto = true;
+        profileDraft.dirty = true;
         const meName = state.status.selfName || state.auth.displayName || "ME";
         if ($("profileAvatarPreview")) $("profileAvatarPreview").innerHTML = esc(initials(meName));
         if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "Photo will be removed on save";
       };
     }
+
+    ["profileTitleInput", "profileEmailInput", "profilePhoneInput"].forEach((id) => {
+      if ($(id)) $(id).addEventListener("input", () => { profileDraft.dirty = true; });
+    });
 
     if ($("saveProfileBtn")) {
       $("saveProfileBtn").onclick = async () => {
@@ -3906,10 +3912,12 @@
             photoPath: profileDraft.photoPath,
             removePhoto: profileDraft.removePhoto,
           });
-          profileDraft = { photoPath: "", removePhoto: false };
+          profileDraft = { photoPath: "", removePhoto: false, dirty: false };
           if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "Saved";
           renderStatus();
           renderSidebar();
+          renderHeader();
+          if (state.activeConvo) renderTimeline(false);
           showToast("Profile updated", "success", 2000);
         } catch (err) {
           showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
@@ -5607,6 +5615,20 @@
       state.draftConfig.autoCheckUpdates = $("autoUpdateToggle").checked;
 
       state.config = await api().SaveConfig(state.draftConfig);
+      if (profileDraft.dirty || profileDraft.photoPath || profileDraft.removePhoto) {
+        try {
+          await api().SaveMyProfile({
+            title: ($("profileTitleInput")?.value || "").trim(),
+            email: ($("profileEmailInput")?.value || "").trim(),
+            phone: ($("profilePhoneInput")?.value || "").trim(),
+            photoPath: profileDraft.photoPath,
+            removePhoto: profileDraft.removePhoto,
+          });
+          profileDraft = { photoPath: "", removePhoto: false, dirty: false };
+        } catch (err) {
+          showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
+        }
+      }
       closeSettings(false);
       applyAppearance(state.config);
       const data = await api().GetBootstrap();

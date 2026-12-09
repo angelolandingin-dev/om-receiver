@@ -18,32 +18,22 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-func saveCachedAvatar(serverUserID int64, data []byte) {
-	if serverUserID <= 0 || len(data) == 0 {
-		return
-	}
-	dir := outpostAvatarsDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("u_%d.jpg", serverUserID)), data, 0o600)
-}
-
-func removeCachedAvatar(serverUserID int64) {
-	if serverUserID <= 0 {
-		return
-	}
-	dir := outpostAvatarsDir()
-	_ = os.Remove(filepath.Join(dir, fmt.Sprintf("u_%d.jpg", serverUserID)))
-	_ = os.Remove(filepath.Join(dir, fmt.Sprintf("u_%d.png", serverUserID)))
-}
-
 func (a *App) handleProfileZip(zipPath string) {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return
 	}
 	defer r.Close()
+
+	a.mu.RLock()
+	profDir := a.profileDir
+	existingKeys := make(map[int64]string)
+	if a.meta != nil {
+		for k, v := range a.meta.PhotoKeysByServerID {
+			existingKeys[k] = v
+		}
+	}
+	a.mu.RUnlock()
 
 	updated := make(map[int64]string)
 	updatedKeys := make(map[int64]string)
@@ -70,12 +60,18 @@ func (a *App) handleProfileZip(zipPath string) {
 		if readErr != nil || len(data) == 0 {
 			continue
 		}
-		saveCachedAvatar(uid, data)
+		photoKey := ""
+		if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+			photoKey = strings.TrimSpace(parts[1])
+		} else if k := existingKeys[uid]; k != "" {
+			photoKey = k
+		} else {
+			photoKey = fmt.Sprintf("U%d", uid)
+		}
+		writeOMProfilePhoto(profDir, uid, photoKey, data)
 		mime := detectImageMIME(data)
 		updated[uid] = "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
-		if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
-			updatedKeys[uid] = strings.TrimSpace(parts[1])
-		}
+		updatedKeys[uid] = photoKey
 	}
 	if len(updated) == 0 {
 		return
@@ -92,6 +88,9 @@ func (a *App) handleProfileZip(zipPath string) {
 			c := &a.meta.Contacts[i]
 			if dataURL, ok := updated[c.ServerUserID]; ok {
 				c.AvatarURL = dataURL
+				if key := updatedKeys[c.ServerUserID]; key != "" {
+					c.PhotoKey = key
+				}
 				a.meta.UsersByServerID[c.ServerUserID] = *c
 				if c.DisplayName != "" {
 					a.meta.UsersByName[strings.ToLower(strings.TrimSpace(c.DisplayName))] = *c
@@ -338,17 +337,22 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 		avatarDataURL = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(photoJPEG)
 	}
 
-	// Resolve our numeric server user ID for Output Messenger's U<UserID><MMddhhmmss>.jpg naming
+	// Resolve our numeric server user ID, profileDir, current status, and old photoKey
 	a.mu.RLock()
 	myBare := bareJID(a.auth.MyJID)
 	selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
+	profDir := a.profileDir
+	myStatus := a.status.MyStatus
+	myPersonalMsg := a.status.PersonalMessage
 	var myServerID int64
+	var oldPhotoKey string
 	if a.meta != nil {
 		for _, c := range a.meta.Contacts {
 			if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
 				(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
 				if c.ServerUserID > 0 {
 					myServerID = c.ServerUserID
+					oldPhotoKey = a.meta.PhotoKeysByServerID[c.ServerUserID]
 					break
 				}
 			}
@@ -359,6 +363,7 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 		myServerID, _ = strconv.ParseInt(jidLocalPart(bareJID(client.myJID)), 10, 64)
 	}
 
+	newPhotoKey := ""
 	if len(photoJPEG) > 0 {
 		// Output Messenger >1.8.1 uploads profile photos via SI file transfer (uploadprofile='1' silent='true')
 		// named U<UserID><MMddhhmmss>.jpg and omits <PHOTO> from the <vCard> set stanza.
@@ -366,7 +371,8 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 		if myServerID > 0 {
 			uidPart = strconv.FormatInt(myServerID, 10)
 		}
-		photoFileName := fmt.Sprintf("U%s%s.jpg", uidPart, time.Now().Format("0102150405"))
+		newPhotoKey = fmt.Sprintf("U%s%s", uidPart, time.Now().Format("0102150405"))
+		photoFileName := newPhotoKey + ".jpg"
 		tmpPhoto := filepath.Join(os.TempDir(), photoFileName)
 		if err := os.WriteFile(tmpPhoto, photoJPEG, 0o600); err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
@@ -383,13 +389,17 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 				return SendResult{OK: false, Detail: err.Error()}, err
 			}
 		}
-		saveCachedAvatar(myServerID, photoJPEG)
+		writeOMProfilePhoto(profDir, myServerID, newPhotoKey, photoJPEG)
+		presType, show := presenceArgsForStatus(myStatus)
+		_ = client.BroadcastPhotoKey(presType, show, myPersonalMsg, newPhotoKey)
 	} else {
 		if err := client.UpdateMyVCard(title, email, phone, nil, req.RemovePhoto); err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
 		if req.RemovePhoto {
-			removeCachedAvatar(myServerID)
+			removeOMProfilePhoto(profDir, myServerID, oldPhotoKey)
+			presType, show := presenceArgsForStatus(myStatus)
+			_ = client.BroadcastPhotoKey(presType, show, myPersonalMsg, "")
 		}
 	}
 
@@ -397,6 +407,13 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
 	if a.meta != nil {
+		if myServerID > 0 {
+			if req.RemovePhoto {
+				delete(a.meta.PhotoKeysByServerID, myServerID)
+			} else if newPhotoKey != "" {
+				a.meta.PhotoKeysByServerID[myServerID] = newPhotoKey
+			}
+		}
 		for i := range a.meta.Contacts {
 			c := &a.meta.Contacts[i]
 			if (myServerID > 0 && c.ServerUserID == myServerID) ||
@@ -407,8 +424,12 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 				c.Phone = phone
 				if req.RemovePhoto {
 					c.AvatarURL = ""
+					c.PhotoKey = ""
 				} else if avatarDataURL != "" {
 					c.AvatarURL = avatarDataURL
+					if newPhotoKey != "" {
+						c.PhotoKey = newPhotoKey
+					}
 				}
 				if c.ServerUserID > 0 {
 					a.meta.UsersByServerID[c.ServerUserID] = *c

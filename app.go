@@ -75,10 +75,54 @@ type App struct {
 	quitting        bool
 	wasMaximized    bool
 	sentReadIDs     map[string]bool
-	lastPassword    string
-	reconnecting    bool
-	profilesSynced  bool
-	lastNotifConvo  string
+	lastPassword      string
+	reconnecting      bool
+	profilesSynced    bool
+	photoDlMu         sync.Mutex
+	pendingPhotoUIDs  map[int64]bool
+	photoDlTimer      *time.Timer
+	lastNotifConvo    string
+}
+
+func (a *App) queueProfilePhotoDownload(uids ...int64) {
+	a.photoDlMu.Lock()
+	if a.pendingPhotoUIDs == nil {
+		a.pendingPhotoUIDs = make(map[int64]bool)
+	}
+	added := false
+	for _, id := range uids {
+		if id > 0 && !a.pendingPhotoUIDs[id] {
+			a.pendingPhotoUIDs[id] = true
+			added = true
+		}
+	}
+	if !added {
+		a.photoDlMu.Unlock()
+		return
+	}
+	if a.photoDlTimer != nil {
+		a.photoDlTimer.Stop()
+	}
+	a.photoDlTimer = time.AfterFunc(450*time.Millisecond, func() {
+		a.photoDlMu.Lock()
+		batch := make([]int64, 0, len(a.pendingPhotoUIDs))
+		for id := range a.pendingPhotoUIDs {
+			batch = append(batch, id)
+		}
+		a.pendingPhotoUIDs = make(map[int64]bool)
+		a.photoDlTimer = nil
+		a.photoDlMu.Unlock()
+		if len(batch) == 0 {
+			return
+		}
+		a.mu.RLock()
+		client := a.xmpp
+		a.mu.RUnlock()
+		if client != nil {
+			_ = client.RequestDownloadProfiles(batch)
+		}
+	})
+	a.photoDlMu.Unlock()
 }
 
 func detectLastServerHost() string {
@@ -655,6 +699,7 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	if a.meta == nil {
 		a.meta = newMetadataCache()
 	}
+	var missingPhotoUIDs []int64
 	for i := range items {
 		c := items[i]
 		if existing, ok := a.meta.UsersByServerID[c.ServerUserID]; ok && c.ServerUserID > 0 {
@@ -673,12 +718,28 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			if c.PersonalMessage == "" {
 				c.PersonalMessage = existing.PersonalMessage
 			}
-			if c.AvatarURL == "" {
+			if c.PhotoKey == "" {
+				c.PhotoKey = existing.PhotoKey
+			}
+			if c.AvatarURL == "" && (c.PhotoKey == "" || c.PhotoKey == existing.PhotoKey) {
 				c.AvatarURL = existing.AvatarURL
 			}
 		}
-		if c.AvatarURL == "" && c.ServerUserID > 0 {
-			c.AvatarURL = loadAvatarDataURL(a.meta.PhotoKeysByServerID[c.ServerUserID], c.ServerUserID)
+		if c.ServerUserID > 0 {
+			key := strings.TrimSpace(c.PhotoKey)
+			if key != "" {
+				a.meta.PhotoKeysByServerID[c.ServerUserID] = key
+			} else {
+				key = a.meta.PhotoKeysByServerID[c.ServerUserID]
+				c.PhotoKey = key
+			}
+			if key != "" {
+				if av := loadAvatarDataURL(key, c.ServerUserID); av != "" {
+					c.AvatarURL = av
+				} else {
+					missingPhotoUIDs = append(missingPhotoUIDs, c.ServerUserID)
+				}
+			}
 		}
 		items[i] = c
 		if c.ServerUserID > 0 {
@@ -706,14 +767,20 @@ func (a *App) handleXMPPRoster(items []Contact) {
 		}
 	}
 	a.meta.Contacts = merged
-	// Sync self personal message
+	// Ensure self contact exists (even on machines without Output Messenger OM.db3) and sync personal message
 	statusChanged := false
 	myBare := bareJID(a.auth.MyJID)
-	selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
+	selfName := strings.TrimSpace(a.status.SelfName)
+	if selfName == "" {
+		selfName = strings.TrimSpace(a.auth.DisplayName)
+	}
+	selfLower := strings.ToLower(selfName)
+	foundSelf := false
 	for i := range merged {
 		c := &merged[i]
 		if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
 			(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+			foundSelf = true
 			if strings.TrimSpace(a.status.PersonalMessage) == "" {
 				if pm := strings.TrimSpace(c.PersonalMessage); pm != "" {
 					a.status.PersonalMessage = pm
@@ -723,12 +790,33 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			break
 		}
 	}
-	a.meta.Contacts = merged
-	needProfileSync := !a.profilesSynced && a.xmpp != nil
-	if needProfileSync {
-		a.profilesSynced = true
+	if !foundSelf && myBare != "" {
+		myUID, _ := strconv.ParseInt(jidLocalPart(myBare), 10, 64)
+		if selfName == "" {
+			selfName = a.auth.Username
+		}
+		pk := a.meta.PhotoKeysByServerID[myUID]
+		selfC := Contact{
+			UserID:          myUID,
+			ServerUserID:    myUID,
+			UserKey:         myBare,
+			DisplayName:     selfName,
+			PersonalMessage: a.status.PersonalMessage,
+			Status:          a.status.MyStatus,
+			PhotoKey:        pk,
+			AvatarURL:       loadAvatarDataURL(pk, myUID),
+			IsActive:        true,
+		}
+		merged = append(merged, selfC)
+		if myUID > 0 {
+			a.meta.UsersByServerID[myUID] = selfC
+		}
+		if selfName != "" {
+			a.meta.UsersByName[strings.ToLower(selfName)] = selfC
+		}
 	}
-	client := a.xmpp
+	a.meta.Contacts = merged
+	a.profilesSynced = true
 	statusCopy := a.status
 	contactsCopy := append([]Contact{}, a.meta.Contacts...)
 	roomsCopy := append([]Chatroom{}, a.meta.Chatrooms...)
@@ -743,11 +831,8 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 		}
 	}
-	if needProfileSync && client != nil {
-		go func() {
-			// Mirror Output Messenger >1.8.1 DownloadProfileHelper: request all user profile photos from server
-			_ = client.RequestDownloadProfiles(nil)
-		}()
+	if len(missingPhotoUIDs) > 0 {
+		a.queueProfilePhotoDownload(missingPhotoUIDs...)
 	}
 }
 
@@ -1126,13 +1211,39 @@ func (a *App) EditMessage(req EditRequest) (SendResult, error) {
 func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 	a.mu.Lock()
 	changed := false
+	var downloadUID int64
+	evBare := bareJID(ev.FromJID)
+	evUID, _ := strconv.ParseInt(jidLocalPart(evBare), 10, 64)
+	pk := strings.TrimSpace(ev.PhotoKey)
 	if a.meta != nil {
+		matched := false
 		for i := range a.meta.Contacts {
 			c := &a.meta.Contacts[i]
-			if strings.EqualFold(strings.TrimSpace(c.UserKey), ev.FromJID) ||
-				fmt.Sprintf("%d@a", c.ServerUserID) == strings.ToLower(ev.FromJID) {
+			if strings.EqualFold(bareJID(c.UserKey), evBare) ||
+				(evUID > 0 && c.ServerUserID == evUID) ||
+				fmt.Sprintf("%d@a", c.ServerUserID) == strings.ToLower(evBare) {
+				matched = true
 				c.Status = ev.Status
-				c.PersonalMessage = ev.StatusText
+				if ev.StatusText != "" || pk == "" {
+					c.PersonalMessage = ev.StatusText
+				}
+				if pk != "" {
+					uid := c.ServerUserID
+					if uid == 0 {
+						uid = evUID
+					}
+					if uid > 0 {
+						a.meta.PhotoKeysByServerID[uid] = pk
+					}
+					if c.PhotoKey != pk || c.AvatarURL == "" {
+						c.PhotoKey = pk
+						if av := loadAvatarDataURL(pk, uid); av != "" {
+							c.AvatarURL = av
+						} else if uid > 0 {
+							downloadUID = uid
+						}
+					}
+				}
 				if c.ServerUserID > 0 {
 					a.meta.UsersByServerID[c.ServerUserID] = *c
 				}
@@ -1140,6 +1251,12 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 					a.meta.UsersByName[strings.ToLower(c.DisplayName)] = *c
 				}
 				changed = true
+			}
+		}
+		if !matched && pk != "" && evUID > 0 {
+			a.meta.PhotoKeysByServerID[evUID] = pk
+			if !profilePhotoFileExists(pk) {
+				downloadUID = evUID
 			}
 		}
 	}
@@ -1156,6 +1273,9 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 			"contacts":  contactsCopy,
 			"chatrooms": roomsCopy,
 		})
+	}
+	if downloadUID > 0 {
+		a.queueProfilePhotoDownload(downloadUID)
 	}
 }
 
