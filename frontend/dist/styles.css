@@ -463,7 +463,23 @@ button {
   border: 1px solid rgba(251, 113, 133, 0.32);
   color: var(--red);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.45;
+}
+
+.login-error.info {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  color: var(--text-1);
+}
+
+.login-error.shake {
+  animation: loginShake 0.34s ease;
+}
+
+@keyframes loginShake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-5px); }
+  40%, 80% { transform: translateX(5px); }
 }
 
 .field-row-split {
@@ -562,8 +578,19 @@ button {
 }
 
 .login-submit:disabled {
-  opacity: 0.65;
-  cursor: default;
+  opacity: 0.78;
+  cursor: progress;
+}
+
+.login-submit.loading {
+  background: linear-gradient(90deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 78%, #fff) 50%, var(--accent) 100%);
+  background-size: 200% 100%;
+  animation: loginShimmer 1.2s ease-in-out infinite;
+}
+
+@keyframes loginShimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
 }
 
 .login-spinner {

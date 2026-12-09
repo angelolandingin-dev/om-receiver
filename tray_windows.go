@@ -43,6 +43,7 @@ const (
 	wmUser            = 0x0400
 	wmTrayCallback    = wmUser + 42
 	wmShowToast       = wmUser + 43
+	wmHideToast       = wmUser + 44
 	spiGetWorkArea    = 0x0030
 	wsPopup           = 0x80000000
 	wsExTopmost       = 0x00000008
@@ -214,6 +215,14 @@ var (
 	procGetCursorPos            = modUser32.NewProc("GetCursorPos")
 	procLoadCursorW             = modUser32.NewProc("LoadCursorW")
 	procSetCursor               = modUser32.NewProc("SetCursor")
+	procOpenClipboard           = modUser32.NewProc("OpenClipboard")
+	procEmptyClipboard          = modUser32.NewProc("EmptyClipboard")
+	procSetClipboardData        = modUser32.NewProc("SetClipboardData")
+	procCloseClipboard          = modUser32.NewProc("CloseClipboard")
+	procGlobalAlloc             = modKernel32.NewProc("GlobalAlloc")
+	procGlobalLock              = modKernel32.NewProc("GlobalLock")
+	procGlobalUnlock            = modKernel32.NewProc("GlobalUnlock")
+	procGlobalFree              = modKernel32.NewProc("GlobalFree")
 	procSetForegroundWindow     = modUser32.NewProc("SetForegroundWindow")
 	procShowWindow              = modUser32.NewProc("ShowWindow")
 	procIsIconic                = modUser32.NewProc("IsIconic")
@@ -492,12 +501,20 @@ func (tm *TrayManager) showCompactToastOnThread() {
 	const hwndTopmost = ^uintptr(0)
 	procSetWindowPos.Call(th, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
 	procInvalidateRect.Call(th, 0, 1)
+	// Sticky until user clicks it, clicks its close (×) zone, right-clicks it, or focuses Outpost
+	procKillTimer.Call(th, 1)
+}
 
-	ms := uintptr(4500)
-	if urgent {
-		ms = 6500
+func (tm *TrayManager) DismissToast() {
+	if tm == nil {
+		return
 	}
-	procSetTimer.Call(th, 1, ms, 0)
+	tm.mu.Lock()
+	hwnd := tm.hwnd
+	tm.mu.Unlock()
+	if hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmHideToast, 0, 0)
+	}
 }
 
 func toastWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -520,7 +537,22 @@ func toastWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmLButtonUp:
 		procKillTimer.Call(hwnd, 1)
 		procShowWindow.Call(hwnd, 0)
-		if tm != nil && tm.onShow != nil {
+		xPos := int32(int16(lParam & 0xFFFF))
+		closeZone := false
+		if tm != nil {
+			tm.mu.Lock()
+			w := tm.toastW
+			dpi := tm.toastDPI
+			tm.mu.Unlock()
+			if dpi <= 0 {
+				dpi = 96
+			}
+			closeW := int32(math.Round(26 * float64(dpi) / 96.0))
+			if w > 0 && xPos >= w-closeW {
+				closeZone = true
+			}
+		}
+		if !closeZone && tm != nil && tm.onShow != nil {
 			go tm.onShow()
 		}
 		return 0
@@ -607,7 +639,8 @@ func (tm *TrayManager) paintCompactToast(hdc uintptr) {
 	procSetBkMode.Call(hdc, transparentBkMode)
 	face, _ := syscall.UTF16PtrFromString("Segoe UI")
 	textLeft := iconX + iconSz + int32(math.Round(9*scale))
-	textRight := w - int32(math.Round(10*scale))
+	closeW := int32(math.Round(24 * scale))
+	textRight := w - closeW - int32(math.Round(4*scale))
 
 	createFont := func(pt float64, weight uintptr) uintptr {
 		lfH := -int32(math.Round(pt * float64(dpi) / 72.0))
@@ -617,6 +650,17 @@ func (tm *TrayManager) paintCompactToast(hdc uintptr) {
 		)
 		return f
 	}
+
+	// Subtle close (×) glyph on the right edge
+	closeFont := createFont(9.5, fwRegular)
+	oldCloseFont, _, _ := procSelectObject.Call(hdc, closeFont)
+	procSetTextColor.Call(hdc, bodyCol)
+	if u16, err := syscall.UTF16FromString("×"); err == nil && len(u16) > 1 {
+		closeRc := winRect{left: w - closeW, top: 0, right: w - int32(math.Round(4*scale)), bottom: h}
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&closeRc)), dtVCenter|dtSingleLine|dtNoPrefix|0x0001)
+	}
+	procSelectObject.Call(hdc, oldCloseFont)
+	procDeleteObject.Call(closeFont)
 
 	if compact {
 		font := createFont(9.0, fwSemiBold)
@@ -685,6 +729,17 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmShowToast:
 		if tm != nil {
 			tm.showCompactToastOnThread()
+		}
+		return 0
+	case wmHideToast:
+		if tm != nil {
+			tm.mu.Lock()
+			th := tm.toastHwnd
+			tm.mu.Unlock()
+			if th != 0 {
+				procKillTimer.Call(th, 1)
+				procShowWindow.Call(th, 0)
+			}
 		}
 		return 0
 	case wmPowerBroadcast:
@@ -1382,4 +1437,76 @@ func SetWindowsAutoStart(enabled bool) {
 		uintptr(unsafe.Pointer(&cmdLine[0])),
 		uintptr(len(cmdLine)*2),
 	)
+}
+
+type winDropFiles struct {
+	pFiles uint32
+	pt     winPoint
+	fNC    int32
+	fWide  int32
+}
+
+// copyFileToWindowsClipboard places a file path on the Windows clipboard using CF_HDROP
+// (the same lightweight path-reference format Windows Explorer uses for Ctrl+C).
+func copyFileToWindowsClipboard(filePath string) error {
+	abs, err := filepath.Abs(filePath)
+	if err != nil {
+		abs = filepath.Clean(filePath)
+	}
+	u16, err := syscall.UTF16FromString(abs)
+	if err != nil {
+		return err
+	}
+	// DROPFILES header (20 bytes) + UTF-16 path (with 1 NUL) + extra trailing NUL
+	u16 = append(u16, 0)
+	hdrSize := unsafe.Sizeof(winDropFiles{})
+	totalBytes := hdrSize + uintptr(len(u16)*2)
+
+	const (
+		gmemMoveable = 0x0002
+		gmemZeroInit = 0x0040
+		cfHDrop      = 15
+	)
+	hMem, _, allocErr := procGlobalAlloc.Call(gmemMoveable|gmemZeroInit, totalBytes)
+	if hMem == 0 {
+		return fmt.Errorf("GlobalAlloc failed: %v", allocErr)
+	}
+	ptr, _, lockErr := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return fmt.Errorf("GlobalLock failed: %v", lockErr)
+	}
+	df := (*winDropFiles)(unsafe.Pointer(ptr))
+	df.pFiles = uint32(hdrSize)
+	df.fWide = 1
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr+hdrSize)), len(u16))
+	copy(dst, u16)
+	procGlobalUnlock.Call(hMem)
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	opened := false
+	for attempt := 0; attempt < 5; attempt++ {
+		r, _, _ := procOpenClipboard.Call(0)
+		if r != 0 {
+			opened = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !opened {
+		procGlobalFree.Call(hMem)
+		return fmt.Errorf("clipboard is currently locked by another application")
+	}
+	defer procCloseClipboard.Call()
+
+	procEmptyClipboard.Call()
+	r, _, setErr := procSetClipboardData.Call(cfHDrop, hMem)
+	if r == 0 {
+		procGlobalFree.Call(hMem)
+		return fmt.Errorf("SetClipboardData failed: %v", setErr)
+	}
+	// Clipboard now owns hMem; do not free it.
+	return nil
 }

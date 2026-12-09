@@ -265,53 +265,89 @@
       : "";
 
     // Smart non-redundant routing:
-    // - Background/minimized/tray: compact native Win32 toast + taskbar flash ONLY
-    // - Focused on another chat (or urgent Buzz): persistent in-app card ONLY
+    // - Background/minimized/tray: sticky native Win32 desktop toast + taskbar flash ONLY
+    // - Focused on another chat (or urgent Buzz): auto-dismissing in-app card ONLY
     // - Focused on the exact same chat (normal message): no toast needed
     if (!isFocused) {
       api()?.NotifyUser(title, body, urgent);
       return;
     }
 
-    if (!urgent && convoKey && state.activeConvo === convoKey) return;
+    const normKey = String(convoKey || "").trim().toLowerCase();
+    const activeKey = String(state.activeConvo || "").trim().toLowerCase();
+    if (!urgent && normKey && activeKey && normKey === activeKey) return;
 
     const stack = $("notifStack");
     if (!stack) return;
 
-    while (stack.children.length >= 4) {
-      stack.removeChild(stack.firstElementChild);
+    // Collapse/refresh existing in-app card for the same conversation instead of stacking duplicates
+    let existingCount = 1;
+    if (normKey) {
+      for (const child of Array.from(stack.children)) {
+        if (child.dataset.notifConvo === normKey) {
+          existingCount = (parseInt(child.dataset.notifCount || "1", 10) || 1) + 1;
+          clearTimeout(child._ttlTimer);
+          child.remove();
+        }
+      }
+    }
+
+    while (stack.children.length >= 3) {
+      const oldest = stack.firstElementChild;
+      if (oldest) {
+        clearTimeout(oldest._ttlTimer);
+        oldest.remove();
+      }
     }
 
     const [fg, bg] = hashColor(showFull ? sender : "Outpost");
     const card = document.createElement("div");
     card.className = `notif-card${urgent ? " urgent" : ""}${!showFull ? " compact" : ""}`;
+    if (normKey) card.dataset.notifConvo = normKey;
+    card.dataset.notifCount = String(existingCount);
     if (!showFull) {
+      const compactLabel = urgent
+        ? "⚡ Outpost · Buzz"
+        : existingCount > 1
+          ? `Outpost · ${existingCount} new messages`
+          : "Outpost · New message";
       card.innerHTML = `
         <div class="avatar" style="color:${fg};background:${bg};width:24px;height:24px;font-size:10px;">OP</div>
-        <div class="notif-title" style="flex:1;font-size:12px;">${urgent ? "⚡ Outpost · Buzz" : "Outpost · New message"}</div>
+        <div class="notif-title" style="flex:1;font-size:12px;">${compactLabel}</div>
         <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
       `;
     } else {
+      const displayTitle = existingCount > 1 && !urgent ? `${title} (${existingCount})` : title;
       card.innerHTML = `
         <div class="avatar" style="color:${fg};background:${bg};width:34px;height:34px;">${avatarInner(sender, false)}</div>
         <div class="notif-body">
-          <div class="notif-title">${esc(title)}</div>
+          <div class="notif-title">${esc(displayTitle)}</div>
           <div class="notif-text">${esc(body)}</div>
         </div>
         <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
       `;
     }
+    const ttlMs = urgent ? 7000 : 4500;
+    const armTTL = () => {
+      clearTimeout(card._ttlTimer);
+      card._ttlTimer = setTimeout(() => card.remove(), ttlMs);
+    };
+    card.onmouseenter = () => clearTimeout(card._ttlTimer);
+    card.onmouseleave = () => armTTL();
     card.querySelector(".notif-close").onclick = (e) => {
       e.stopPropagation();
+      clearTimeout(card._ttlTimer);
       card.remove();
     };
     card.onclick = () => {
+      clearTimeout(card._ttlTimer);
       if (convoKey) {
         selectConversation(convoKey);
       }
       card.remove();
     };
     stack.appendChild(card);
+    armTTL();
   }
 
   function sendReadReceiptsForConvo(key) {
@@ -1216,6 +1252,44 @@
     return null;
   }
 
+  function formatLoginError(raw) {
+    const s = String(raw || "").replace(/^Error:\s*/i, "").trim();
+    if (!s) return "Sign-in failed. Please try again.";
+    const low = s.toLowerCase();
+    if (low.includes("not-authorized") || low.includes("invalid") || low.includes("incorrect") || low.includes("wrong password") || low.includes("credentials")) {
+      return "Incorrect username or password. Please check your credentials and try again.";
+    }
+    if (low.includes("timeout") || low.includes("deadline exceeded")) {
+      return "Connection timed out. Check the server IP/port and make sure you're on the right network or VPN.";
+    }
+    if (low.includes("refused")) {
+      return "Connection refused by server. Verify the server host and port (default 14121).";
+    }
+    if (low.includes("no such host") || low.includes("lookup")) {
+      return "Server host could not be found. Check the IP address or hostname.";
+    }
+    if (low.includes("resource bind") || low.includes("active elsewhere")) {
+      return "Server rejected login — this account may already be active on another session.";
+    }
+    if (low === "eof" || low.includes("unexpected eof") || low.includes("forcibly closed")) {
+      return "Server closed the connection unexpectedly. Verify the host/port and try again.";
+    }
+    return s;
+  }
+
+  function showLoginBanner(text, isInfo = false) {
+    const el = $("loginError");
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove("hidden", "info", "shake");
+    if (isInfo) {
+      el.classList.add("info");
+    } else {
+      void el.offsetWidth;
+      el.classList.add("shake");
+    }
+  }
+
   function renderAuthView() {
     const a = state.auth || {};
     const loggedIn = Boolean(a.authenticated);
@@ -1232,16 +1306,22 @@
       if (a.username && !$("loginUser").value) $("loginUser").value = a.username;
       $("loginRemember").checked = a.remember !== false;
       const submitBtn = $("loginSubmitBtn");
+      const submitLabel = $("loginSubmitLabel");
+      const spinner = $("loginSpinner");
       if (submitBtn) {
         submitBtn.disabled = Boolean(a.autoLoggingIn);
-        submitBtn.textContent = a.autoLoggingIn ? "Signing in…" : "Sign In";
+        submitBtn.classList.toggle("loading", Boolean(a.autoLoggingIn));
       }
-      if (a.error) {
-        $("loginError").textContent = a.error;
-        $("loginError").classList.remove("hidden");
+      if (submitLabel) {
+        submitLabel.textContent = a.autoLoggingIn ? "Signing in…" : "Sign In";
+      }
+      if (spinner) {
+        spinner.classList.toggle("hidden", !a.autoLoggingIn);
+      }
+      if (a.error && !a.autoLoggingIn) {
+        showLoginBanner(formatLoginError(a.error), false);
       } else if (a.autoLoggingIn) {
-        $("loginError").textContent = "Signing in automatically with saved credentials…";
-        $("loginError").classList.remove("hidden");
+        showLoginBanner(a.error || "Signing in automatically with saved credentials…", true);
       } else {
         $("loginError").classList.add("hidden");
       }
@@ -2362,7 +2442,9 @@
               ${m.messageId ? `<button class="mini-action" data-react-open="${esc(freshKey)}" title="Add reaction">${ICONS.smile}</button>` : ""}
               <button class="mini-action" data-reply-key="${esc(freshKey)}" title="Quote reply">${ICONS.reply}</button>
               <button class="mini-action ${m.isStarred ? "starred" : ""}" data-star-tbl="${esc(m.table)}" data-star-id="${m.logId}" title="Star message">${ICONS.star}</button>
-              <button class="mini-action" data-copy="${esc(text || m.fileName)}" title="Copy text">${ICONS.copy}</button>
+              ${!displayText && m.filePath
+                ? `<button class="mini-action" data-copy-file="${esc(m.filePath)}" data-copy-fallback="${esc(m.fileName || "")}" title="Copy file">${ICONS.copy}</button>`
+                : `<button class="mini-action" data-copy="${esc(text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
             </div>
           </div>
           ${reactionsHtml}
@@ -2636,6 +2718,16 @@
     }
     state.activeConvo = key;
     state.unreadByConvo.delete(key);
+    const notifStack = $("notifStack");
+    if (notifStack && key) {
+      const normKey = String(key).trim().toLowerCase();
+      for (const child of Array.from(notifStack.children)) {
+        if (child.dataset.notifConvo === normKey) {
+          clearTimeout(child._ttlTimer);
+          child.remove();
+        }
+      }
+    }
     clearTimeout(state.typingTimer);
     $("typingBar").classList.add("hidden");
     restoreDraftForConvo(key);
@@ -2744,8 +2836,69 @@
       .join("");
   }
 
+  let _filteredEmojiCatalog = null;
+
+  function buildSupportedEmojiCatalog(raw) {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 24;
+      canvas.height = 18;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return raw;
+      ctx.textBaseline = "top";
+      ctx.font = '14px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+
+      const singleWidth = ctx.measureText("😀").width || 16;
+      const renderSig = (ch) => {
+        ctx.clearRect(0, 0, 24, 18);
+        ctx.fillText(ch, 1, 2);
+        const data = ctx.getImageData(0, 0, 24, 18).data;
+        let nonEmpty = 0;
+        let hash = 2166136261;
+        for (let i = 3; i < data.length; i += 4) {
+          const a = data[i];
+          if (a > 24) {
+            nonEmpty++;
+            hash ^= (i & 255) ^ (a >> 4);
+            hash = Math.imul(hash, 16777619);
+          }
+        }
+        return { nonEmpty, hash };
+      };
+
+      const tofuA = renderSig("\u{1FFFF}");
+      const tofuB = renderSig("\u{1F900}");
+      const out = {};
+      for (const [cat, list] of Object.entries(raw)) {
+        const kept = [];
+        for (const entry of list) {
+          const em = entry[0];
+          const w = ctx.measureText(em).width;
+          // Reject split ZWJ / multi-glyph fallbacks (e.g. Win10 rendering 😮‍💨 as two side-by-side glyphs)
+          if (w > singleWidth * 1.32) continue;
+          const sig = renderSig(em);
+          if (sig.nonEmpty === 0) continue;
+          if (
+            (sig.nonEmpty === tofuA.nonEmpty && sig.hash === tofuA.hash) ||
+            (sig.nonEmpty === tofuB.nonEmpty && sig.hash === tofuB.hash)
+          ) {
+            continue;
+          }
+          kept.push(entry);
+        }
+        if (kept.length) out[cat] = kept;
+      }
+      return Object.keys(out).length ? out : raw;
+    } catch (_) {
+      return raw;
+    }
+  }
+
   function getEmojiCatalog() {
-    return (window.OUTPOST_EMOJIS && Object.keys(window.OUTPOST_EMOJIS).length) ? window.OUTPOST_EMOJIS : EMOJI_CATALOG;
+    if (_filteredEmojiCatalog) return _filteredEmojiCatalog;
+    const raw = (window.OUTPOST_EMOJIS && Object.keys(window.OUTPOST_EMOJIS).length) ? window.OUTPOST_EMOJIS : EMOJI_CATALOG;
+    _filteredEmojiCatalog = buildSupportedEmojiCatalog(raw);
+    return _filteredEmojiCatalog;
   }
 
   function clampEmojiPanel() {
@@ -3214,20 +3367,21 @@
 
       $("loginError").classList.add("hidden");
       $("loginSubmitBtn").disabled = true;
-      $("loginSpinner").classList.remove("hidden");
-      $("loginSubmitLabel").textContent = "Connecting…";
+      $("loginSubmitBtn").classList.add("loading");
+      $("loginSpinner")?.classList.remove("hidden");
+      if ($("loginSubmitLabel")) $("loginSubmitLabel").textContent = "Signing in…";
 
       try {
         const data = await api().Login(host, port, user, pass, remember);
         $("loginPass").value = "";
         hydrate(data, true);
       } catch (err) {
-        $("loginError").textContent = String(err).replace(/^Error:\s*/i, "");
-        $("loginError").classList.remove("hidden");
+        showLoginBanner(formatLoginError(err), false);
       } finally {
         $("loginSubmitBtn").disabled = false;
-        $("loginSpinner").classList.add("hidden");
-        $("loginSubmitLabel").textContent = "Sign In";
+        $("loginSubmitBtn").classList.remove("loading");
+        $("loginSpinner")?.classList.add("hidden");
+        if ($("loginSubmitLabel")) $("loginSubmitLabel").textContent = "Sign In";
       }
     };
 
@@ -3378,6 +3532,7 @@
     };
 
     window.addEventListener("focus", () => {
+      api()?.DismissNotification?.();
       if (state.activeConvo) {
         sendReadReceiptsForConvo(state.activeConvo);
       }
@@ -3576,6 +3731,21 @@
         }
         renderSidebar();
         renderTimeline(false);
+        return;
+      }
+
+      const copyFileBtn = e.target.closest("[data-copy-file]");
+      if (copyFileBtn) {
+        const fp = copyFileBtn.dataset.copyFile || "";
+        const fb = copyFileBtn.dataset.copyFallback || "";
+        api()?.CopyFileToClipboard(fp).then(() => {
+          copyFileBtn.innerHTML = ICONS.check;
+          showToast("File copied to clipboard", "success", 1500);
+          setTimeout(() => (copyFileBtn.innerHTML = ICONS.copy), 1100);
+        }).catch(() => {
+          if (fb) navigator.clipboard?.writeText(fb).catch(() => {});
+          showToast("File not found on disk — copied filename", "error", 2400);
+        });
         return;
       }
 
@@ -4124,6 +4294,7 @@
         ];
         if (m.filePath) {
           items.push({ sep: true });
+          items.push({ label: "Copy File", action: () => api()?.CopyFileToClipboard(m.filePath).then(() => showToast("File copied to clipboard", "success", 1500)).catch((err) => showToast(String(err), "error", 2800)) });
           items.push({ label: "Open File", action: () => api()?.OpenFile(m.filePath).catch((err) => showToast(String(err), "error")) });
           items.push({ label: "Show in Folder", action: () => api()?.OpenFileLocation(m.filePath).catch((err) => showToast(String(err), "error")) });
         }
@@ -4146,6 +4317,7 @@
         const items = [];
         if (fp) {
           items.push({ label: "Open File", action: () => api()?.OpenFile(fp).catch((err) => showToast(String(err), "error", 3500)) });
+          items.push({ label: "Copy File", action: () => api()?.CopyFileToClipboard(fp).then(() => showToast("File copied to clipboard", "success", 1500)).catch((err) => showToast(String(err), "error", 2800)) });
           items.push({ label: "Show in Folder", action: () => api()?.OpenFileLocation(fp).catch((err) => showToast(String(err), "error", 3500)) });
         }
         if (msgKey) {

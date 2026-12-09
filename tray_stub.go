@@ -8,6 +8,7 @@ func StartTray(onShow func(), onStatus func(string), onQuit func(), onWake func(
 	return nil
 }
 func (tm *TrayManager) Notify(title, body string, urgent, compact bool) {}
+func (tm *TrayManager) DismissToast()                                             {}
 func (tm *TrayManager) SetTooltip(tip string)                                     {}
 func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string)       {}
 func (tm *TrayManager) Close()                                                    {}
@@ -18,3 +19,4 @@ func AcquireSingleInstance(windowTitle string, waitForUpdate bool) bool         
 func ReleaseSingleInstance()                                                      {}
 func InitWindowsAppIdentity()                                                     {}
 func SetWindowsAutoStart(enabled bool)                                            {}
+func copyFileToWindowsClipboard(filePath string) error                            { return nil }

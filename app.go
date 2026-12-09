@@ -241,7 +241,11 @@ func (a *App) ShowWindow() {
 	}
 	a.mu.RLock()
 	wasMax := a.wasMaximized
+	tray := a.tray
 	a.mu.RUnlock()
+	if tray != nil {
+		tray.DismissToast()
+	}
 
 	if runtime.WindowIsMinimised(a.ctx) {
 		runtime.WindowUnminimise(a.ctx)
@@ -1405,6 +1409,17 @@ func (a *App) OpenFileLocation(filePath string) error {
 	return revealLocalFile(filepath.Clean(filePath))
 }
 
+func (a *App) CopyFileToClipboard(filePath string) error {
+	if filePath == "" {
+		return fmt.Errorf("empty file path")
+	}
+	clean := filepath.Clean(filePath)
+	if _, err := os.Stat(clean); err != nil {
+		return fmt.Errorf("file not found on disk")
+	}
+	return copyFileToWindowsClipboard(clean)
+}
+
 func (a *App) GetImageDataURL(filePath string) (string, error) {
 	if filePath == "" {
 		return "", fmt.Errorf("empty path")
@@ -1539,6 +1554,15 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 		a.mu.Unlock()
 	}
 	return sent
+}
+
+func (a *App) DismissNotification() {
+	a.mu.RLock()
+	tray := a.tray
+	a.mu.RUnlock()
+	if tray != nil {
+		tray.DismissToast()
+	}
 }
 
 func (a *App) NotifyUser(title, body string, urgent bool) {
