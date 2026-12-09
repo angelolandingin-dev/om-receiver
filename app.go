@@ -36,9 +36,10 @@ type StatusInfo struct {
 	Error        string `json:"error"`
 	Version      string `json:"version"`
 	RepoURL      string `json:"repoUrl"`
-	SelfName     string `json:"selfName"`
-	MyStatus     string `json:"myStatus"`
-	ServerAddr   string `json:"serverAddr"`
+	SelfName        string `json:"selfName"`
+	MyStatus        string `json:"myStatus"`
+	PersonalMessage string `json:"personalMessage"`
+	ServerAddr      string `json:"serverAddr"`
 }
 
 type BootstrapData struct {
@@ -585,6 +586,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	if a.status.MyStatus == "" {
 		a.status.MyStatus = "Online"
 	}
+	a.status.PersonalMessage = a.config.PersonalMessage
 	a.status.ServerAddr = fmt.Sprintf("%s:%d", host, port)
 	cfgCopy := a.config
 	authCopy := a.auth
@@ -592,6 +594,10 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	a.mu.Unlock()
 
 	_ = saveConfigFile(cfgCopy)
+	if strings.TrimSpace(cfgCopy.PersonalMessage) != "" {
+		presType, show := presenceArgsForStatus(statusCopy.MyStatus)
+		_ = client.SendPresence(presType, show, strings.TrimSpace(cfgCopy.PersonalMessage))
+	}
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:auth", authCopy)
@@ -1368,29 +1374,11 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 
 	if mode == "status" {
-		presType := ""
-		show := ""
-		statusText := strings.TrimSpace(req.StatusText)
-		switch strings.ToLower(statusText) {
-		case "online", "available":
-			show = ""
-			statusText = ""
-		case "idle":
-			show = "xa"
-			statusText = "Idle"
-		case "away", "stepped out":
-			show = "away"
-		case "lunch":
-			show = "lunch"
-		case "meeting", "in a meeting":
-			show = "meet"
-		case "busy", "do not disturb", "dnd":
-			show = "dnd"
-		case "invisible":
-			presType = "invisible"
-			statusText = ""
-		}
-		if err := client.SendPresence(presType, show, statusText); err != nil {
+		presType, show := presenceArgsForStatus(req.StatusText)
+		a.mu.RLock()
+		personalMsg := strings.TrimSpace(a.status.PersonalMessage)
+		a.mu.RUnlock()
+		if err := client.SendPresence(presType, show, personalMsg); err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
 		a.mu.Lock()
@@ -1460,6 +1448,59 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 	a.recordOutgoing(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck)
 	return SendResult{OK: true, Detail: "Sent", Method: "xmpp"}, nil
+}
+
+func presenceArgsForStatus(statusText string) (presType, show string) {
+	switch strings.ToLower(strings.TrimSpace(statusText)) {
+	case "online", "available", "":
+		return "", ""
+	case "idle":
+		return "", "xa"
+	case "away", "stepped out":
+		return "", "away"
+	case "lunch":
+		return "", "lunch"
+	case "meeting", "in a meeting":
+		return "", "meet"
+	case "busy", "do not disturb", "dnd":
+		return "", "dnd"
+	case "invisible":
+		return "invisible", ""
+	default:
+		return "", ""
+	}
+}
+
+func (a *App) SetPersonalMessage(message string) (SendResult, error) {
+	msg := strings.TrimSpace(message)
+	if len([]rune(msg)) > 140 {
+		msg = string([]rune(msg)[:140])
+	}
+	a.mu.RLock()
+	client := a.xmpp
+	curStatus := a.status.MyStatus
+	a.mu.RUnlock()
+	if client == nil {
+		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
+	}
+	presType, show := presenceArgsForStatus(curStatus)
+	if err := client.SendPresence(presType, show, msg); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	a.mu.Lock()
+	a.status.PersonalMessage = msg
+	a.config.PersonalMessage = msg
+	cfgCopy := a.config
+	statusCopy := a.status
+	a.mu.Unlock()
+	_ = saveConfigFile(cfgCopy)
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+	}
+	if msg == "" {
+		return SendResult{OK: true, Detail: "Personal message cleared", Method: "xmpp"}, nil
+	}
+	return SendResult{OK: true, Detail: "Personal message updated", Method: "xmpp"}, nil
 }
 
 func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, isRoom bool, selfName string, needAck bool) {

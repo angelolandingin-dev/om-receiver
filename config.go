@@ -52,6 +52,7 @@ type AppConfig struct {
 	MutedConvos      []string `json:"mutedConvos"`
 	QuickEmojis      []string `json:"quickEmojis"`
 	AutoCheckUpdates bool     `json:"autoCheckUpdates"`
+	PersonalMessage  string   `json:"personalMessage"`
 }
 
 func defaultConfig() AppConfig {

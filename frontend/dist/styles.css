@@ -816,8 +816,56 @@ button {
   position: fixed;
   left: 68px;
   bottom: 14px;
-  min-width: 205px;
+  width: 248px;
   z-index: 95;
+}
+
+.personal-msg-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 6px;
+}
+
+.personal-msg-editor input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 12px;
+  user-select: text;
+}
+
+.personal-msg-editor input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.personal-msg-editor input::placeholder {
+  color: var(--text-3);
+}
+
+.personal-msg-editor .personal-msg-save {
+  width: auto !important;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--accent);
+  color: #fff;
+  justify-content: center;
+}
+
+.personal-msg-editor .personal-msg-save:hover {
+  filter: brightness(1.08);
+  background: var(--accent);
+  color: #fff;
 }
 
 .popover-sep {

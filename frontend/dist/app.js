@@ -1350,7 +1350,13 @@
     $("statusPopoverUser").textContent = `${meName} · ${normalizeStatusLabel(s.myStatus || "Online")}`;
     const mySc = statusClass(s.myStatus || "Online");
     $("myStatusDot").className = `avatar-presence ${mySc}`;
-    $("myStatusBtn").title = `${meName} (${normalizeStatusLabel(s.myStatus || "Online")}) — Click to change status`;
+    const pmNote = (s.personalMessage || "").trim();
+    $("myStatusBtn").title = pmNote
+      ? `${meName} (${normalizeStatusLabel(s.myStatus || "Online")}) — "${pmNote}"`
+      : `${meName} (${normalizeStatusLabel(s.myStatus || "Online")}) — Click to change status`;
+    if ($("personalMsgInput") && document.activeElement !== $("personalMsgInput")) {
+      $("personalMsgInput").value = pmNote;
+    }
 
     const errBanner = $("errorBanner");
     if (s.error && !s.connected) {
@@ -3505,8 +3511,40 @@
     $("myStatusBtn").onclick = (e) => {
       e.stopPropagation();
       $("presetPopover").classList.add("hidden");
-      $("statusPopover").classList.toggle("hidden");
+      const pop = $("statusPopover");
+      const opening = pop.classList.contains("hidden");
+      pop.classList.toggle("hidden");
+      if (opening && $("personalMsgInput")) {
+        $("personalMsgInput").value = (state.status.personalMessage || "").trim();
+      }
     };
+
+    const savePersonalMessage = async () => {
+      const inp = $("personalMsgInput");
+      if (!inp) return;
+      const val = inp.value.trim();
+      try {
+        const res = await api().SetPersonalMessage(val);
+        showToast(res?.detail || (val ? "Personal message updated" : "Personal message cleared"), "success", 1800);
+        $("statusPopover").classList.add("hidden");
+      } catch (err) {
+        showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3000);
+      }
+    };
+    if ($("personalMsgSaveBtn")) {
+      $("personalMsgSaveBtn").onclick = (e) => {
+        e.stopPropagation();
+        savePersonalMessage();
+      };
+    }
+    if ($("personalMsgInput")) {
+      $("personalMsgInput").onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          savePersonalMessage();
+        }
+      };
+    }
 
     $("inspectorToggleBtn").onclick = () => {
       state.inspectorOpen = !state.inspectorOpen;

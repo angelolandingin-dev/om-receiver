@@ -1582,9 +1582,7 @@ func (c *XMPPClient) SendPresence(presenceType, show, statusText string) error {
 	if show != "" {
 		fmt.Fprintf(&b, "<show>%s</show>", xmlEscape(show))
 	}
-	if statusText != "" {
-		fmt.Fprintf(&b, "<status>%s</status>", xmlEscape(statusText))
-	}
+	fmt.Fprintf(&b, "<status>%s</status>", xmlEscape(statusText))
 	b.WriteString("<priority>0</priority></presence>")
 	return c.sendRaw(b.String())
 }
