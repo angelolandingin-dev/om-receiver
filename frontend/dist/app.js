@@ -3190,9 +3190,13 @@
     if (typing && state.config.sendTyping === false) return;
     const cur = getActiveConversationObj();
     if (!cur || !state.auth.authenticated) return;
-    if (typing === state.typingSentActive && typing) return;
+    const now = Date.now();
+    if (typing && state.typingSentActive && now - (state.typingLastSentAt || 0) < 3000) return;
     state.typingSentActive = typing;
-    api()?.SendTyping?.(cur.title, cur.chatKey || "", !!cur.isRoom, !!typing);
+    if (typing) {
+      state.typingLastSentAt = now;
+      api()?.SendTyping?.(cur.title, cur.chatKey || "", !!cur.isRoom, true);
+    }
   }
 
   function resolveAckActorName(rawName) {
@@ -4264,6 +4268,7 @@
     const doLogout = async () => {
       closeSettings(true);
       $("statusPopover").classList.add("hidden");
+      state.activeConvo = null;
       const data = await api().Logout();
       hydrate(data, false);
     };
@@ -6193,6 +6198,9 @@
 
       if (!state.activeConvo) {
         state.activeConvo = key;
+      } else if (state.activeConvo === key && !msg.isOutgoing) {
+        $("typingBar")?.classList.add("hidden");
+        clearTimeout(state.typingTimer);
       }
 
       const isHistorical = (() => {

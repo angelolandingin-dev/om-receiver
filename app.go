@@ -546,14 +546,24 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	a.mu.Lock()
 	old := a.xmpp
 	a.xmpp = nil
+	prevUsername := a.config.Username
+	if prevUsername == "" {
+		prevUsername = a.auth.Username
+	}
+	preferredProfileDir := a.config.ProfileDir
 	initDisplayName := username
-	if a.meta != nil && a.meta.SelfName != "" {
+	if a.meta != nil && a.meta.SelfName != "" && strings.EqualFold(prevUsername, username) {
 		initDisplayName = a.meta.SelfName
 	}
 	initProfileDir := a.profileDir
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
+	}
+	if initProfileDir == "" || !strings.EqualFold(prevUsername, username) {
+		if resolved := ensureOMProfileDir(preferredProfileDir, username); resolved != "" {
+			initProfileDir = resolved
+		}
 	}
 
 	client, err := DialAndLoginXMPP(XMPPCredentials{
@@ -637,10 +647,115 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	}
 	a.status.PersonalMessage = a.config.PersonalMessage
 	a.status.ServerAddr = fmt.Sprintf("%s:%d", host, port)
+	needHistoryReload := len(a.messages) == 0 || a.profileDir == "" || !strings.EqualFold(prevUsername, username)
+	monthCount := a.monthsToLoad
 	cfgCopy := a.config
 	authCopy := a.auth
 	statusCopy := a.status
 	a.mu.Unlock()
+
+	if needHistoryReload {
+		profileDir := initProfileDir
+		if profileDir == "" {
+			profileDir = ensureOMProfileDir(cfgCopy.ProfileDir, username)
+		}
+		var diskMeta *MetadataCache
+		var allMonths, loadedMonths []string
+		var diskMsgs []Message
+		if profileDir != "" {
+			diskMeta, _ = loadMetadataSnapshot(profileDir)
+			allMonths, loadedMonths, diskMsgs, _ = fetchMonthsMessages(profileDir, diskMeta, monthCount)
+		}
+		if diskMeta == nil {
+			diskMeta = newMetadataCache()
+		}
+
+		a.mu.Lock()
+		a.profileDir = profileDir
+		a.status.ProfileDir = profileDir
+		if a.meta == nil || len(a.meta.Contacts) == 0 || !strings.EqualFold(prevUsername, username) {
+			// Preserve any live presence/roster entries already delivered during DialAndLoginXMPP
+			if a.meta != nil && strings.EqualFold(prevUsername, username) {
+				for i := range diskMeta.Contacts {
+					c := &diskMeta.Contacts[i]
+					if live, ok := a.meta.UsersByServerID[c.ServerUserID]; ok && c.ServerUserID > 0 {
+						if live.Status != "" && live.Status != "Offline" {
+							c.Status = live.Status
+						}
+						if live.PersonalMessage != "" {
+							c.PersonalMessage = live.PersonalMessage
+						}
+						if live.PhotoKey != "" {
+							c.PhotoKey = live.PhotoKey
+						}
+						if live.AvatarURL != "" {
+							c.AvatarURL = live.AvatarURL
+						}
+						diskMeta.UsersByServerID[c.ServerUserID] = *c
+						if c.DisplayName != "" {
+							diskMeta.UsersByName[strings.ToLower(c.DisplayName)] = *c
+						}
+					}
+				}
+			}
+			a.meta = diskMeta
+		} else {
+			if len(a.meta.Presets) == 0 && len(diskMeta.Presets) > 0 {
+				a.meta.Presets = diskMeta.Presets
+			}
+			if a.meta.SelfName == "" && diskMeta.SelfName != "" {
+				a.meta.SelfName = diskMeta.SelfName
+			}
+			if len(diskMeta.StarredMsgIDs) > 0 {
+				if a.meta.StarredMsgIDs == nil {
+					a.meta.StarredMsgIDs = make(map[string]bool)
+				}
+				for k, v := range diskMeta.StarredMsgIDs {
+					if v {
+						a.meta.StarredMsgIDs[k] = true
+					}
+				}
+			}
+		}
+
+		a.applyLocalStars(diskMsgs)
+		if len(a.messages) > 0 {
+			seenMsgID := make(map[string]bool, len(diskMsgs))
+			seenKey := make(map[string]bool, len(diskMsgs))
+			for _, m := range diskMsgs {
+				if m.MessageID != "" {
+					seenMsgID[m.MessageID] = true
+				}
+				seenKey[fmt.Sprintf("%s:%d", m.Table, m.LogID)] = true
+			}
+			for _, m := range a.messages {
+				if m.MessageID != "" && seenMsgID[m.MessageID] {
+					continue
+				}
+				k := fmt.Sprintf("%s:%d", m.Table, m.LogID)
+				if seenKey[k] {
+					continue
+				}
+				diskMsgs = append(diskMsgs, m)
+			}
+		}
+		a.availableMonths = allMonths
+		a.loadedMonths = loadedMonths
+		a.messages = diskMsgs
+		if diskMeta.SelfName != "" {
+			a.status.SelfName = diskMeta.SelfName
+			if a.auth.DisplayName == "" || strings.EqualFold(a.auth.DisplayName, username) {
+				a.auth.DisplayName = diskMeta.SelfName
+			}
+		}
+		if len(allMonths) > 0 {
+			a.status.ActiveTable = allMonths[0]
+		}
+		a.status.MessageCount = len(diskMsgs)
+		authCopy = a.auth
+		statusCopy = a.status
+		a.mu.Unlock()
+	}
 
 	_ = saveConfigFile(cfgCopy)
 	if strings.TrimSpace(cfgCopy.PersonalMessage) != "" {

@@ -1068,6 +1068,16 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 
 	body := rm.Body
 	if body == "" && rm.Buzz != "1" {
+		// Output Messenger SendChatNotification sends a bare empty <message type='chat|groupchat'/>
+		// (no <body>, no <subject>, no <x>, no <replace>, no mt/cmd/file) as its typing indicator.
+		if (rm.Type == "chat" || rm.Type == "groupchat") &&
+			rm.Subject == "" && len(rm.XList) == 0 && rm.Replace == nil &&
+			rm.MT == "" && rm.Cmd == "" && rm.FileAttr == "" &&
+			bareFrom != "" && !strings.EqualFold(bareFrom, bareJID(c.myJID)) {
+			if c.cb.OnTyping != nil {
+				c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, IsRoom: isRoom, Typing: true})
+			}
+		}
 		return
 	}
 	if rm.Buzz == "1" && body == "" {
@@ -1301,7 +1311,10 @@ func (c *XMPPClient) SendReadReceipt(toJID, origMsgID string, isRoom bool) error
 }
 
 func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
-	if toJID == "" {
+	// Output Messenger's ChatMaster.SendChatNotification sends an empty <message type='chat|groupchat'/>
+	// with no <x> or <composing/> child (an <x> child routes ProcessNewMessage into the event branch and
+	// skips ShowChatStatus). It also has no stop-typing stanza; receivers auto-clear via timer.
+	if toJID == "" || !typing {
 		return nil
 	}
 	msgType := "chat"
@@ -1310,15 +1323,9 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 		msgType = "groupchat"
 		extra = ` chatroom='1'`
 	}
-	stateEl := "<paused/>"
-	chatStateEl := `<paused xmlns='http://jabber.org/protocol/chatstates'/>`
-	if typing {
-		stateEl = "<composing/>"
-		chatStateEl = `<composing xmlns='http://jabber.org/protocol/chatstates'/>`
-	}
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s><x xmlns='jabber:x:event'>%s</x>%s</message>`,
-		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, stateEl, chatStateEl,
+		`<message to='%s' from='%s' type='%s'%s/>`,
+		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra,
 	)
 	return c.sendRaw(stanza)
 }
