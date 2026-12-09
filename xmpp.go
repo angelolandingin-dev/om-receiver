@@ -563,12 +563,11 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		}
 	}
 	if iq.Type == "set" && iq.SI != nil && iq.SI.File != nil && iq.ID != "" {
-		// Ignore Output Messenger internal transfers (log sync, profile/room avatar uploads, silent mode, self-transfers)
+		// Ignore Output Messenger internal transfers (log sync, profile/room avatar uploads, silent mode)
 		isInternalSI := iq.Silent == "1" || strings.EqualFold(iq.Silent, "true") ||
 			iq.SyncLog == "1" || strings.EqualFold(iq.SyncLog, "true") ||
 			iq.UploadProfile == "1" || strings.EqualFold(iq.UploadProfile, "true") ||
-			iq.UploadRoomProfile == "1" || strings.EqualFold(iq.UploadRoomProfile, "true") ||
-			(iq.SI.Chatroom != "1" && !strings.Contains(iq.From, "@conference.") && strings.EqualFold(bareJID(iq.From), bareJID(c.myJID)))
+			iq.UploadRoomProfile == "1" || strings.EqualFold(iq.UploadRoomProfile, "true")
 		if isInternalSI {
 			return
 		}
@@ -1399,8 +1398,8 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	pending, ok := c.incomingFiles[sid]
 	delete(c.incomingFiles, sid)
 	c.incomingMu.Unlock()
-	// Ignore unsolicited/internal bytestreams (no accepted SI offer) or self-originated sync streams
-	if !ok || (!pending.IsRoom && strings.EqualFold(bareJID(pending.FromJID), bareJID(c.myJID))) {
+	// Ignore unsolicited/internal bytestreams (no accepted SI offer)
+	if !ok {
 		return
 	}
 

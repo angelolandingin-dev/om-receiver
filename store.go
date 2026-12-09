@@ -957,10 +957,28 @@ func scanMessagesRaw(rows *sql.Rows, tableName string, starredIDs map[string]boo
 		if starredIDs != nil && m.MessageID != "" && starredIDs[m.MessageID] {
 			m.IsStarred = true
 		}
+		if m.IsFile && isSyntheticReceivedBin(m.FileName) {
+			continue
+		}
 
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// isSyntheticReceivedBin matches Outpost's legacy unsolicited-bytestream fallback
+// filename ("received_" + 6 hex chars + ".bin") without touching real user files.
+func isSyntheticReceivedBin(name string) bool {
+	s := strings.ToLower(strings.TrimSpace(filepath.Base(name)))
+	if len(s) != 19 || !strings.HasPrefix(s, "received_") || !strings.HasSuffix(s, ".bin") {
+		return false
+	}
+	for _, ch := range s[9:15] {
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func reverseMessages(list []Message) {

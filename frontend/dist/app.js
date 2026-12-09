@@ -1024,6 +1024,8 @@
       for (const v of bgVars) root.style.removeProperty(v);
     }
     root.style.setProperty("--font-size", (cfg.fontSize || 14) + "px");
+    const uiScale = Number(cfg.uiScale || 100);
+    root.style.zoom = uiScale && uiScale !== 100 ? String(uiScale / 100) : "";
     root.style.setProperty("--font-family", FONT_STACKS[cfg.fontFamily] || FONT_STACKS.system);
     root.style.setProperty("--bubble-radius", (cfg.bubbleRadius || 15) + "px");
     root.style.setProperty("--sidebar-width", (cfg.sidebarWidth || 292) + "px");
@@ -3497,6 +3499,9 @@
     $("outgoingColorInput").value = cfg.outgoingColor || acc;
     $("fontSizeRange").value = String(cfg.fontSize || 14);
     $("fontSizeVal").textContent = (cfg.fontSize || 14) + "px";
+    const uiScale = Number(cfg.uiScale || 100);
+    if ($("uiScaleRange")) $("uiScaleRange").value = String(uiScale);
+    if ($("uiScaleVal")) $("uiScaleVal").textContent = uiScale + "%";
     $("bubbleRadiusRange").value = String(cfg.bubbleRadius || 15);
     $("bubbleRadiusVal").textContent = (cfg.bubbleRadius || 15) + "px";
     $("sidebarWidthRange").value = String(cfg.sidebarWidth || 292);
@@ -5071,6 +5076,15 @@
       applyAppearance(state.draftConfig);
     };
 
+    if ($("uiScaleRange")) {
+      $("uiScaleRange").oninput = (e) => {
+        if (!state.draftConfig) return;
+        state.draftConfig.uiScale = Number(e.target.value);
+        $("uiScaleVal").textContent = state.draftConfig.uiScale + "%";
+        applyAppearance(state.draftConfig);
+      };
+    }
+
     $("bubbleRadiusRange").oninput = (e) => {
       if (!state.draftConfig) return;
       state.draftConfig.bubbleRadius = Number(e.target.value);
@@ -5466,6 +5480,7 @@
     window.runtime.EventsOn("om:status", (status) => {
       state.status = status;
       renderStatus();
+      renderHeader();
     });
 
     window.runtime.EventsOn("update:available", (info) => {

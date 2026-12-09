@@ -1490,12 +1490,33 @@ func (a *App) SetPersonalMessage(message string) (SendResult, error) {
 	a.mu.Lock()
 	a.status.PersonalMessage = msg
 	a.config.PersonalMessage = msg
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if a.meta != nil {
+		myBare := bareJID(a.auth.MyJID)
+		selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
+		for i := range a.meta.Contacts {
+			c := &a.meta.Contacts[i]
+			if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
+				(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+				c.PersonalMessage = msg
+			}
+		}
+		contactsCopy = append([]Contact(nil), a.meta.Contacts...)
+		roomsCopy = append([]Chatroom(nil), a.meta.Chatrooms...)
+	}
 	cfgCopy := a.config
 	statusCopy := a.status
 	a.mu.Unlock()
 	_ = saveConfigFile(cfgCopy)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+		if len(contactsCopy) > 0 {
+			runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+				"contacts":  contactsCopy,
+				"chatrooms": roomsCopy,
+			})
+		}
 	}
 	if msg == "" {
 		return SendResult{OK: true, Detail: "Personal message cleared", Method: "xmpp"}, nil

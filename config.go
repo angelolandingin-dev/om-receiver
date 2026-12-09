@@ -24,6 +24,7 @@ type AppConfig struct {
 	ChatStyle        string   `json:"chatStyle"`
 	Density          string   `json:"density"`
 	FontSize         int      `json:"fontSize"`
+	UIScale          int      `json:"uiScale"`
 	BubbleRadius     int      `json:"bubbleRadius"`
 	SidebarWidth     int      `json:"sidebarWidth"`
 	MessageMaxWidth  int      `json:"messageMaxWidth"`
@@ -74,6 +75,7 @@ func defaultConfig() AppConfig {
 		ChatStyle:        "bubbles",
 		Density:          "comfortable",
 		FontSize:         14,
+		UIScale:          100,
 		BubbleRadius:     15,
 		SidebarWidth:         292,
 		MessageMaxWidth:      86,
