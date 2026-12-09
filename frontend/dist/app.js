@@ -2842,6 +2842,145 @@
     }
   }
 
+  let forwardState = { msg: null, selected: new Set(), query: "", sending: false };
+
+  function buildForwardCandidates() {
+    const convos = buildConversations();
+    const seen = new Set();
+    const out = [];
+    for (const c of convos) {
+      if (!c.chatKey) continue;
+      const id = `${c.isRoom ? "room" : "dm"}:${c.chatKey.toLowerCase()}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, title: c.title, chatKey: c.chatKey, isRoom: Boolean(c.isRoom), status: c.status || "", sub: c.isRoom ? "Chatroom" : (c.group || normalizeStatusLabel(c.status) || "Direct message") });
+    }
+    for (const ct of state.contacts || []) {
+      const ck = ct.userKey || (ct.serverUserId ? `${ct.serverUserId}@a` : "");
+      if (!ck || !ct.displayName) continue;
+      const id = `dm:${ck.toLowerCase()}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, title: ct.displayName, chatKey: ck, isRoom: false, status: ct.status || "", sub: ct.groupName || normalizeStatusLabel(ct.status) || "Contact" });
+    }
+    for (const rm of state.chatrooms || []) {
+      if (!rm.roomKey || !rm.name) continue;
+      const id = `room:${rm.roomKey.toLowerCase()}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, title: rm.name, chatKey: rm.roomKey, isRoom: true, status: "", sub: "Chatroom" });
+    }
+    return out;
+  }
+
+  function renderForwardList() {
+    const listEl = $("forwardList");
+    if (!listEl) return;
+    const q = forwardState.query.trim().toLowerCase();
+    const items = buildForwardCandidates().filter((it) => !q || it.title.toLowerCase().includes(q) || it.sub.toLowerCase().includes(q));
+    if (!items.length) {
+      listEl.innerHTML = `<div class="empty-inline" style="padding:18px;text-align:center;color:var(--text-3);font-size:12px;">No matching recipients</div>`;
+    } else {
+      listEl.innerHTML = items.map((it) => {
+        const sel = forwardState.selected.has(it.id);
+        const stCls = it.isRoom ? "" : statusClass(it.status);
+        return `
+          <button type="button" class="forward-row ${sel ? "selected" : ""}" data-fwd-id="${esc(it.id)}">
+            <span class="forward-check">${sel ? "✓" : ""}</span>
+            ${it.isRoom ? `<span class="st-dot" style="background:var(--accent)"></span>` : `<span class="st-dot ${stCls}"></span>`}
+            <div class="forward-row-info">
+              <span class="forward-row-name">${esc(it.title)}</span>
+              <span class="forward-row-sub">${esc(it.sub)}</span>
+            </div>
+          </button>`;
+      }).join("");
+    }
+    const n = forwardState.selected.size;
+    if ($("forwardCountLabel")) $("forwardCountLabel").textContent = n ? `${n} recipient${n > 1 ? "s" : ""} selected` : "Select recipients";
+    if ($("confirmForwardBtn")) {
+      $("confirmForwardBtn").disabled = forwardState.sending || n === 0;
+      $("confirmForwardBtn").textContent = forwardState.sending ? "Forwarding…" : (n > 1 ? `Forward (${n})` : "Forward");
+    }
+  }
+
+  function openForwardModal(m) {
+    if (!m || isDeletedMessage(m)) return;
+    forwardState = { msg: m, selected: new Set(), query: "", sending: false };
+    const sender = m.isOutgoing ? (state.status.selfName || state.auth.displayName || "You") : (m.from || m.peerName || "Sender");
+    const body = cleanBody(m);
+    const previewText = (m.isFile || m.filePath)
+      ? `📎 ${m.fileName || "Attachment"}${m.fileDescription ? ` — ${m.fileDescription}` : ""}`
+      : (body || "Message");
+    $("forwardPreview").innerHTML = `<strong>${esc(sender)}</strong><span>${esc(previewText.slice(0, 220))}</span>`;
+    $("forwardSearchInput").value = "";
+    $("forwardNoteInput").value = "";
+    renderForwardList();
+    $("forwardBackdrop").classList.remove("hidden");
+    $("forwardSearchInput").focus();
+  }
+
+  function closeForwardModal() {
+    $("forwardBackdrop").classList.add("hidden");
+    forwardState.msg = null;
+    forwardState.selected.clear();
+  }
+
+  async function executeForward() {
+    const m = forwardState.msg;
+    if (!m || forwardState.sending || forwardState.selected.size === 0) return;
+    const candidates = new Map(buildForwardCandidates().map((c) => [c.id, c]));
+    const targets = [...forwardState.selected].map((id) => candidates.get(id)).filter(Boolean);
+    if (!targets.length) return;
+
+    const note = ($("forwardNoteInput")?.value || "").trim();
+    const sender = m.isOutgoing ? (state.status.selfName || state.auth.displayName || "You") : (m.from || m.peerName || "Sender");
+    const isFile = Boolean(m.filePath);
+    const body = cleanBody(m);
+    const quotedLines = (body || m.fileName || "").split("\n").map((l) => `> ${l}`).join("\n");
+    const fwdText = note
+      ? `> **Forwarded from ${sender}**\n${quotedLines}\n\n${note}`
+      : `> **Forwarded from ${sender}**\n${quotedLines}`;
+
+    forwardState.sending = true;
+    renderForwardList();
+    let okCount = 0;
+    let lastErr = "";
+    for (const t of targets) {
+      try {
+        if (isFile) {
+          const cap = note || m.fileDescription || "";
+          await api().SendMessage({
+            targetName: t.title,
+            targetKey: t.chatKey,
+            targetType: t.isRoom ? "room" : "dm",
+            message: cap,
+            mode: "file",
+            filePath: m.filePath,
+          });
+        } else {
+          await api().SendMessage({
+            targetName: t.title,
+            targetKey: t.chatKey,
+            targetType: t.isRoom ? "room" : "dm",
+            message: fwdText,
+            mode: "chat",
+          });
+        }
+        okCount++;
+      } catch (err) {
+        lastErr = String(err).replace(/^Error:\s*/i, "");
+      }
+    }
+    forwardState.sending = false;
+    if (okCount > 0) {
+      closeForwardModal();
+      showToast(okCount === 1 ? `Forwarded to ${targets[0].title}` : `Forwarded to ${okCount} chats`, "success", 2000);
+    } else {
+      renderForwardList();
+      showToast(lastErr || "Forward failed", "error", 3200);
+    }
+  }
+
   function setNeedAck(on) {
     state.needAck = Boolean(on);
     const btn = $("ackToggleBtn");
@@ -3771,6 +3910,31 @@
       if (e.target === $("updateBackdrop")) $("updateBackdrop").classList.add("hidden");
     };
 
+    $("closeForwardBtn").onclick = closeForwardModal;
+    $("cancelForwardBtn").onclick = closeForwardModal;
+    $("forwardBackdrop").onclick = (e) => {
+      if (e.target === $("forwardBackdrop")) closeForwardModal();
+    };
+    $("forwardSearchInput").oninput = (e) => {
+      forwardState.query = e.target.value;
+      renderForwardList();
+    };
+    $("forwardList").onclick = (e) => {
+      const row = e.target.closest("[data-fwd-id]");
+      if (!row || forwardState.sending) return;
+      const id = row.dataset.fwdId;
+      if (forwardState.selected.has(id)) forwardState.selected.delete(id);
+      else forwardState.selected.add(id);
+      renderForwardList();
+    };
+    $("forwardNoteInput").onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        executeForward();
+      }
+    };
+    $("confirmForwardBtn").onclick = executeForward;
+
     $("openReleaseBtn").onclick = () => {
       const url = (state.update && state.update.releaseUrl) || state.status.repoUrl;
       api()?.OpenExternalURL(url);
@@ -4508,6 +4672,7 @@
           ...(m.messageId ? [{ label: "Add Custom Emote…", action: () => openEmojiPanel("react", msgEl, key) }] : []),
           ...(!m.isOutgoing && !m.isAcknowledged && m.messageId ? [{ label: "Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
           { label: "Quote Reply", action: () => setReplyTarget(m) },
+          { label: "Forward Message…", action: () => openForwardModal(m) },
           { label: "Copy Text", action: () => { navigator.clipboard?.writeText(text || m.fileName || ""); showToast("Copied", "success", 1200); } },
           { label: m.isStarred ? "Unstar Message" : "Star Message", action: async () => {
             const keys = await api().ToggleStar(m.table, m.logId);
@@ -4711,6 +4876,7 @@
         if (!$("mdPreviewBackdrop").classList.contains("hidden")) $("mdPreviewBackdrop").classList.add("hidden");
         if (!$("settingsBackdrop").classList.contains("hidden")) closeSettings(true);
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
+        if (!$("forwardBackdrop").classList.contains("hidden")) closeForwardModal();
       }
     });
 

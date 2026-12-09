@@ -396,10 +396,14 @@ type rawIQ struct {
 	From         string    `xml:"from,attr"`
 	To           string    `xml:"to,attr"`
 	Hash         string    `xml:"hash,attr"`
-	MessageID    string    `xml:"messageid,attr"`
-	FDescription string    `xml:"fdescription,attr"`
-	Ack          string    `xml:"ack,attr"`
-	Offline      string    `xml:"offline,attr"`
+	MessageID         string    `xml:"messageid,attr"`
+	FDescription      string    `xml:"fdescription,attr"`
+	Ack               string    `xml:"ack,attr"`
+	Silent            string    `xml:"silent,attr"`
+	SyncLog           string    `xml:"synclog,attr"`
+	UploadProfile     string    `xml:"uploadprofile,attr"`
+	UploadRoomProfile string    `xml:"uploadroomprofile,attr"`
+	Offline           string    `xml:"offline,attr"`
 	Bind         *rawBind  `xml:"bind"`
 	Query        *rawQuery `xml:"query"`
 	SI           *rawSI    `xml:"si"`
@@ -559,6 +563,15 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		}
 	}
 	if iq.Type == "set" && iq.SI != nil && iq.SI.File != nil && iq.ID != "" {
+		// Ignore Output Messenger internal transfers (log sync, profile/room avatar uploads, silent mode, self-transfers)
+		isInternalSI := iq.Silent == "1" || strings.EqualFold(iq.Silent, "true") ||
+			iq.SyncLog == "1" || strings.EqualFold(iq.SyncLog, "true") ||
+			iq.UploadProfile == "1" || strings.EqualFold(iq.UploadProfile, "true") ||
+			iq.UploadRoomProfile == "1" || strings.EqualFold(iq.UploadRoomProfile, "true") ||
+			(iq.SI.Chatroom != "1" && !strings.Contains(iq.From, "@conference.") && strings.EqualFold(bareJID(iq.From), bareJID(c.myJID)))
+		if isInternalSI {
+			return
+		}
 		sid := strings.TrimSpace(iq.SI.ID)
 		fname := strings.TrimSpace(iq.SI.File.OrgName)
 		if fname == "" {
@@ -1386,12 +1399,9 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	pending, ok := c.incomingFiles[sid]
 	delete(c.incomingFiles, sid)
 	c.incomingMu.Unlock()
-	if !ok {
-		pending = pendingIncomingFile{
-			SID:      sid,
-			FromJID:  iq.From,
-			FileName: "received_" + generateHexID(3) + ".bin",
-		}
+	// Ignore unsolicited/internal bytestreams (no accepted SI offer) or self-originated sync streams
+	if !ok || (!pending.IsRoom && strings.EqualFold(bareJID(pending.FromJID), bareJID(c.myJID))) {
+		return
 	}
 
 	var sock net.Conn

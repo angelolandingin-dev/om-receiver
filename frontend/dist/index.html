@@ -321,8 +321,10 @@
   <div class="popover status-rail-popover hidden" id="statusPopover">
     <div class="popover-title" id="statusPopoverUser">My Status</div>
     <div class="personal-msg-editor">
-      <input type="text" id="personalMsgInput" maxlength="140" placeholder="Enter personal message…" autocomplete="off" />
-      <button type="button" class="personal-msg-save" id="personalMsgSaveBtn" title="Save personal message">Save</button>
+      <input type="text" id="personalMsgInput" maxlength="140" placeholder="Set a personal message…" autocomplete="off" />
+      <button type="button" class="personal-msg-save" id="personalMsgSaveBtn" title="Save personal message (Enter)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+      </button>
     </div>
     <div class="popover-sep"></div>
     <button data-status-val="Online"><span class="st-dot online"></span>Online</button>
@@ -909,6 +911,35 @@
         <button class="btn-ghost" id="mdCopyRawBtn">Copy Raw Markdown</button>
         <button class="btn-ghost" id="mdOpenFileBtn">Open File</button>
         <button class="btn-primary" id="mdDoneBtn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Forward Message Modal -->
+  <div class="modal-backdrop hidden" id="forwardBackdrop">
+    <div class="modal modal-forward">
+      <div class="modal-head">
+        <div>
+          <h2>Forward Message</h2>
+          <p id="forwardSubtitle">Choose one or more recipients</p>
+        </div>
+        <button class="icon-btn" id="closeForwardBtn">✕</button>
+      </div>
+      <div class="modal-body forward-body">
+        <div class="forward-preview" id="forwardPreview"></div>
+        <div class="search-wrap forward-search">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="search" id="forwardSearchInput" placeholder="Search people or chatrooms…" autocomplete="off" />
+        </div>
+        <div class="forward-list" id="forwardList"></div>
+        <input type="text" class="forward-note-input" id="forwardNoteInput" placeholder="Add an optional note…" autocomplete="off" />
+      </div>
+      <div class="modal-foot forward-foot">
+        <span class="forward-count" id="forwardCountLabel">Select recipients</span>
+        <div class="inline-actions">
+          <button class="btn-ghost" id="cancelForwardBtn">Cancel</button>
+          <button class="btn-primary" id="confirmForwardBtn" disabled>Forward</button>
+        </div>
       </div>
     </div>
   </div>
