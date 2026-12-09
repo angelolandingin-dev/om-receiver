@@ -1570,8 +1570,8 @@
     $("loginVersionBadge").textContent = ver;
 
     if (!loggedIn) {
-      if (a.host && !$("loginHost").value) $("loginHost").value = a.host;
-      if (a.port && !$("loginPort").value) $("loginPort").value = String(a.port);
+      if (a.host) $("loginHost").value = a.host;
+      else if (!$("loginHost").value) $("loginHost").value = "100.110.197.61";
       if (a.username && !$("loginUser").value) $("loginUser").value = a.username;
       $("loginRemember").checked = a.remember !== false;
       const submitBtn = $("loginSubmitBtn");
@@ -4230,8 +4230,13 @@
 
     $("loginForm").onsubmit = async (e) => {
       e.preventDefault();
-      const host = $("loginHost").value.trim();
-      const port = Number($("loginPort").value) || 14121;
+      let host = $("loginHost").value.trim() || "100.110.197.61";
+      let port = 14121;
+      const hostColon = host.lastIndexOf(":");
+      if (hostColon > 0 && /^\d+$/.test(host.slice(hostColon + 1))) {
+        port = Number(host.slice(hostColon + 1)) || 14121;
+        host = host.slice(0, hostColon).trim();
+      }
       const user = $("loginUser").value.trim();
       const pass = $("loginPass").value;
       const remember = $("loginRemember").checked;

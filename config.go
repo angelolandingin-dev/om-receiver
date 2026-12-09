@@ -63,7 +63,7 @@ type AppConfig struct {
 
 func defaultConfig() AppConfig {
 	return AppConfig{
-		ServerHost:       "",
+		ServerHost:       "100.110.197.61",
 		ServerPort:       14121,
 		Username:         "",
 		SavedPassword:    "",
