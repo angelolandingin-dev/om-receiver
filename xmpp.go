@@ -1678,6 +1678,40 @@ func (c *XMPPClient) UpdateMyVCard(title, email, phone string, photoJPEG []byte,
 	return nil
 }
 
+func socks5Connect(sock net.Conn, dstHash string) error {
+	_ = sock.SetDeadline(time.Now().Add(30 * time.Second))
+	if _, err := sock.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return err
+	}
+	greetResp := make([]byte, 2)
+	if _, err := io.ReadFull(sock, greetResp); err != nil || greetResp[0] != 0x05 || greetResp[1] != 0x00 {
+		return fmt.Errorf("SOCKS5 auth failed (%v)", err)
+	}
+	req := make([]byte, 0, 7+len(dstHash))
+	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(dstHash)))
+	req = append(req, []byte(dstHash)...)
+	req = append(req, 0x00, 0x00)
+	if _, err := sock.Write(req); err != nil {
+		return err
+	}
+	hdr := make([]byte, 4)
+	if _, err := io.ReadFull(sock, hdr); err != nil || hdr[0] != 0x05 || hdr[1] != 0x00 {
+		return fmt.Errorf("SOCKS5 rejected stream (code=%d, err=%v)", hdr[1], err)
+	}
+	switch hdr[3] {
+	case 0x01:
+		_, _ = io.ReadFull(sock, make([]byte, 6))
+	case 0x03:
+		lb := make([]byte, 1)
+		if _, err := io.ReadFull(sock, lb); err == nil {
+			_, _ = io.ReadFull(sock, make([]byte, int(lb[0])+2))
+		}
+	case 0x04:
+		_, _ = io.ReadFull(sock, make([]byte, 18))
+	}
+	return nil
+}
+
 // UploadProfilePhoto mirrors Output Messenger's SendProfileAsFile SI transfer (uploadprofile='1' silent='1').
 func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 	info, err := os.Stat(filePath)
