@@ -1445,12 +1445,12 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			return SendResult{OK: false, Detail: "File not found: " + statErr.Error()}, statErr
 		}
 		caption := strings.TrimSpace(req.Message)
-		msgID, err := client.SendFile(toJID, clean, caption, isRoom)
+		msgID, err := client.SendFile(toJID, clean, caption, isRoom, req.NeedAck)
 		if err != nil {
-			a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), "", isRoom, selfName, "failed", caption)
+			a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), "", isRoom, selfName, "failed", caption, req.NeedAck)
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
-		a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), msgID, isRoom, selfName, "file sent", caption)
+		a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), msgID, isRoom, selfName, "file sent", caption, req.NeedAck)
 		return SendResult{OK: true, Detail: "Sent " + filepath.Base(clean), Method: "xmpp-bytestreams"}, nil
 	}
 
@@ -1517,7 +1517,7 @@ func formatByteSize(n int64) string {
 	}
 }
 
-func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64, msgID string, isRoom bool, selfName string, fileMode string, caption string) {
+func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64, msgID string, isRoom bool, selfName string, fileMode string, caption string, needAck bool) {
 	now := time.Now()
 	failed := strings.EqualFold(strings.TrimSpace(fileMode), "failed")
 	msg := Message{
@@ -1538,6 +1538,7 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 		FileSize:          formatByteSize(size),
 		FileMode:          fileMode,
 		FileDescription:   strings.TrimSpace(caption),
+		IsAcknowledgement: needAck,
 		MessageID:         msgID,
 		IsServerDelivered: !failed,
 	}

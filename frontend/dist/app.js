@@ -10,6 +10,8 @@
     check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
     reply: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>`,
     star: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    ack: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
+    clock: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
     smile: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>`,
     megaphone: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 13v-2z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>`,
     mail: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
@@ -2388,26 +2390,27 @@
           .join("")}</div>`
       : "";
 
-    // Status pills (priority, ack, polls, star)
+    // Status pills (priority, polls, star) + dedicated Ack footer strip
     const pills = [];
     if (m.priority && m.priority !== "0" && m.priority.toLowerCase() !== "normal") {
       pills.push(`<span class="mini-pill">Priority: ${esc(m.priority)}</span>`);
     }
+    let ackFooterHtml = "";
     if (m.isAcknowledgement || m.acknowledgedUsers) {
       const ackList = parseAckUsers(m.acknowledgedUsers);
       const selfName = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
       const selfAcked = !m.isOutgoing && (m.isAcknowledged || ackList.some((a) => a.name.toLowerCase() === selfName));
       if (!m.isOutgoing && m.isAcknowledgement && !selfAcked && m.messageId) {
-        pills.push(`<button type="button" class="ack-action-btn" data-ack-key="${esc(freshKey)}" title="Send acknowledgement">✓ Acknowledge</button>`);
+        ackFooterHtml = `<div class="ack-footer"><button type="button" class="ack-action-btn" data-ack-key="${esc(freshKey)}" title="Send acknowledgement">${ICONS.ack}<span>Acknowledge</span></button></div>`;
       } else if (ackList.length) {
         const names = ackList.map((a) => a.name);
-        const summary = names.length === 1 ? `✓ Acknowledged by ${names[0]}` : `✓ Acknowledged by ${names[0]} +${names.length - 1}`;
+        const extra = names.length > 1 ? ` <span class="ack-extra">+${names.length - 1}</span>` : "";
         const tip = ackList.map((a) => (a.time ? `${a.name} (${a.time})` : a.name)).join("\n");
-        pills.push(`<span class="mini-pill ack" title="${esc(tip)}">${esc(summary)}</span>`);
+        ackFooterHtml = `<div class="ack-footer ack-done" title="${esc(tip)}"><span class="ack-icon">${ICONS.ack}</span><span class="ack-label">Acknowledged by <strong>${esc(names[0])}</strong>${extra}</span></div>`;
       } else if (m.isAcknowledged) {
-        pills.push(`<span class="mini-pill ack">✓ Acknowledged</span>`);
+        ackFooterHtml = `<div class="ack-footer ack-done"><span class="ack-icon">${ICONS.ack}</span><span class="ack-label">Acknowledged</span></div>`;
       } else {
-        pills.push(`<span class="mini-pill ack-pending">⏳ Awaiting acknowledgement</span>`);
+        ackFooterHtml = `<div class="ack-footer ack-pending"><span class="ack-icon">${ICONS.clock}</span><span class="ack-label">Awaiting acknowledgement</span></div>`;
       }
     }
     if (m.votedUsers) {
@@ -2435,12 +2438,17 @@
               ${bodyHtml}
               ${isDeleted ? "" : fileHtml}
               ${isDeleted ? "" : pillsRow}
+              ${isDeleted ? "" : ackFooterHtml}
             </div>
             ${isDeleted ? "" : `<div class="msg-actions">
               ${sameSender ? `<span class="hover-time">${esc(clock)}</span>` : ""}
               ${m.messageId ? `<button class="mini-action" data-react-open="${esc(freshKey)}" title="Add reaction">${ICONS.smile}</button>` : ""}
               <button class="mini-action" data-reply-key="${esc(freshKey)}" title="Quote reply">${ICONS.reply}</button>
-              <button class="mini-action ${m.isStarred ? "starred" : ""}" data-star-tbl="${esc(m.table)}" data-star-id="${m.logId}" title="Star message">${ICONS.star}</button>
+              ${!m.isOutgoing && m.messageId
+                ? (m.isAcknowledged
+                    ? `<button class="mini-action acked" disabled title="Acknowledged">${ICONS.ack}</button>`
+                    : `<button class="mini-action" data-ack-key="${esc(freshKey)}" title="Acknowledge message">${ICONS.ack}</button>`)
+                : ""}
               ${!displayText && !(m.fileDescription && m.fileDescription.trim()) && m.filePath
                 ? `<button class="mini-action" data-copy-file="${esc(m.filePath)}" data-copy-fallback="${esc(m.fileName || "")}" title="Copy file">${ICONS.copy}</button>`
                 : `<button class="mini-action" data-copy="${esc(displayText || m.fileDescription || text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
@@ -2868,7 +2876,7 @@
         mode,
         filePath,
         statusText,
-        needAck: mode === "chat" && Boolean(state.needAck),
+        needAck: (mode === "chat" || mode === "file") && Boolean(state.needAck),
       });
       if (mode === "chat") {
         $("composerInput").value = "";
@@ -4065,6 +4073,7 @@
         } else if (text) {
           await executeSend("chat", text);
         }
+        setNeedAck(false);
         return;
       }
       await executeSend("chat");
@@ -4459,7 +4468,7 @@
         const text = cleanBody(m);
         const items = [
           ...(m.messageId ? [{ label: "Add Custom Emote…", action: () => openEmojiPanel("react", msgEl, key) }] : []),
-          ...(!m.isOutgoing && !m.isAcknowledged && m.messageId ? [{ label: "✓ Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
+          ...(!m.isOutgoing && !m.isAcknowledged && m.messageId ? [{ label: "Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
           { label: "Quote Reply", action: () => setReplyTarget(m) },
           { label: "Copy Text", action: () => { navigator.clipboard?.writeText(text || m.fileName || ""); showToast("Copied", "success", 1200); } },
           { label: m.isStarred ? "Unstar Message" : "Star Message", action: async () => {
