@@ -3739,7 +3739,7 @@
       $("popoverEditProfileBtn").onclick = (e) => {
         e.stopPropagation();
         $("statusPopover").classList.add("hidden");
-        openSettings("advanced");
+        openSettings("account");
       };
     }
 
