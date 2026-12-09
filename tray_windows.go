@@ -176,11 +176,6 @@ var (
 	modShell32                  = syscall.NewLazyDLL("shell32.dll")
 	modKernel32                 = syscall.NewLazyDLL("kernel32.dll")
 	modAdvapi32                 = syscall.NewLazyDLL("advapi32.dll")
-	modOle32                    = syscall.NewLazyDLL("ole32.dll")
-	procCoInitializeEx          = modOle32.NewProc("CoInitializeEx")
-	procCoUninitialize          = modOle32.NewProc("CoUninitialize")
-	procCoCreateInstance        = modOle32.NewProc("CoCreateInstance")
-	procGetForegroundWindow     = modUser32.NewProc("GetForegroundWindow")
 	procRegOpenKeyExW           = modAdvapi32.NewProc("RegOpenKeyExW")
 	procRegSetValueExW          = modAdvapi32.NewProc("RegSetValueExW")
 	procRegDeleteValueW         = modAdvapi32.NewProc("RegDeleteValueW")
@@ -1103,10 +1098,14 @@ func createDynamicHIcon(desired int, theme, accentHex string) uintptr {
 	return createHIcon(desired)
 }
 
-// InitWindowsAppIdentity intentionally leaves Windows' default process AUMID intact
-// so pinned taskbar shortcuts (especially on Windows 10 vertical/standard taskbars)
-// group cleanly with the running Outpost window instead of spawning a duplicate icon.
-func InitWindowsAppIdentity() {}
+// InitWindowsAppIdentity sets an explicit AppUserModelID before the window is created
+// so Windows 11 stops binding the running taskbar button to the static Start Menu .lnk icon
+// and honors live WM_SETICON / GCLP_HICON updates immediately in-place without jumping.
+func InitWindowsAppIdentity() {
+	if p, err := syscall.UTF16PtrFromString("Outpost.Desktop.Client"); err == nil {
+		procSetCurrentProcessAUMID.Call(uintptr(unsafe.Pointer(p)))
+	}
+}
 
 func buildDynamicICO(theme, accentHex string) []byte {
 	sizes := []int{16, 20, 24, 32, 40, 48, 64, 256}
@@ -1286,7 +1285,6 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 			procSetClassLongPtrW.Call(hwnd, ^uintptr(33), hSm) // GCLP_HICONSM = -34
 		}
 		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
-		go refreshTaskbarButton(hwnd)
 	}
 
 	if tm == nil {
@@ -1326,81 +1324,6 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 	}
 	if oldSm != 0 && oldSm != hSm {
 		procDestroyIcon.Call(oldSm)
-	}
-}
-
-type comGUID struct {
-	Data1 uint32
-	Data2 uint16
-	Data3 uint16
-	Data4 [8]byte
-}
-
-type iTaskbarListVtbl struct {
-	QueryInterface uintptr
-	AddRef         uintptr
-	Release        uintptr
-	HrInit         uintptr
-	AddTab         uintptr
-	DeleteTab      uintptr
-	ActivateTab    uintptr
-	SetActiveAlt   uintptr
-}
-
-type iTaskbarList struct {
-	lpVtbl *iTaskbarListVtbl
-}
-
-var taskbarRefreshMu sync.Mutex
-
-// refreshTaskbarButton forces Explorer to recreate the taskbar button for a visible window
-// without hiding the window, so Windows 11 re-queries WM_GETICON / GCLP_HICON live while
-// keeping default AUMID pinned-shortcut grouping intact.
-func refreshTaskbarButton(hwnd uintptr) {
-	if hwnd == 0 {
-		return
-	}
-	vis, _, _ := procIsWindowVisible.Call(hwnd)
-	if vis == 0 {
-		return
-	}
-	taskbarRefreshMu.Lock()
-	defer taskbarRefreshMu.Unlock()
-
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	// COINIT_APARTMENTTHREADED = 0x2
-	hr, _, _ := procCoInitializeEx.Call(0, 0x2)
-	if int32(hr) >= 0 {
-		defer procCoUninitialize.Call()
-	}
-
-	clsid := comGUID{0x56FDF344, 0xFD6D, 0x11D0, [8]byte{0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90}}
-	iid := comGUID{0x56FDF342, 0xFD6D, 0x11D0, [8]byte{0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90}}
-	var tb *iTaskbarList
-	// CLSCTX_INPROC_SERVER = 0x1
-	hr, _, _ = procCoCreateInstance.Call(
-		uintptr(unsafe.Pointer(&clsid)),
-		0,
-		1,
-		uintptr(unsafe.Pointer(&iid)),
-		uintptr(unsafe.Pointer(&tb)),
-	)
-	if int32(hr) < 0 || tb == nil || tb.lpVtbl == nil {
-		return
-	}
-	defer syscall.SyscallN(tb.lpVtbl.Release, uintptr(unsafe.Pointer(tb)))
-
-	hr, _, _ = syscall.SyscallN(tb.lpVtbl.HrInit, uintptr(unsafe.Pointer(tb)))
-	if int32(hr) < 0 {
-		return
-	}
-	fg, _, _ := procGetForegroundWindow.Call()
-	syscall.SyscallN(tb.lpVtbl.DeleteTab, uintptr(unsafe.Pointer(tb)), hwnd)
-	syscall.SyscallN(tb.lpVtbl.AddTab, uintptr(unsafe.Pointer(tb)), hwnd)
-	if fg == hwnd {
-		syscall.SyscallN(tb.lpVtbl.ActivateTab, uintptr(unsafe.Pointer(tb)), hwnd)
 	}
 }
 
