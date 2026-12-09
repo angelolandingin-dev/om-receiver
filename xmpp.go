@@ -93,6 +93,9 @@ type XMPPClient struct {
 
 	incomingMu    sync.Mutex
 	incomingFiles map[string]pendingIncomingFile
+
+	peerResMu     sync.RWMutex
+	peerResources map[string]string
 }
 
 type pendingIncomingFile struct {
@@ -185,6 +188,7 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 		cb:            cb,
 		iqWaiters:     make(map[string]chan rawIQ),
 		incomingFiles: make(map[string]pendingIncomingFile),
+		peerResources: make(map[string]string),
 	}
 
 	if err := c.handshake(user, creds.Password); err != nil {
@@ -595,8 +599,19 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 	}
 }
 
+func (c *XMPPClient) getPeerFullJID(jid string) string {
+	bare := strings.ToLower(bareJID(strings.TrimSpace(jid)))
+	if bare == "" {
+		return ""
+	}
+	c.peerResMu.RLock()
+	full := c.peerResources[bare]
+	c.peerResMu.RUnlock()
+	return full
+}
+
 func (c *XMPPClient) handlePresence(p rawPresence) {
-	if p.From == "" || c.cb.OnPresence == nil {
+	if p.From == "" {
 		return
 	}
 	status := "Online"
@@ -620,6 +635,21 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 		case "mobile":
 			status = "Mobile"
 		}
+	}
+	bare := strings.ToLower(bareJID(p.From))
+	if bare != "" && strings.Contains(p.From, "/") {
+		c.peerResMu.Lock()
+		if status == "Offline" {
+			if strings.EqualFold(c.peerResources[bare], strings.TrimSpace(p.From)) {
+				delete(c.peerResources, bare)
+			}
+		} else {
+			c.peerResources[bare] = strings.TrimSpace(p.From)
+		}
+		c.peerResMu.Unlock()
+	}
+	if c.cb.OnPresence == nil {
+		return
 	}
 	c.cb.OnPresence(XMPPPresenceEvent{
 		FromJID:    bareJID(p.From),
@@ -1052,6 +1082,15 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 	msgID := generateMessageID()
 	sid := "ft_" + generateHexID(8)
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+
+	// Output Messenger routes SI <iq> offers to full JIDs (prefer live <presence> resource, fallback to /om)
+	if !isRoom && !strings.Contains(toJID, "/") {
+		if full := c.getPeerFullJID(toJID); full != "" {
+			toJID = full
+		} else {
+			toJID = toJID + "/om"
+		}
+	}
 
 	extraIQ := ""
 	extraSI := ""
