@@ -704,6 +704,23 @@ func (a *App) handleXMPPRoster(items []Contact) {
 		}
 	}
 	a.meta.Contacts = merged
+	// Sync self personal message from server roster if not yet set locally
+	statusChanged := false
+	myBare := bareJID(a.auth.MyJID)
+	selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
+	if strings.TrimSpace(a.status.PersonalMessage) == "" {
+		for _, c := range merged {
+			if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
+				(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+				if pm := strings.TrimSpace(c.PersonalMessage); pm != "" {
+					a.status.PersonalMessage = pm
+					statusChanged = true
+				}
+				break
+			}
+		}
+	}
+	statusCopy := a.status
 	contactsCopy := append([]Contact{}, a.meta.Contacts...)
 	roomsCopy := append([]Chatroom{}, a.meta.Chatrooms...)
 	a.mu.Unlock()
@@ -713,6 +730,9 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			"contacts":  contactsCopy,
 			"chatrooms": roomsCopy,
 		})
+		if statusChanged {
+			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+		}
 	}
 }
 

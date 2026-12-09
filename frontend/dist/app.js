@@ -1024,8 +1024,11 @@
       for (const v of bgVars) root.style.removeProperty(v);
     }
     root.style.setProperty("--font-size", (cfg.fontSize || 14) + "px");
-    const uiScale = Number(cfg.uiScale || 100);
-    root.style.zoom = uiScale && uiScale !== 100 ? String(uiScale / 100) : "";
+    const uiScale = Math.max(85, Math.min(120, Number(cfg.uiScale || 100)));
+    const z = uiScale / 100;
+    root.style.zoom = uiScale !== 100 ? String(z) : "";
+    root.style.width = uiScale !== 100 ? `calc(100vw / ${z})` : "";
+    root.style.height = uiScale !== 100 ? `calc(100vh / ${z})` : "";
     root.style.setProperty("--font-family", FONT_STACKS[cfg.fontFamily] || FONT_STACKS.system);
     root.style.setProperty("--bubble-radius", (cfg.bubbleRadius || 15) + "px");
     root.style.setProperty("--sidebar-width", (cfg.sidebarWidth || 292) + "px");
@@ -1352,7 +1355,12 @@
     $("statusPopoverUser").textContent = `${meName} · ${normalizeStatusLabel(s.myStatus || "Online")}`;
     const mySc = statusClass(s.myStatus || "Online");
     $("myStatusDot").className = `avatar-presence ${mySc}`;
-    const pmNote = (s.personalMessage || "").trim();
+    const selfContact = (state.contacts || []).find((c) => {
+      const ck = (c.userKey || "").toLowerCase().split("/")[0];
+      const myJ = (state.auth?.myJid || "").toLowerCase().split("/")[0];
+      return (myJ && ck === myJ) || (meName && (c.displayName || "").toLowerCase() === meName.toLowerCase());
+    });
+    const pmNote = (s.personalMessage || (selfContact && selfContact.personalMessage) || "").trim();
     $("myStatusBtn").title = pmNote
       ? `${meName} (${normalizeStatusLabel(s.myStatus || "Online")}) — "${pmNote}"`
       : `${meName} (${normalizeStatusLabel(s.myStatus || "Online")}) — Click to change status`;
@@ -3659,7 +3667,13 @@
       const opening = pop.classList.contains("hidden");
       pop.classList.toggle("hidden");
       if (opening && $("personalMsgInput")) {
-        $("personalMsgInput").value = (state.status.personalMessage || "").trim();
+        const meName = state.status.selfName || state.auth.displayName || state.auth.username || "";
+        const selfContact = (state.contacts || []).find((c) => {
+          const ck = (c.userKey || "").toLowerCase().split("/")[0];
+          const myJ = (state.auth?.myJid || "").toLowerCase().split("/")[0];
+          return (myJ && ck === myJ) || (meName && (c.displayName || "").toLowerCase() === meName.toLowerCase());
+        });
+        $("personalMsgInput").value = (state.status.personalMessage || (selfContact && selfContact.personalMessage) || "").trim();
       }
     };
 
@@ -4854,6 +4868,13 @@
         e.preventDefault();
         if ($("paletteBackdrop").classList.contains("hidden")) openPalette();
         else closePalette();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "0") {
+        e.preventDefault();
+        state.config.uiScale = 100;
+        if (state.draftConfig) state.draftConfig.uiScale = 100;
+        applyAppearance(state.config);
+        api()?.SaveConfig?.(state.config).catch(() => {});
+        showToast("UI scale reset to 100%", "success", 1500);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         if (state.auth.authenticated && state.activeConvo) {
           e.preventDefault();
