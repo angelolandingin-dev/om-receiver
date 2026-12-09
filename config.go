@@ -15,6 +15,7 @@ type AppConfig struct {
 	ProfileDir       string   `json:"profileDir"`
 	Theme            string   `json:"theme"`
 	Accent           string   `json:"accent"`
+	BgColor          string   `json:"bgColor"`
 	OutgoingColor    string   `json:"outgoingColor"`
 	ChatPattern      string   `json:"chatPattern"`
 	ChatWallpaper    string   `json:"chatWallpaper"`
@@ -63,6 +64,7 @@ func defaultConfig() AppConfig {
 		ProfileDir:       "",
 		Theme:            "obsidian",
 		Accent:           "#638cff",
+		BgColor:          "",
 		OutgoingColor:    "",
 		ChatPattern:      "none",
 		ChatWallpaper:    "",

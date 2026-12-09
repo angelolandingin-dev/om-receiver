@@ -243,6 +243,10 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 				sets = append(sets, `"file_mode" = ?`)
 				vals = append(vals, msg.FileMode)
 			}
+			if avail["file_description"] && msg.FileDescription != "" {
+				sets = append(sets, `"file_description" = ?`)
+				vals = append(vals, msg.FileDescription)
+			}
 			if len(sets) > 0 {
 				vals = append(vals, msgID)
 				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, table, strings.Join(sets, ", ")), vals...)
@@ -285,6 +289,7 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 		{"file_path", msg.FilePath},
 		{"file_size", msg.FileSize},
 		{"file_mode", fileMode},
+		{"file_description", msg.FileDescription},
 		{"is_delivered", boolToInt(msg.IsDelivered)},
 		{"is_server_delivered", boolToInt(msg.IsServerDelivered)},
 		{"seen_date", seen},

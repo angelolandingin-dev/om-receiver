@@ -2158,6 +2158,10 @@ html[data-style="thread"] .msg-group:hover {
   background: color-mix(in srgb, var(--red) 6%, var(--bg-surface));
 }
 
+.file-caption {
+  margin-top: 7px;
+}
+
 .attach-status.failed,
 .insp-file-status.failed {
   color: var(--red);

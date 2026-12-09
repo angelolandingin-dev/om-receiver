@@ -76,6 +76,7 @@ type App struct {
 	sentReadIDs     map[string]bool
 	lastPassword    string
 	reconnecting    bool
+	lastNotifConvo  string
 }
 
 func detectLastServerHost() string {
@@ -239,10 +240,12 @@ func (a *App) ShowWindow() {
 	if a.ctx == nil {
 		return
 	}
-	a.mu.RLock()
+	a.mu.Lock()
 	wasMax := a.wasMaximized
 	tray := a.tray
-	a.mu.RUnlock()
+	notifConvo := a.lastNotifConvo
+	a.lastNotifConvo = ""
+	a.mu.Unlock()
 	if tray != nil {
 		tray.DismissToast()
 	}
@@ -255,6 +258,9 @@ func (a *App) ShowWindow() {
 		runtime.WindowMaximise(a.ctx)
 	}
 	BringAppWindowToFront("Outpost")
+	if notifConvo != "" {
+		runtime.EventsEmit(a.ctx, "om:open-convo", notifConvo)
+	}
 }
 
 func (a *App) prepareForUpdateExit() {
@@ -1565,14 +1571,17 @@ func (a *App) DismissNotification() {
 	}
 }
 
-func (a *App) NotifyUser(title, body string, urgent bool) {
-	a.mu.RLock()
+func (a *App) NotifyUser(title, body string, urgent bool, convoKey string) {
+	a.mu.Lock()
 	tray := a.tray
 	enabled := a.config.DesktopNotifications
 	compact := !a.config.NotificationPreview
 	dnd := a.config.DoNotDisturb
 	flash := a.config.FlashTaskbar
-	a.mu.RUnlock()
+	if convoKey != "" {
+		a.lastNotifConvo = convoKey
+	}
+	a.mu.Unlock()
 	if dnd || (!enabled && !urgent) {
 		return
 	}

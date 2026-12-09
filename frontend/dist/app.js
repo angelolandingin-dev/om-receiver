@@ -107,6 +107,7 @@
       profileDir: "",
       theme: "obsidian",
       accent: "#638cff",
+      bgColor: "",
       outgoingColor: "",
       chatPattern: "none",
       chatWallpaper: "",
@@ -264,90 +265,14 @@
       ? (text || (urgent ? "Sent you an urgent Buzz!" : "New message"))
       : "";
 
-    // Smart non-redundant routing:
-    // - Background/minimized/tray: sticky native Win32 desktop toast + taskbar flash ONLY
-    // - Focused on another chat (or urgent Buzz): auto-dismissing in-app card ONLY
-    // - Focused on the exact same chat (normal message): no toast needed
-    if (!isFocused) {
-      api()?.NotifyUser(title, body, urgent);
-      return;
-    }
-
+    // Unified notification routing:
+    // Always use the bottom sticky Windows desktop toast when unfocused OR viewing a different chat.
+    // Suppress completely when focused on the exact same conversation (unless urgent Buzz).
     const normKey = String(convoKey || "").trim().toLowerCase();
     const activeKey = String(state.activeConvo || "").trim().toLowerCase();
-    if (!urgent && normKey && activeKey && normKey === activeKey) return;
+    if (isFocused && !urgent && normKey && activeKey && normKey === activeKey) return;
 
-    const stack = $("notifStack");
-    if (!stack) return;
-
-    // Collapse/refresh existing in-app card for the same conversation instead of stacking duplicates
-    let existingCount = 1;
-    if (normKey) {
-      for (const child of Array.from(stack.children)) {
-        if (child.dataset.notifConvo === normKey) {
-          existingCount = (parseInt(child.dataset.notifCount || "1", 10) || 1) + 1;
-          clearTimeout(child._ttlTimer);
-          child.remove();
-        }
-      }
-    }
-
-    while (stack.children.length >= 3) {
-      const oldest = stack.firstElementChild;
-      if (oldest) {
-        clearTimeout(oldest._ttlTimer);
-        oldest.remove();
-      }
-    }
-
-    const [fg, bg] = hashColor(showFull ? sender : "Outpost");
-    const card = document.createElement("div");
-    card.className = `notif-card${urgent ? " urgent" : ""}${!showFull ? " compact" : ""}`;
-    if (normKey) card.dataset.notifConvo = normKey;
-    card.dataset.notifCount = String(existingCount);
-    if (!showFull) {
-      const compactLabel = urgent
-        ? "⚡ Outpost · Buzz"
-        : existingCount > 1
-          ? `Outpost · ${existingCount} new messages`
-          : "Outpost · New message";
-      card.innerHTML = `
-        <div class="avatar" style="color:${fg};background:${bg};width:24px;height:24px;font-size:10px;">OP</div>
-        <div class="notif-title" style="flex:1;font-size:12px;">${compactLabel}</div>
-        <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
-      `;
-    } else {
-      const displayTitle = existingCount > 1 && !urgent ? `${title} (${existingCount})` : title;
-      card.innerHTML = `
-        <div class="avatar" style="color:${fg};background:${bg};width:34px;height:34px;">${avatarInner(sender, false)}</div>
-        <div class="notif-body">
-          <div class="notif-title">${esc(displayTitle)}</div>
-          <div class="notif-text">${esc(body)}</div>
-        </div>
-        <button class="notif-close" title="Dismiss" aria-label="Dismiss">✕</button>
-      `;
-    }
-    const ttlMs = urgent ? 7000 : 4500;
-    const armTTL = () => {
-      clearTimeout(card._ttlTimer);
-      card._ttlTimer = setTimeout(() => card.remove(), ttlMs);
-    };
-    card.onmouseenter = () => clearTimeout(card._ttlTimer);
-    card.onmouseleave = () => armTTL();
-    card.querySelector(".notif-close").onclick = (e) => {
-      e.stopPropagation();
-      clearTimeout(card._ttlTimer);
-      card.remove();
-    };
-    card.onclick = () => {
-      clearTimeout(card._ttlTimer);
-      if (convoKey) {
-        selectConversation(convoKey);
-      }
-      card.remove();
-    };
-    stack.appendChild(card);
-    armTTL();
+    api()?.NotifyUser(title, body, urgent, convoKey || "");
   }
 
   function sendReadReceiptsForConvo(key) {
@@ -1038,6 +963,51 @@
     root.setAttribute("data-avatars", cfg.showAvatars === false ? "false" : "true");
 
     root.style.setProperty("--accent", cfg.accent || "#638cff");
+    const bgVars = [
+      "--bg-app", "--bg-rail", "--bg-sidebar", "--bg-canvas", "--bg-surface",
+      "--bg-elevated", "--bg-hover", "--bg-input", "--border", "--border-strong",
+      "--text-1", "--text-2", "--text-3", "--bubble-in"
+    ];
+    const customBg = String(cfg.bgColor || "").trim();
+    if (/^#[0-9a-f]{6}$/i.test(customBg)) {
+      const r = parseInt(customBg.slice(1, 3), 16);
+      const g = parseInt(customBg.slice(3, 5), 16);
+      const b = parseInt(customBg.slice(5, 7), 16);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const isLight = lum >= 138;
+      root.style.setProperty("--bg-canvas", customBg);
+      if (isLight) {
+        root.style.setProperty("--bg-app", `color-mix(in srgb, ${customBg} 94%, #000)`);
+        root.style.setProperty("--bg-rail", `color-mix(in srgb, ${customBg} 90%, #000)`);
+        root.style.setProperty("--bg-sidebar", `color-mix(in srgb, ${customBg} 96%, #000)`);
+        root.style.setProperty("--bg-surface", `color-mix(in srgb, ${customBg} 60%, #fff)`);
+        root.style.setProperty("--bg-elevated", "#ffffff");
+        root.style.setProperty("--bg-hover", `color-mix(in srgb, ${customBg} 92%, #000)`);
+        root.style.setProperty("--bg-input", `color-mix(in srgb, ${customBg} 70%, #fff)`);
+        root.style.setProperty("--border", "rgba(15, 23, 42, 0.10)");
+        root.style.setProperty("--border-strong", "rgba(15, 23, 42, 0.18)");
+        root.style.setProperty("--text-1", "#0f172a");
+        root.style.setProperty("--text-2", "#475569");
+        root.style.setProperty("--text-3", "#64748b");
+        root.style.setProperty("--bubble-in", `color-mix(in srgb, ${customBg} 55%, #fff)`);
+      } else {
+        root.style.setProperty("--bg-app", `color-mix(in srgb, ${customBg} 86%, #000)`);
+        root.style.setProperty("--bg-rail", `color-mix(in srgb, ${customBg} 78%, #000)`);
+        root.style.setProperty("--bg-sidebar", `color-mix(in srgb, ${customBg} 92%, #000)`);
+        root.style.setProperty("--bg-surface", `color-mix(in srgb, ${customBg} 90%, #fff)`);
+        root.style.setProperty("--bg-elevated", `color-mix(in srgb, ${customBg} 84%, #fff)`);
+        root.style.setProperty("--bg-hover", `color-mix(in srgb, ${customBg} 88%, #fff)`);
+        root.style.setProperty("--bg-input", `color-mix(in srgb, ${customBg} 93%, #fff)`);
+        root.style.setProperty("--border", "rgba(255, 255, 255, 0.08)");
+        root.style.setProperty("--border-strong", "rgba(255, 255, 255, 0.14)");
+        root.style.setProperty("--text-1", "#eef2f7");
+        root.style.setProperty("--text-2", "#a3b0c4");
+        root.style.setProperty("--text-3", "#6f7d94");
+        root.style.setProperty("--bubble-in", `color-mix(in srgb, ${customBg} 88%, #fff)`);
+      }
+    } else {
+      for (const v of bgVars) root.style.removeProperty(v);
+    }
     root.style.setProperty("--font-size", (cfg.fontSize || 14) + "px");
     root.style.setProperty("--font-family", FONT_STACKS[cfg.fontFamily] || FONT_STACKS.system);
     root.style.setProperty("--bubble-radius", (cfg.bubbleRadius || 15) + "px");
@@ -2385,6 +2355,10 @@
             <div class="md-file-body md-body">Loading preview…</div>
           </div>`;
       }
+      const fileDesc = String(m.fileDescription || "").trim();
+      if (fileDesc && fileDesc !== displayText.trim()) {
+        fileHtml += `<div class="msg-text md-body file-caption">${formatBody(fileDesc)}</div>`;
+      }
     }
 
     // Parsed emoji reaction chips (clickable to add/toggle/remove)
@@ -2442,9 +2416,9 @@
               ${m.messageId ? `<button class="mini-action" data-react-open="${esc(freshKey)}" title="Add reaction">${ICONS.smile}</button>` : ""}
               <button class="mini-action" data-reply-key="${esc(freshKey)}" title="Quote reply">${ICONS.reply}</button>
               <button class="mini-action ${m.isStarred ? "starred" : ""}" data-star-tbl="${esc(m.table)}" data-star-id="${m.logId}" title="Star message">${ICONS.star}</button>
-              ${!displayText && m.filePath
+              ${!displayText && !(m.fileDescription && m.fileDescription.trim()) && m.filePath
                 ? `<button class="mini-action" data-copy-file="${esc(m.filePath)}" data-copy-fallback="${esc(m.fileName || "")}" title="Copy file">${ICONS.copy}</button>`
-                : `<button class="mini-action" data-copy="${esc(text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
+                : `<button class="mini-action" data-copy="${esc(displayText || m.fileDescription || text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
             </div>
           </div>
           ${reactionsHtml}
@@ -3249,6 +3223,12 @@
     const acc = cfg.accent || "#638cff";
     $("accentInput").value = acc;
     if ($("accentHexLabel")) $("accentHexLabel").textContent = acc.toLowerCase();
+    const bgCol = (cfg.bgColor || "").trim().toLowerCase();
+    document.querySelectorAll("#bgSwatches button").forEach((b) =>
+      b.classList.toggle("active", (b.dataset.bg || "").toLowerCase() === bgCol)
+    );
+    if ($("bgColorInput")) $("bgColorInput").value = /^#[0-9a-f]{6}$/i.test(bgCol) ? bgCol : "#0f1117";
+    if ($("bgHexLabel")) $("bgHexLabel").textContent = bgCol || "Auto";
     $("outgoingColorInput").value = cfg.outgoingColor || acc;
     $("fontSizeRange").value = String(cfg.fontSize || 14);
     $("fontSizeVal").textContent = (cfg.fontSize || 14) + "px";
@@ -3555,6 +3535,14 @@
     $("lightboxBackdrop").onclick = (e) => {
       if (e.target === $("lightboxBackdrop")) $("lightboxBackdrop").classList.add("hidden");
     };
+    if ($("lightboxCopyBtn")) {
+      $("lightboxCopyBtn").onclick = () => {
+        if (!state.lightboxPath) return;
+        api()?.CopyFileToClipboard(state.lightboxPath)
+          .then(() => showToast("Image copied to clipboard", "success", 1600))
+          .catch((err) => showToast(String(err), "error", 2800));
+      };
+    }
     $("lightboxOpenBtn").onclick = () => {
       if (state.lightboxPath) api()?.OpenFile(state.lightboxPath).catch(() => {});
     };
@@ -4273,6 +4261,32 @@
     document.addEventListener("contextmenu", (e) => {
       if (!$("loginScreen").classList.contains("hidden")) return;
 
+      // 0. Image preview modal (lightbox) & media grid right-click
+      if (e.target.closest("#lightboxImg, .lightbox-stage") && state.lightboxPath) {
+        e.preventDefault();
+        const fp = state.lightboxPath;
+        showContextMenu(e.clientX, e.clientY, [
+          { label: "Copy Image", action: () => api()?.CopyFileToClipboard(fp).then(() => showToast("Image copied to clipboard", "success", 1500)).catch((err) => showToast(String(err), "error", 2800)) },
+          { label: "Open Externally", action: () => api()?.OpenFile(fp).catch((err) => showToast(String(err), "error", 2800)) },
+          { label: "Show in Folder", action: () => api()?.OpenFileLocation(fp).catch((err) => showToast(String(err), "error", 2800)) },
+        ]);
+        return;
+      }
+      const mediaTile = e.target.closest("[data-insp-img]");
+      if (mediaTile) {
+        e.preventDefault();
+        const fp = mediaTile.dataset.inspImg || "";
+        const fname = mediaTile.dataset.inspImgName || "Image";
+        if (!fp) return;
+        showContextMenu(e.clientX, e.clientY, [
+          { label: "Preview Image", action: () => openLightbox(fp, fname) },
+          { label: "Copy Image", action: () => api()?.CopyFileToClipboard(fp).then(() => showToast("Image copied to clipboard", "success", 1500)).catch((err) => showToast(String(err), "error", 2800)) },
+          { label: "Open Externally", action: () => api()?.OpenFile(fp).catch((err) => showToast(String(err), "error", 2800)) },
+          { label: "Show in Folder", action: () => api()?.OpenFileLocation(fp).catch((err) => showToast(String(err), "error", 2800)) },
+        ]);
+        return;
+      }
+
       // 1. Message bubble right-click
       const msgEl = e.target.closest(".msg-group[data-msg-key]");
       if (msgEl) {
@@ -4521,6 +4535,7 @@
       if (!btn || !state.draftConfig) return;
       const theme = btn.dataset.themeVal;
       state.draftConfig.theme = theme;
+      state.draftConfig.bgColor = "";
       if (THEME_DEFAULT_ACCENTS[theme]) {
         state.draftConfig.accent = THEME_DEFAULT_ACCENTS[theme];
       }
@@ -4611,6 +4626,34 @@
       syncSettingsUI(state.draftConfig);
       applyAppearance(state.draftConfig);
     };
+
+    if ($("bgSwatches")) {
+      $("bgSwatches").onclick = (e) => {
+        const btn = e.target.closest("button");
+        if (!btn || !state.draftConfig) return;
+        state.draftConfig.bgColor = btn.dataset.bg || "";
+        syncSettingsUI(state.draftConfig);
+        applyAppearance(state.draftConfig);
+      };
+    }
+
+    if ($("bgColorInput")) {
+      $("bgColorInput").oninput = (e) => {
+        if (!state.draftConfig) return;
+        state.draftConfig.bgColor = e.target.value;
+        syncSettingsUI(state.draftConfig);
+        applyAppearance(state.draftConfig);
+      };
+    }
+
+    if ($("clearBgColorBtn")) {
+      $("clearBgColorBtn").onclick = () => {
+        if (!state.draftConfig) return;
+        state.draftConfig.bgColor = "";
+        syncSettingsUI(state.draftConfig);
+        applyAppearance(state.draftConfig);
+      };
+    }
 
     $("outgoingColorInput").oninput = (e) => {
       if (!state.draftConfig) return;
@@ -4725,8 +4768,8 @@
 
     $("exportThemeBtn").onclick = () => {
       if (!state.draftConfig) return;
-      const { theme, accent, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss } = state.draftConfig;
-      const json = JSON.stringify({ theme, accent, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss }, null, 2);
+      const { theme, accent, bgColor, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss } = state.draftConfig;
+      const json = JSON.stringify({ theme, accent, bgColor, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss }, null, 2);
       navigator.clipboard?.writeText(json).then(() => showToast("Theme JSON copied to clipboard", "success", 2200));
     };
 
@@ -4736,7 +4779,7 @@
         const text = await navigator.clipboard.readText();
         const imported = JSON.parse(text);
         const allowedKeys = [
-          "theme", "accent", "outgoingColor", "chatPattern", "chatWallpaper", "wallpaperDim",
+          "theme", "accent", "bgColor", "outgoingColor", "chatPattern", "chatWallpaper", "wallpaperDim",
           "fontFamily", "chatStyle", "density", "fontSize", "bubbleRadius", "sidebarWidth",
           "messageMaxWidth", "showAvatars", "use24Hour", "customCss"
         ];
@@ -4758,6 +4801,7 @@
       Object.assign(state.draftConfig, {
         theme: "obsidian",
         accent: "#638cff",
+        bgColor: "",
         outgoingColor: "",
         chatPattern: "none",
         chatWallpaper: "",
@@ -4897,6 +4941,10 @@
           $("jumpBottomBtn").classList.remove("hidden");
         }
       }
+    });
+
+    window.runtime.EventsOn("om:open-convo", (convoKey) => {
+      if (convoKey) selectConversation(String(convoKey));
     });
 
     window.runtime.EventsOn("om:directory", (dir) => {

@@ -1097,14 +1097,10 @@ func createDynamicHIcon(desired int, theme, accentHex string) uintptr {
 	return createHIcon(desired)
 }
 
-// InitWindowsAppIdentity sets an explicit AppUserModelID before the window is created
-// so Windows 11 stops binding the running taskbar button to the static Start Menu .lnk icon
-// and honors live WM_SETICON / GCLP_HICON updates immediately.
-func InitWindowsAppIdentity() {
-	if p, err := syscall.UTF16PtrFromString("Outpost.Desktop.Client"); err == nil {
-		procSetCurrentProcessAUMID.Call(uintptr(unsafe.Pointer(p)))
-	}
-}
+// InitWindowsAppIdentity intentionally leaves Windows' default process AUMID intact
+// so pinned taskbar shortcuts (especially on Windows 10 vertical/standard taskbars)
+// group cleanly with the running Outpost window instead of spawning a duplicate icon.
+func InitWindowsAppIdentity() {}
 
 func buildDynamicICO(theme, accentHex string) []byte {
 	sizes := []int{16, 20, 24, 32, 40, 48, 64, 256}

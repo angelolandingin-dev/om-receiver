@@ -1059,6 +1059,9 @@ func dedupeOMLogFileRows(msgs []Message) []Message {
 				if prev.FileMode == "" && m.FileMode != "" {
 					prev.FileMode = m.FileMode
 				}
+				if prev.FileDescription == "" && m.FileDescription != "" {
+					prev.FileDescription = m.FileDescription
+				}
 				if m.IsDelivered {
 					prev.IsDelivered = true
 				}

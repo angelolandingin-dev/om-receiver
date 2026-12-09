@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.10.0</span>
+        <span class="login-ver" id="loginVersionBadge">v0.10.1</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -159,7 +159,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.10.0</span>
+          <span id="versionBadge">v0.10.1</span>
         </button>
       </div>
     </aside>
@@ -371,6 +371,7 @@
       <div class="lightbox-bar">
         <span id="lightboxTitle">Image</span>
         <div class="lightbox-actions">
+          <button class="btn-ghost" id="lightboxCopyBtn">Copy Image</button>
           <button class="btn-ghost" id="lightboxOpenBtn">Open Externally</button>
           <button class="btn-ghost" id="lightboxRevealBtn">Show in Folder</button>
           <button class="icon-btn" id="closeLightboxBtn" title="Close">✕</button>
@@ -442,7 +443,7 @@
             </div>
 
             <div class="setting-section">
-              <div class="section-label">Colors &amp; Canvas</div>
+              <div class="section-label">Accent Color</div>
               <div class="accent-row">
                 <div class="accent-swatches" id="accentSwatches">
                   <button class="accent-dot" data-color="#638cff" style="background:#638cff" title="Cobalt"></button>
@@ -462,6 +463,29 @@
                   <span id="accentHexLabel">#638cff</span>
                   <input type="color" id="accentInput" />
                 </label>
+              </div>
+
+              <div class="section-label" style="margin-top:12px;">Background Color</div>
+              <div class="accent-row">
+                <div class="accent-swatches" id="bgSwatches">
+                  <button class="accent-dot" data-bg="" style="background:linear-gradient(135deg,#1e293b 50%,#f8fafc 50%)" title="Preset default (Auto)"></button>
+                  <button class="accent-dot" data-bg="#09090b" style="background:#09090b" title="Pitch Black"></button>
+                  <button class="accent-dot" data-bg="#0f1117" style="background:#0f1117" title="Obsidian"></button>
+                  <button class="accent-dot" data-bg="#141312" style="background:#141312" title="Charcoal"></button>
+                  <button class="accent-dot" data-bg="#101827" style="background:#101827" title="Deep Navy"></button>
+                  <button class="accent-dot" data-bg="#1a1625" style="background:#1a1625" title="Plum Dark"></button>
+                  <button class="accent-dot" data-bg="#101a16" style="background:#101a16" title="Pine Dark"></button>
+                  <button class="accent-dot" data-bg="#1d2021" style="background:#1d2021" title="Gruvbox"></button>
+                  <button class="accent-dot" data-bg="#f8fafc" style="background:#f8fafc" title="Snow"></button>
+                  <button class="accent-dot" data-bg="#fdf6e3" style="background:#fdf6e3" title="Cream"></button>
+                  <button class="accent-dot" data-bg="#fdf2f8" style="background:#fdf2f8" title="Blush"></button>
+                  <button class="accent-dot" data-bg="#eff6ff" style="background:#eff6ff" title="Ice"></button>
+                </div>
+                <label class="custom-color-wrap">
+                  <span id="bgHexLabel">Auto</span>
+                  <input type="color" id="bgColorInput" />
+                </label>
+                <button class="btn-ghost" id="clearBgColorBtn" title="Use theme preset background">Auto</button>
               </div>
 
               <div class="setting-row">

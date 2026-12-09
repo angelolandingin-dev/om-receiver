@@ -99,15 +99,16 @@ type XMPPClient struct {
 }
 
 type pendingIncomingFile struct {
-	SID         string
-	Hash        string
-	FromJID     string
-	FileName    string
-	Size        int64
-	MessageID   string
-	IsRoom      bool
-	ChatroomKey string
-	CreatedAt   time.Time
+	SID             string
+	Hash            string
+	FromJID         string
+	FileName        string
+	FileDescription string
+	Size            int64
+	MessageID       string
+	IsRoom          bool
+	ChatroomKey     string
+	CreatedAt       time.Time
 }
 
 func xmlEscape(s string) string {
@@ -396,6 +397,7 @@ type rawSIFile struct {
 	Name    string `xml:"name,attr"`
 	OrgName string `xml:"orgname,attr"`
 	Size    int64  `xml:"size,attr"`
+	Desc    string `xml:"desc"`
 }
 
 type rawBind struct {
@@ -555,15 +557,16 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			siHash = hex.EncodeToString(sum[:])
 		}
 		c.incomingFiles[sid] = pendingIncomingFile{
-			SID:         sid,
-			Hash:        siHash,
-			FromJID:     iq.From,
-			FileName:    fname,
-			Size:        iq.SI.File.Size,
-			MessageID:   strings.TrimSpace(iq.SI.MessageID),
-			IsRoom:      iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference."),
-			ChatroomKey: strings.TrimSpace(iq.SI.ChatroomKey),
-			CreatedAt:   time.Now(),
+			SID:             sid,
+			Hash:            siHash,
+			FromJID:         iq.From,
+			FileName:        fname,
+			FileDescription: strings.TrimSpace(iq.SI.File.Desc),
+			Size:            iq.SI.File.Size,
+			MessageID:       strings.TrimSpace(iq.SI.MessageID),
+			IsRoom:          iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference."),
+			ChatroomKey:     strings.TrimSpace(iq.SI.ChatroomKey),
+			CreatedAt:       time.Now(),
 		}
 		c.incomingMu.Unlock()
 
@@ -1435,11 +1438,12 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		IsChatroom: pending.IsRoom,
 		IsUnread:   true,
 		IsFile:     true,
-		FileName:   filepath.Base(outPath),
-		FilePath:   outPath,
-		FileSize:   formatByteSize(written),
-		FileMode:   "file received",
-		MessageID:  msgID,
+		FileName:        filepath.Base(outPath),
+		FilePath:        outPath,
+		FileSize:        formatByteSize(written),
+		FileMode:        "file received",
+		FileDescription: pending.FileDescription,
+		MessageID:       msgID,
 	}
 	if pending.IsRoom {
 		rk := pending.ChatroomKey
