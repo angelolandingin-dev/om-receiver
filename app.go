@@ -160,6 +160,133 @@ func (a *App) startup(ctx context.Context) {
 	}
 
 	go a.updateLoop()
+	go a.omLogWatchLoop()
+}
+
+// omLogWatchLoop polls OMLog.db3 metadata every few seconds so files or edits written
+// directly by a parallel Output Messenger instance on the same machine appear live in Outpost.
+func (a *App) omLogWatchLoop() {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	lastSig := ""
+	for {
+		select {
+		case <-a.stopCh:
+			return
+		case <-ticker.C:
+			a.mu.RLock()
+			quitting := a.quitting
+			authed := a.auth.Authenticated
+			profDir := a.profileDir
+			meta := a.meta
+			a.mu.RUnlock()
+			if quitting || !authed || profDir == "" {
+				continue
+			}
+			dbPath := filepath.Join(profDir, "Log", "OMLog.db3")
+			var dbSize, dbMod, walSize, walMod int64
+			if fi, err := os.Stat(dbPath); err == nil {
+				dbSize, dbMod = fi.Size(), fi.ModTime().UnixNano()
+			} else {
+				continue
+			}
+			if fi, err := os.Stat(dbPath + "-wal"); err == nil {
+				walSize, walMod = fi.Size(), fi.ModTime().UnixNano()
+			}
+			sig := fmt.Sprintf("%d:%d:%d:%d", dbSize, dbMod, walSize, walMod)
+			if sig == lastSig {
+				continue
+			}
+			if lastSig == "" {
+				lastSig = sig
+				continue
+			}
+			lastSig = sig
+
+			_, _, diskMsgs, err := fetchMonthsMessages(profDir, meta, 1)
+			if err != nil || len(diskMsgs) == 0 {
+				continue
+			}
+
+			var newMsgs []Message
+			var changedAny bool
+
+			a.mu.Lock()
+			byMsgID := make(map[string]int, len(a.messages))
+			byKey := make(map[string]int, len(a.messages))
+			for i := range a.messages {
+				if id := strings.ToLower(strings.TrimSpace(a.messages[i].MessageID)); id != "" {
+					byMsgID[id] = i
+				}
+				byKey[fmt.Sprintf("%s:%d", a.messages[i].Table, a.messages[i].LogID)] = i
+			}
+			for _, dm := range diskMsgs {
+				idx := -1
+				if id := strings.ToLower(strings.TrimSpace(dm.MessageID)); id != "" {
+					if v, ok := byMsgID[id]; ok {
+						idx = v
+					}
+				}
+				if idx == -1 {
+					if v, ok := byKey[fmt.Sprintf("%s:%d", dm.Table, dm.LogID)]; ok {
+						idx = v
+					}
+				}
+				if idx == -1 {
+					a.messages = append(a.messages, dm)
+					newIdx := len(a.messages) - 1
+					if id := strings.ToLower(strings.TrimSpace(dm.MessageID)); id != "" {
+						byMsgID[id] = newIdx
+					}
+					byKey[fmt.Sprintf("%s:%d", dm.Table, dm.LogID)] = newIdx
+					newMsgs = append(newMsgs, dm)
+				} else {
+					cur := &a.messages[idx]
+					if cur.FileDescription == "" && dm.FileDescription != "" {
+						cur.FileDescription = dm.FileDescription
+						changedAny = true
+					}
+					if cur.SeenDate == "" && dm.SeenDate != "" {
+						cur.SeenDate = dm.SeenDate
+						changedAny = true
+					}
+					if !cur.IsDelivered && dm.IsDelivered {
+						cur.IsDelivered = true
+						changedAny = true
+					}
+					if cur.AcknowledgedUsers != dm.AcknowledgedUsers && dm.AcknowledgedUsers != "" {
+						cur.AcknowledgedUsers = dm.AcknowledgedUsers
+						cur.IsAcknowledged = dm.IsAcknowledged || cur.IsAcknowledged
+						changedAny = true
+					}
+					if !cur.IsEdit && dm.IsEdit {
+						cur.IsEdit = true
+						cur.Message = dm.Message
+						if dm.Message == "" && !dm.IsFile {
+							cur.IsFile = false
+							cur.FileName = ""
+							cur.FilePath = ""
+						}
+						changedAny = true
+					}
+				}
+			}
+			if len(newMsgs) > 0 {
+				a.status.MessageCount = len(a.messages)
+				a.status.LastSync = time.Now().Format("15:04:05")
+			}
+			a.mu.Unlock()
+
+			if a.ctx != nil {
+				for _, m := range newMsgs {
+					runtime.EventsEmit(a.ctx, "om:message", m)
+				}
+				if changedAny && len(newMsgs) == 0 {
+					runtime.EventsEmit(a.ctx, "om:sync", true)
+				}
+			}
+		}
+	}
 }
 
 func isPermanentAuthError(err error) bool {
@@ -1317,12 +1444,13 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		if statErr != nil {
 			return SendResult{OK: false, Detail: "File not found: " + statErr.Error()}, statErr
 		}
-		msgID, err := client.SendFile(toJID, clean, isRoom)
+		caption := strings.TrimSpace(req.Message)
+		msgID, err := client.SendFile(toJID, clean, caption, isRoom)
 		if err != nil {
-			a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), "", isRoom, selfName, "failed")
+			a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), "", isRoom, selfName, "failed", caption)
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
-		a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), msgID, isRoom, selfName, "file sent")
+		a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), msgID, isRoom, selfName, "file sent", caption)
 		return SendResult{OK: true, Detail: "Sent " + filepath.Base(clean), Method: "xmpp-bytestreams"}, nil
 	}
 
@@ -1389,7 +1517,7 @@ func formatByteSize(n int64) string {
 	}
 }
 
-func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64, msgID string, isRoom bool, selfName string, fileMode string) {
+func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64, msgID string, isRoom bool, selfName string, fileMode string, caption string) {
 	now := time.Now()
 	failed := strings.EqualFold(strings.TrimSpace(fileMode), "failed")
 	msg := Message{
@@ -1409,6 +1537,7 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 		FilePath:          filePath,
 		FileSize:          formatByteSize(size),
 		FileMode:          fileMode,
+		FileDescription:   strings.TrimSpace(caption),
 		MessageID:         msgID,
 		IsServerDelivered: !failed,
 	}

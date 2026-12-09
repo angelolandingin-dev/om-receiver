@@ -390,26 +390,29 @@ func (c *XMPPClient) keepaliveLoop() {
 }
 
 type rawIQ struct {
-	Type     string    `xml:"type,attr"`
-	ID       string    `xml:"id,attr"`
-	From     string    `xml:"from,attr"`
-	To       string    `xml:"to,attr"`
-	Hash     string    `xml:"hash,attr"`
-	Offline  string    `xml:"offline,attr"`
-	Bind     *rawBind  `xml:"bind"`
-	Query    *rawQuery `xml:"query"`
-	SI       *rawSI    `xml:"si"`
-	Ping     *struct{} `xml:"ping"`
-	InnerXML string    `xml:",innerxml"`
+	Type         string    `xml:"type,attr"`
+	ID           string    `xml:"id,attr"`
+	From         string    `xml:"from,attr"`
+	To           string    `xml:"to,attr"`
+	Hash         string    `xml:"hash,attr"`
+	MessageID    string    `xml:"messageid,attr"`
+	FDescription string    `xml:"fdescription,attr"`
+	Offline      string    `xml:"offline,attr"`
+	Bind         *rawBind  `xml:"bind"`
+	Query        *rawQuery `xml:"query"`
+	SI           *rawSI    `xml:"si"`
+	Ping         *struct{} `xml:"ping"`
+	InnerXML     string    `xml:",innerxml"`
 }
 
 type rawSI struct {
-	ID          string     `xml:"id,attr"`
-	Profile     string     `xml:"profile,attr"`
-	MessageID   string     `xml:"messageid,attr"`
-	Chatroom    string     `xml:"chatroom,attr"`
-	ChatroomKey string     `xml:"chatroomkey,attr"`
-	File        *rawSIFile `xml:"file"`
+	ID           string     `xml:"id,attr"`
+	Profile      string     `xml:"profile,attr"`
+	MessageID    string     `xml:"messageid,attr"`
+	Chatroom     string     `xml:"chatroom,attr"`
+	ChatroomKey  string     `xml:"chatroomkey,attr"`
+	FDescription string     `xml:"fdescription,attr"`
+	File         *rawSIFile `xml:"file"`
 }
 
 type rawSIFile struct {
@@ -581,14 +584,25 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
 			siHash = hex.EncodeToString(sum[:])
 		}
+		fileDesc := strings.TrimSpace(iq.FDescription)
+		if fileDesc == "" {
+			fileDesc = strings.TrimSpace(iq.SI.FDescription)
+		}
+		if fileDesc == "" {
+			fileDesc = strings.TrimSpace(iq.SI.File.Desc)
+		}
+		siMsgID := strings.TrimSpace(iq.SI.MessageID)
+		if siMsgID == "" {
+			siMsgID = strings.TrimSpace(iq.MessageID)
+		}
 		c.incomingFiles[sid] = pendingIncomingFile{
 			SID:             sid,
 			Hash:            siHash,
 			FromJID:         iq.From,
 			FileName:        fname,
-			FileDescription: strings.TrimSpace(iq.SI.File.Desc),
+			FileDescription: fileDesc,
 			Size:            iq.SI.File.Size,
-			MessageID:       strings.TrimSpace(iq.SI.MessageID),
+			MessageID:       siMsgID,
 			IsRoom:          iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference."),
 			ChatroomKey:     strings.TrimSpace(iq.SI.ChatroomKey),
 			CreatedAt:       time.Now(),
@@ -1164,7 +1178,7 @@ func (c *XMPPClient) discoverStreamHost() {
 	}
 }
 
-func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, error) {
+func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom bool) (string, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return "", err
@@ -1207,24 +1221,32 @@ func (c *XMPPClient) SendFile(toJID, filePath string, isRoom bool) (string, erro
 		extraIQ = fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(toJID))
 		extraSI = extraIQ
 	}
+	caption = strings.TrimSpace(caption)
+	descTag := ""
+	if caption != "" {
+		escCap := xmlEscape(caption)
+		extraIQ += fmt.Sprintf(` fdescription='%s'`, escCap)
+		extraSI += fmt.Sprintf(` fdescription='%s'`, escCap)
+		descTag = fmt.Sprintf(`<desc>%s</desc>`, escCap)
+	}
 
 	// Precompute XEP-0065 transfer hash so official Output Messenger indexes the transfer cleanly
 	initHashSum := sha1.Sum([]byte(sid + c.myJID + toJID))
 	initHash := hex.EncodeToString(initHashSum[:])
 
-	// 1. XEP-0096 SI File Transfer offer (OM reads hash/messageid/dt/indx on <iq> itself)
+	// 1. XEP-0096 SI File Transfer offer (OM reads hash/messageid/dt/indx/fdescription on <iq> itself)
 	siID := "si_" + generateHexID(4)
 	siStanza := fmt.Sprintf(
 		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' messageid='%s' dt='%s' indx='1'%s>`+
 			`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer' messageid='%s' dt='%s'%s>`+
-			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'><range/></file>`+
+			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'>%s<range/></file>`+
 			`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
 			`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
 			`</x></feature></si></iq>`,
 		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID),
 		xmlEscape(initHash), xmlEscape(msgID), xmlEscape(dt), extraIQ,
 		xmlEscape(sid), xmlEscape(msgID), xmlEscape(dt), extraSI,
-		xmlEscape(fileName), xmlEscape(fileName), fileSize,
+		xmlEscape(fileName), xmlEscape(fileName), fileSize, descTag,
 	)
 	siResp, err := c.sendIQAndWait(siID, siStanza, 20*time.Second)
 	if err != nil {

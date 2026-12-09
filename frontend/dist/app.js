@@ -2760,16 +2760,32 @@
     api()?.SendTyping?.(cur.title, cur.chatKey || "", !!cur.isRoom, !!typing);
   }
 
+  function resolveAckActorName(rawName) {
+    const s = String(rawName || "").trim();
+    if (!s) return "";
+    if (/^\d+$/.test(s)) {
+      const num = Number(s);
+      const hit = (state.contacts || []).find((c) => Number(c.serverUserId) === num || Number(c.userId) === num);
+      if (hit && hit.displayName) return hit.displayName;
+    }
+    return s;
+  }
+
   function parseAckUsers(raw) {
     if (!raw) return [];
     const out = [];
-    for (const part of String(raw).split(";")) {
+    const seen = new Set();
+    for (const part of String(raw).split(/[;,]/)) {
       const trimmed = part.trim();
       if (!trimmed) continue;
       const pieces = trimmed.split("||");
-      const name = (pieces[0] || "").trim();
+      const name = resolveAckActorName(pieces[0] || "");
       const time = (pieces[1] || "").trim();
-      if (name) out.push({ name, time });
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ name, time });
     }
     return out;
   }
@@ -2829,7 +2845,7 @@
 
   async function executeSend(mode = "chat", overrideText = "", filePath = "", statusText = "") {
     const cur = getActiveConversationObj();
-    let text = overrideText || $("composerInput").value.trim();
+    let text = mode === "file" ? String(overrideText || "") : (overrideText || $("composerInput").value.trim());
 
     if (mode !== "status" && !cur) {
       showToast("Select a conversation first.", "error");
@@ -4027,18 +4043,26 @@
       if (state.pendingAttaches.length > 0) {
         const queue = [...state.pendingAttaches];
         const total = queue.length;
+        let captionSent = false;
         for (let i = 0; i < queue.length; i++) {
           const att = queue[i];
           if (total > 1) {
             showToast(`Sending ${i + 1}/${total}: ${att.name}…`, "", 2000);
           }
-          const ok = await executeSend("file", "", att.path);
+          const caption = i === queue.length - 1 ? text : "";
+          const ok = await executeSend("file", caption, att.path);
           if (ok) {
+            if (caption) captionSent = true;
             state.pendingAttaches = state.pendingAttaches.filter((x) => x.path !== att.path);
             renderAttachQueue();
           }
         }
-        if (text) {
+        if (captionSent) {
+          $("composerInput").value = "";
+          $("composerInput").style.height = "auto";
+          state.drafts.delete(state.activeConvo);
+          sendTypingState(false);
+        } else if (text) {
           await executeSend("chat", text);
         }
         return;
@@ -4435,7 +4459,7 @@
         const text = cleanBody(m);
         const items = [
           ...(m.messageId ? [{ label: "Add Custom Emote…", action: () => openEmojiPanel("react", msgEl, key) }] : []),
-          ...(!m.isOutgoing && m.isAcknowledgement && !m.isAcknowledged && m.messageId ? [{ label: "✓ Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
+          ...(!m.isOutgoing && !m.isAcknowledged && m.messageId ? [{ label: "✓ Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
           { label: "Quote Reply", action: () => setReplyTarget(m) },
           { label: "Copy Text", action: () => { navigator.clipboard?.writeText(text || m.fileName || ""); showToast("Copied", "success", 1200); } },
           { label: m.isStarred ? "Unstar Message" : "Star Message", action: async () => {
@@ -5123,6 +5147,10 @@
 
     window.runtime.EventsOn("om:open-convo", (convoKey) => {
       if (convoKey) selectConversation(String(convoKey));
+    });
+
+    window.runtime.EventsOn("om:sync", () => {
+      api()?.GetBootstrap?.().then((d) => hydrate(d, false)).catch(() => {});
     });
 
     window.runtime.EventsOn("om:directory", (dir) => {
