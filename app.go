@@ -706,18 +706,22 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	a.meta.Contacts = merged
 	// Sync self personal message from server roster if not yet set locally
 	statusChanged := false
+	needSelfAvatar := true
 	myBare := bareJID(a.auth.MyJID)
 	selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
-	if strings.TrimSpace(a.status.PersonalMessage) == "" {
-		for _, c := range merged {
-			if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
-				(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+	for _, c := range merged {
+		if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
+			(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+			if c.AvatarURL != "" {
+				needSelfAvatar = false
+			}
+			if strings.TrimSpace(a.status.PersonalMessage) == "" {
 				if pm := strings.TrimSpace(c.PersonalMessage); pm != "" {
 					a.status.PersonalMessage = pm
 					statusChanged = true
 				}
-				break
 			}
+			break
 		}
 	}
 	statusCopy := a.status
@@ -733,6 +737,22 @@ func (a *App) handleXMPPRoster(items []Contact) {
 		if statusChanged {
 			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 		}
+	}
+	if needSelfAvatar {
+		go func() {
+			p := a.GetMyProfile()
+			if p.AvatarURL != "" {
+				a.mu.RLock()
+				if a.meta != nil && a.ctx != nil {
+					cc := append([]Contact(nil), a.meta.Contacts...)
+					rc := append([]Chatroom(nil), a.meta.Chatrooms...)
+					a.mu.RUnlock()
+					runtime.EventsEmit(a.ctx, "om:directory", map[string]any{"contacts": cc, "chatrooms": rc})
+					return
+				}
+				a.mu.RUnlock()
+			}
+		}()
 	}
 }
 

@@ -1703,7 +1703,7 @@ func (c *XMPPClient) FetchMyVCard() (VCardInfo, error) {
 func (c *XMPPClient) UpdateMyVCard(title, email, phone string, photoJPEG []byte, removePhoto bool) error {
 	id := "vc_set_" + generateHexID(4)
 	var b strings.Builder
-	fmt.Fprintf(&b, `<iq id='%s' type='set'><vCard xmlns='vcard-temp'>`, xmlEscape(id))
+	fmt.Fprintf(&b, `<iq id='%s' type='set' from='%s'><vCard xmlns='vcard-temp'>`, xmlEscape(id), xmlEscape(c.myJID))
 	fmt.Fprintf(&b, `<MOBILE_PHONE>%s</MOBILE_PHONE>`, xmlEscape(phone))
 	fmt.Fprintf(&b, `<EMAIL>%s</EMAIL>`, xmlEscape(email))
 	fmt.Fprintf(&b, `<TITLE>%s</TITLE>`, xmlEscape(title))

@@ -221,17 +221,22 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
 		avatarDataURL = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(photoJPEG)
-
-		// Also upload via Output Messenger's >1.8.1 uploadprofile='1' SI file path (best-effort)
-		tmpPhoto := filepath.Join(os.TempDir(), "UserPhoto.jpg")
-		if os.WriteFile(tmpPhoto, photoJPEG, 0o600) == nil {
-			_ = client.UploadProfilePhoto(tmpPhoto)
-			_ = os.Remove(tmpPhoto)
-		}
 	}
 
 	if err := client.UpdateMyVCard(title, email, phone, photoJPEG, req.RemovePhoto); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+
+	if len(photoJPEG) > 0 {
+		// Also upload via Output Messenger's >1.8.1 uploadprofile='1' SI file path asynchronously (non-blocking)
+		jpgCopy := append([]byte(nil), photoJPEG...)
+		go func() {
+			tmpPhoto := filepath.Join(os.TempDir(), "UserPhoto.jpg")
+			if os.WriteFile(tmpPhoto, jpgCopy, 0o600) == nil {
+				_ = client.UploadProfilePhoto(tmpPhoto)
+				_ = os.Remove(tmpPhoto)
+			}
+		}()
 	}
 
 	a.mu.Lock()

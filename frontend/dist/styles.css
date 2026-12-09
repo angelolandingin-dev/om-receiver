@@ -2862,10 +2862,6 @@ html[data-style="thread"] .msg-group:hover {
   background: var(--bg-hover);
 }
 
-.msg-avatar-col {
-  cursor: pointer;
-}
-
 .profile-card-popover {
   position: fixed;
   width: 288px;

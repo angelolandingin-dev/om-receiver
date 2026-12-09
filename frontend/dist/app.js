@@ -3743,12 +3743,13 @@
   function openSettings(initialTab = "") {
     state.draftConfig = { ...state.config };
     syncSettingsUI(state.draftConfig);
-    if (initialTab) {
+    const tab = typeof initialTab === "string" && initialTab ? initialTab : "";
+    if (tab) {
       document.querySelectorAll("#settingsNav .settings-nav-btn").forEach((b) =>
-        b.classList.toggle("active", b.dataset.stab === initialTab)
+        b.classList.toggle("active", b.dataset.stab === tab)
       );
       document.querySelectorAll(".settings-pane").forEach((p) =>
-        p.classList.toggle("active", p.dataset.spane === initialTab)
+        p.classList.toggle("active", p.dataset.spane === tab)
       );
     }
     loadMyProfileForm();
@@ -3872,7 +3873,7 @@
           profileDraft.photoPath = picked;
           profileDraft.removePhoto = false;
           if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = `Selected: ${picked.split(/[\\/]/).pop()}`;
-          const dataUrl = await api()?.ReadFileAsDataURL?.(picked);
+          const dataUrl = await api()?.GetImageDataURL?.(picked);
           if (dataUrl && $("profileAvatarPreview")) {
             $("profileAvatarPreview").innerHTML = `<img src="${dataUrl}" alt="" />`;
           }
@@ -4396,20 +4397,6 @@
         copyBtn.innerHTML = ICONS.check;
         setTimeout(() => (copyBtn.innerHTML = ICONS.copy), 1100);
         return;
-      }
-
-      if (e.target.closest(".msg-avatar-col")) {
-        const msgEl = e.target.closest(".msg-group[data-msg-key]");
-        if (msgEl) {
-          const m = state.messages.find((x) => `${x.table}:${x.logId}` === msgEl.dataset.msgKey);
-          if (m) {
-            e.stopPropagation();
-            const sender = m.isOutgoing ? (state.status.selfName || state.auth.displayName || "") : (m.from || m.peerName || "");
-            const ck = m.isOutgoing ? (state.auth.myJid || "") : (m.isChatroom ? "" : (m.chatKey || ""));
-            openProfileCard(e.target.closest(".msg-avatar-col"), ck, sender);
-            return;
-          }
-        }
       }
 
       const ackBtn = e.target.closest("[data-ack-key]");
@@ -5212,7 +5199,7 @@
       if (!e.target.closest("#presetPopover") && !e.target.closest("#presetBtn")) {
         $("presetPopover").classList.add("hidden");
       }
-      if (!e.target.closest("#profileCardPopover") && !e.target.closest("#chatHeaderInfo") && !e.target.closest(".msg-avatar-col")) {
+      if (!e.target.closest("#profileCardPopover") && !e.target.closest("#chatHeaderInfo")) {
         closeProfileCard();
       }
     });
@@ -5762,8 +5749,10 @@
       if (!dir) return;
       if (dir.contacts) state.contacts = dir.contacts;
       if (dir.chatrooms) state.chatrooms = dir.chatrooms;
+      renderStatus();
       renderSidebar();
       renderHeader();
+      if (state.activeConvo) renderTimeline(false);
     });
 
     window.runtime.EventsOn("om:auth", (auth) => {
