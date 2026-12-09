@@ -793,10 +793,14 @@
                   <div class="setting-title">Notification chime style</div>
                   <div class="setting-desc">Pick the tone for incoming messages</div>
                 </div>
-                <div class="segmented" id="soundPresetPicker">
+                <div class="segmented segmented-wrap" id="soundPresetPicker">
                   <button data-sound-val="chime">Chime</button>
                   <button data-sound-val="pop">Soft Pop</button>
                   <button data-sound-val="ping">Crisp Ping</button>
+                  <button data-sound-val="droplet">Droplet</button>
+                  <button data-sound-val="marimba">Marimba</button>
+                  <button data-sound-val="glass">Glass</button>
+                  <button data-sound-val="blip">Subtle Blip</button>
                 </div>
               </div>
 
@@ -820,19 +824,19 @@
                   <div class="setting-desc">Choose the audio alert played when someone buzzes you</div>
                 </div>
                 <div class="segmented segmented-wrap" id="buzzSoundPicker">
-                  <button data-buzz-sound="classic">Classic</button>
                   <button data-buzz-sound="thunder">Thunder</button>
-                  <button data-buzz-sound="klaxon">Klaxon</button>
+                  <button data-buzz-sound="bees">Swarm</button>
+                  <button data-buzz-sound="klaxon">Red Alert</button>
                   <button data-buzz-sound="sonar">Sonar</button>
-                  <button data-buzz-sound="doorbell">Doorbell</button>
-                  <button data-buzz-sound="retro">Retro</button>
+                  <button data-buzz-sound="knock">Knock</button>
+                  <button data-buzz-sound="glitch">Glitch</button>
                 </div>
               </div>
 
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Buzz visual animations</div>
-                  <div class="setting-desc">Enable visual effects (lightning flash, shake, or glow) on incoming Buzz</div>
+                  <div class="setting-desc">Enable 60fps screen effects on incoming Buzz</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="buzzAnimToggle" /><span class="slider"></span></label>
               </div>
@@ -840,13 +844,15 @@
               <div class="setting-row" id="buzzAnimStyleRow">
                 <div>
                   <div class="setting-title">Buzz animation style</div>
-                  <div class="setting-desc">Accompanying screen effect when buzzed</div>
+                  <div class="setting-desc">Matched to each sound effect — mix and match freely</div>
                 </div>
-                <div class="segmented" id="buzzAnimPicker">
+                <div class="segmented segmented-wrap" id="buzzAnimPicker">
                   <button data-buzz-anim="thunder">Thunder</button>
-                  <button data-buzz-anim="bees">Bees</button>
-                  <button data-buzz-anim="shake">Shake</button>
-                  <button data-buzz-anim="pulse">Pulse</button>
+                  <button data-buzz-anim="bees">Swarm</button>
+                  <button data-buzz-anim="klaxon">Red Alert</button>
+                  <button data-buzz-anim="sonar">Sonar</button>
+                  <button data-buzz-anim="knock">Knock</button>
+                  <button data-buzz-anim="glitch">Glitch</button>
                   <button data-buzz-anim="none">None</button>
                 </div>
               </div>
