@@ -1631,6 +1631,11 @@
 
     const [fg, bg] = hashColor(cur.title);
     $("headerTitle").textContent = cur.title;
+    const hdrInfo = $("chatHeaderInfo");
+    if (hdrInfo) {
+      hdrInfo.classList.toggle("clickable", !cur.isRoom);
+      hdrInfo.title = cur.isRoom ? "" : "View contact profile";
+    }
     $("headerAvatar").innerHTML = avatarInner(cur.title, cur.isRoom);
     $("headerAvatar").style.color = fg;
     $("headerAvatar").style.background = bg;
@@ -2767,14 +2772,41 @@
   function setReplyTarget(m) {
     if (!m) {
       state.replyTo = null;
-      $("replyStrip").classList.add("hidden");
+      if (!state.editTarget) $("replyStrip").classList.add("hidden");
       return;
     }
+    state.editTarget = null;
     state.replyTo = m;
     $("replyTargetSender").textContent = m.from;
     $("replyTargetText").textContent = cleanBody(m).slice(0, 100) || m.fileName || "Message";
     $("replyStrip").classList.remove("hidden");
     $("composerInput").focus();
+  }
+
+  function setEditTarget(m) {
+    if (!m) {
+      const wasEditing = Boolean(state.editTarget);
+      state.editTarget = null;
+      if (!state.replyTo) $("replyStrip").classList.add("hidden");
+      if (wasEditing) {
+        $("composerInput").value = "";
+        $("composerInput").style.height = "auto";
+      }
+      return;
+    }
+    if (!m.isOutgoing || !m.messageId || isDeletedMessage(m) || m.isFile || m.filePath || m.isBuzz || m.isVoiceCall) return;
+    state.replyTo = null;
+    state.editTarget = m;
+    const orig = cleanBody(m);
+    $("replyTargetSender").textContent = "Editing message";
+    $("replyTargetText").textContent = orig.slice(0, 100) || "Message";
+    $("replyStrip").classList.remove("hidden");
+    const inp = $("composerInput");
+    inp.value = orig;
+    inp.style.height = "auto";
+    inp.style.height = Math.min(inp.scrollHeight, 120) + "px";
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
   }
 
   function sendTypingState(typing) {
@@ -3597,6 +3629,95 @@
     $("profileSelect").innerHTML = opts.join("");
   }
 
+  function closeProfileCard() {
+    const pop = $("profileCardPopover");
+    if (pop) pop.classList.add("hidden");
+  }
+
+  function renderProfileCardHtml(p, loading = false) {
+    const name = p.displayName || "User";
+    const avHtml = p.avatarUrl ? `<img src="${p.avatarUrl}" alt="" />` : esc(initials(name));
+    const stCls = statusClass(p.status || "");
+    const stLabel = normalizeStatusLabel(p.status || "") || "Offline";
+    const rows = [];
+    if (p.title) {
+      rows.push(`<div class="pc-row"><span class="pc-row-label">Title</span><span class="pc-row-val">${esc(p.title)}</span></div>`);
+    }
+    if (p.email) {
+      rows.push(`<div class="pc-row"><span class="pc-row-label">Email</span><span class="pc-row-val copyable" data-pc-copy="${esc(p.email)}" title="Click to copy">${esc(p.email)}</span></div>`);
+    }
+    if (p.phone) {
+      rows.push(`<div class="pc-row"><span class="pc-row-label">Phone</span><span class="pc-row-val copyable" data-pc-copy="${esc(p.phone)}" title="Click to copy">${esc(p.phone)}</span></div>`);
+    }
+    const rowsHtml = rows.length
+      ? `<div class="pc-rows">${rows.join("")}</div>`
+      : (loading ? `<div class="pc-rows"><span class="pc-row-label">Loading profile…</span></div>` : "");
+    const footHtml = p.isSelf
+      ? `<div class="pc-foot"><button type="button" class="btn-ghost" id="pcEditSelfBtn">Edit Profile</button></div>`
+      : "";
+    return `
+      <div class="pc-head">
+        <div class="pc-avatar-wrap">
+          <div class="pc-avatar">${avHtml}</div>
+          <span class="avatar-presence ${stCls}"></span>
+        </div>
+        <div class="pc-ident">
+          <div class="pc-name">${esc(name)}</div>
+          <div class="pc-sub">
+            <span>${esc(stLabel)}</span>
+            ${p.groupName ? `<span class="pc-dept">${esc(p.groupName)}</span>` : ""}
+          </div>
+        </div>
+      </div>
+      ${p.personalMessage ? `<div class="pc-pm">${esc(p.personalMessage)}</div>` : ""}
+      ${rowsHtml}
+      ${footHtml}
+    `;
+  }
+
+  async function openProfileCard(anchorEl, chatKey, displayName) {
+    const pop = $("profileCardPopover");
+    if (!pop || !anchorEl) return;
+    const rect = anchorEl.getBoundingClientRect();
+    const cached = (state.contacts || []).find((c) =>
+      (chatKey && (c.userKey || "").toLowerCase().split("/")[0] === String(chatKey).toLowerCase().split("/")[0]) ||
+      (displayName && (c.displayName || "").toLowerCase() === String(displayName).toLowerCase())
+    );
+    const selfName = state.status.selfName || state.auth.displayName || "";
+    const isSelf = Boolean(selfName && displayName && displayName.toLowerCase() === selfName.toLowerCase());
+    const initial = {
+      displayName: (cached && cached.displayName) || displayName || "User",
+      groupName: (cached && cached.groupName) || "",
+      title: (cached && cached.title) || "",
+      email: (cached && cached.email) || "",
+      phone: (cached && cached.phone) || "",
+      personalMessage: (cached && cached.personalMessage) || (isSelf ? state.status.personalMessage : ""),
+      status: (cached && cached.status) || (isSelf ? state.status.myStatus : ""),
+      avatarUrl: (cached && cached.avatarUrl) || "",
+      isSelf,
+    };
+    pop.innerHTML = renderProfileCardHtml(initial, true);
+    pop.classList.remove("hidden");
+    const scale = Math.max(0.85, Math.min(1.2, Number(state.config.uiScale || 100) / 100));
+    const vw = window.innerWidth / scale;
+    const vh = window.innerHeight / scale;
+    const left = Math.max(12, Math.min(rect.left, vw - 304));
+    const top = Math.max(12, Math.min(rect.bottom + 8, vh - pop.offsetHeight - 16));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    try {
+      const fresh = await api()?.GetUserProfile?.(chatKey || "", displayName || "");
+      if (fresh && !pop.classList.contains("hidden")) {
+        pop.innerHTML = renderProfileCardHtml(fresh, false);
+      }
+    } catch (_) {
+      if (!pop.classList.contains("hidden")) {
+        pop.innerHTML = renderProfileCardHtml(initial, false);
+      }
+    }
+  }
+
   let profileDraft = { photoPath: "", removePhoto: false };
 
   async function loadMyProfileForm() {
@@ -3838,6 +3959,31 @@
         if (e.key === "Enter") {
           e.preventDefault();
           savePersonalMessage();
+        }
+      };
+    }
+
+    if ($("chatHeaderInfo")) {
+      $("chatHeaderInfo").onclick = (e) => {
+        e.stopPropagation();
+        const cur = getActiveConversationObj();
+        if (!cur || cur.isRoom) return;
+        openProfileCard($("chatHeaderInfo"), cur.chatKey || "", cur.title || "");
+      };
+    }
+
+    if ($("profileCardPopover")) {
+      $("profileCardPopover").onclick = (e) => {
+        e.stopPropagation();
+        const cp = e.target.closest("[data-pc-copy]");
+        if (cp) {
+          navigator.clipboard?.writeText(cp.dataset.pcCopy);
+          showToast("Copied", "success", 1200);
+          return;
+        }
+        if (e.target.closest("#pcEditSelfBtn")) {
+          closeProfileCard();
+          openSettings("account");
         }
       };
     }
@@ -4252,6 +4398,20 @@
         return;
       }
 
+      if (e.target.closest(".msg-avatar-col")) {
+        const msgEl = e.target.closest(".msg-group[data-msg-key]");
+        if (msgEl) {
+          const m = state.messages.find((x) => `${x.table}:${x.logId}` === msgEl.dataset.msgKey);
+          if (m) {
+            e.stopPropagation();
+            const sender = m.isOutgoing ? (state.status.selfName || state.auth.displayName || "") : (m.from || m.peerName || "");
+            const ck = m.isOutgoing ? (state.auth.myJid || "") : (m.isChatroom ? "" : (m.chatKey || ""));
+            openProfileCard(e.target.closest(".msg-avatar-col"), ck, sender);
+            return;
+          }
+        }
+      }
+
       const ackBtn = e.target.closest("[data-ack-key]");
       if (ackBtn) {
         ackBtn.disabled = true;
@@ -4414,6 +4574,31 @@
     const handleSendAction = async () => {
       if (state.sending) return;
       const text = $("composerInput").value.trim();
+      if (state.editTarget) {
+        if (!text) return;
+        const m = state.editTarget;
+        const cur = getActiveConversationObj();
+        const chatKey = m.chatKey || (cur && cur.chatKey) || "";
+        state.sending = true;
+        $("sendBtn").disabled = true;
+        try {
+          await api().EditMessage({
+            chatKey,
+            messageId: m.messageId,
+            newBody: text,
+            table: m.table || "",
+            isRoom: Boolean(m.isChatroom),
+          });
+          setEditTarget(null);
+          showToast("Message edited", "success", 1400);
+        } catch (err) {
+          showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+        } finally {
+          state.sending = false;
+          $("sendBtn").disabled = false;
+        }
+        return;
+      }
       if (state.pendingAttaches.length > 0) {
         const queue = [...state.pendingAttaches];
         const total = queue.length;
@@ -4446,7 +4631,10 @@
     };
 
     $("sendBtn").onclick = handleSendAction;
-    $("cancelReplyBtn").onclick = () => setReplyTarget(null);
+    $("cancelReplyBtn").onclick = () => {
+      if (state.editTarget) setEditTarget(null);
+      else setReplyTarget(null);
+    };
     $("clearAttachBtn").onclick = () => clearPendingAttachments();
     $("attachQueue").onclick = (e) => {
       const rm = e.target.closest("[data-att-rm]");
@@ -4590,6 +4778,22 @@
 
     $("composerInput").addEventListener("keydown", (e) => {
       const enterSends = state.config.enterToSend !== false;
+      if (e.key === "ArrowUp" && !$("composerInput").value && !state.editTarget && state.activeConvo) {
+        const lastMine = [...state.messages].reverse().find((m) =>
+          messageConvoKey(m) === state.activeConvo &&
+          m.isOutgoing && m.messageId && !isDeletedMessage(m) && !m.isFile && !m.filePath && !m.isBuzz && !m.isVoiceCall
+        );
+        if (lastMine) {
+          e.preventDefault();
+          setEditTarget(lastMine);
+          return;
+        }
+      }
+      if (e.key === "Escape" && state.editTarget) {
+        e.preventDefault();
+        setEditTarget(null);
+        return;
+      }
       if (enterSends && e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         if (!state.sending) handleSendAction();
@@ -4858,6 +5062,9 @@
         }
         if (m.isOutgoing && m.messageId) {
           items.push({ sep: true });
+          if (!m.isFile && !m.filePath && !m.isBuzz && !m.isVoiceCall) {
+            items.push({ label: "Edit Message", action: () => setEditTarget(m) });
+          }
           items.push({ label: "Delete Message", danger: true, action: () => deleteMessageByKey(key) });
         }
         showContextMenu(e.clientX, e.clientY, items, m.messageId ? key : "");
@@ -5005,6 +5212,9 @@
       if (!e.target.closest("#presetPopover") && !e.target.closest("#presetBtn")) {
         $("presetPopover").classList.add("hidden");
       }
+      if (!e.target.closest("#profileCardPopover") && !e.target.closest("#chatHeaderInfo") && !e.target.closest(".msg-avatar-col")) {
+        closeProfileCard();
+      }
     });
 
     // Global keyboard shortcuts
@@ -5049,6 +5259,7 @@
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
         if (!$("forwardBackdrop").classList.contains("hidden")) closeForwardModal();
         if (!$("confirmBackdrop").classList.contains("hidden")) resolveConfirmDialog(false);
+        if (!$("profileCardPopover").classList.contains("hidden")) closeProfileCard();
       }
     });
 

@@ -1051,6 +1051,63 @@ func (a *App) DeleteMessage(req DeleteRequest) (SendResult, error) {
 	return SendResult{OK: true, Detail: "Message removed", Method: "xmpp"}, nil
 }
 
+func (a *App) EditMessage(req EditRequest) (SendResult, error) {
+	a.mu.RLock()
+	client := a.xmpp
+	a.mu.RUnlock()
+	if client == nil {
+		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
+	}
+	msgID := strings.TrimSpace(req.MessageID)
+	if msgID == "" {
+		return SendResult{OK: false, Detail: "Missing message ID"}, fmt.Errorf("missing message ID")
+	}
+	newBody := strings.TrimSpace(req.NewBody)
+	if newBody == "" {
+		return SendResult{OK: false, Detail: "Message cannot be empty"}, fmt.Errorf("message cannot be empty")
+	}
+	toJID := strings.TrimSpace(req.ChatKey)
+	if toJID == "" {
+		return SendResult{OK: false, Detail: "Unknown chat JID"}, fmt.Errorf("unknown chat JID")
+	}
+	if !strings.Contains(toJID, "@") {
+		toJID += "@a"
+	}
+	tbl := strings.TrimSpace(req.Table)
+	if tbl == "" {
+		tbl = "M" + time.Now().Format("200601")
+	}
+	if err := client.SendEditMessage(toJID, msgID, newBody, tbl, req.IsRoom); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+
+	a.mu.Lock()
+	profDir := a.profileDir
+	username := a.auth.Username
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if strings.EqualFold(a.messages[i].MessageID, msgID) {
+			a.messages[i].IsEdit = true
+			a.messages[i].Message = newBody
+			if a.messages[i].Table != "" {
+				tbl = a.messages[i].Table
+			}
+			break
+		}
+	}
+	a.mu.Unlock()
+
+	go updateOMLogReplace(profDir, username, tbl, msgID, newBody, false)
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:replace", map[string]any{
+			"messageId": msgID,
+			"newBody":   newBody,
+			"isDelete":  false,
+		})
+	}
+	return SendResult{OK: true, Detail: "Message edited", Method: "xmpp"}, nil
+}
+
 func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 	a.mu.Lock()
 	changed := false

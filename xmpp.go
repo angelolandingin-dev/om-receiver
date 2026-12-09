@@ -413,8 +413,11 @@ type rawIQ struct {
 }
 
 type rawVCard struct {
+	Nickname    string         `xml:"NICKNAME"`
+	GroupName   string         `xml:"GROUPNAME"`
 	Title       string         `xml:"TITLE"`
 	Email       string         `xml:"EMAIL"`
+	EmailUserID string         `xml:"EMAIL>USERID"`
 	MobilePhone string         `xml:"MOBILE_PHONE"`
 	Photo       *rawVCardPhoto `xml:"PHOTO"`
 }
@@ -425,6 +428,8 @@ type rawVCardPhoto struct {
 }
 
 type VCardInfo struct {
+	Nickname     string
+	GroupName    string
 	Title        string
 	Email        string
 	Phone        string
@@ -1018,6 +1023,25 @@ func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoo
 		`<message to='%s' from='%s' type='%s'%s mtable='%s' dt='%s'><body></body><replace xmlns='urn:xmpp:message-correct:0' id='%s'/></message>`,
 		xmlEscape(target), xmlEscape(c.myJID), msgType, extra,
 		xmlEscape(tableName), xmlEscape(dt), xmlEscape(origMsgID),
+	)
+	return c.sendRaw(stanza)
+}
+
+func (c *XMPPClient) SendEditMessage(toJID, origMsgID, newBody, tableName string, isRoom bool) error {
+	if tableName == "" {
+		tableName = "M" + time.Now().Format("200601")
+	}
+	msgType := "chat"
+	extra := ""
+	if isRoom {
+		msgType = "groupchat"
+		extra += ` chatroom='1'`
+	}
+	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	stanza := fmt.Sprintf(
+		`<message to='%s' from='%s' type='%s'%s mtable='%s' dt='%s'><body>%s</body><replace xmlns='urn:xmpp:message-correct:0' id='%s'/></message>`,
+		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra,
+		xmlEscape(tableName), xmlEscape(dt), xmlEscape(newBody), xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
 }
@@ -1627,9 +1651,20 @@ func (c *XMPPClient) SendPresence(presenceType, show, statusText string) error {
 	return c.sendRaw(b.String())
 }
 
-func (c *XMPPClient) FetchMyVCard() (VCardInfo, error) {
+func (c *XMPPClient) FetchVCard(targetJID string) (VCardInfo, error) {
+	to := bareJID(strings.TrimSpace(targetJID))
+	if to == "" {
+		to = bareJID(c.myJID)
+	}
+	if to != "" && !strings.Contains(to, "@") {
+		to += "@a"
+	}
 	id := "vc_get_" + generateHexID(4)
-	stanza := fmt.Sprintf(`<iq id='%s' type='get'><vCard xmlns='vcard-temp'/></iq>`, xmlEscape(id))
+	// Output Messenger Server requires to='<bareJID>' and <filter xmlns='vcard-temp-filter'> to return profile fields
+	stanza := fmt.Sprintf(
+		`<iq id='%s' type='get' to='%s'><vCard xmlns='vcard-temp'><filter xmlns='vcard-temp-filter'><NICKNAME/><GROUPNAME/><MOBILE_PHONE/><EMAIL/><TITLE/><PHOTO/></filter></vCard></iq>`,
+		xmlEscape(id), xmlEscape(to),
+	)
 	resp, err := c.sendIQAndWait(id, stanza, 10*time.Second)
 	if err != nil {
 		return VCardInfo{}, err
@@ -1637,10 +1672,16 @@ func (c *XMPPClient) FetchMyVCard() (VCardInfo, error) {
 	if resp.Type == "error" || resp.VCard == nil {
 		return VCardInfo{}, errors.New("server returned no vCard")
 	}
+	email := strings.TrimSpace(resp.VCard.Email)
+	if email == "" {
+		email = strings.TrimSpace(resp.VCard.EmailUserID)
+	}
 	out := VCardInfo{
-		Title: strings.TrimSpace(resp.VCard.Title),
-		Email: strings.TrimSpace(resp.VCard.Email),
-		Phone: strings.TrimSpace(resp.VCard.MobilePhone),
+		Nickname:  strings.TrimSpace(resp.VCard.Nickname),
+		GroupName: strings.TrimSpace(resp.VCard.GroupName),
+		Title:     strings.TrimSpace(resp.VCard.Title),
+		Email:     email,
+		Phone:     strings.TrimSpace(resp.VCard.MobilePhone),
 	}
 	if resp.VCard.Photo != nil {
 		bv := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(resp.VCard.Photo.BinVal), "\r", ""), "\n", "")
@@ -1653,6 +1694,10 @@ func (c *XMPPClient) FetchMyVCard() (VCardInfo, error) {
 		}
 	}
 	return out, nil
+}
+
+func (c *XMPPClient) FetchMyVCard() (VCardInfo, error) {
+	return c.FetchVCard(c.myJID)
 }
 
 func (c *XMPPClient) UpdateMyVCard(title, email, phone string, photoJPEG []byte, removePhoto bool) error {

@@ -15,11 +15,15 @@ import (
 )
 
 type ProfileData struct {
-	DisplayName string `json:"displayName"`
-	Title       string `json:"title"`
-	Email       string `json:"email"`
-	Phone       string `json:"phone"`
-	AvatarURL   string `json:"avatarUrl"`
+	DisplayName     string `json:"displayName"`
+	GroupName       string `json:"groupName"`
+	Title           string `json:"title"`
+	Email           string `json:"email"`
+	Phone           string `json:"phone"`
+	PersonalMessage string `json:"personalMessage"`
+	Status          string `json:"status"`
+	AvatarURL       string `json:"avatarUrl"`
+	IsSelf          bool   `json:"isSelf"`
 }
 
 type ProfileUpdateRequest struct {
@@ -89,30 +93,59 @@ func (a *App) PickProfilePhoto() (string, error) {
 	})
 }
 
-func (a *App) GetMyProfile() ProfileData {
+func (a *App) GetUserProfile(chatKey, displayName string) ProfileData {
+	chatKey = strings.TrimSpace(chatKey)
+	displayName = strings.TrimSpace(displayName)
+
 	a.mu.RLock()
 	client := a.xmpp
-	displayName := a.status.SelfName
-	if displayName == "" {
-		displayName = a.auth.DisplayName
-	}
 	myBare := bareJID(a.auth.MyJID)
+	selfName := a.status.SelfName
+	if selfName == "" {
+		selfName = a.auth.DisplayName
+	}
+	targetJID := bareJID(chatKey)
+	if targetJID == "" && displayName == "" {
+		targetJID = myBare
+		displayName = selfName
+	}
 	out := ProfileData{DisplayName: displayName}
 	if a.meta != nil {
 		for _, c := range a.meta.Contacts {
-			if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
-				(displayName != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), strings.TrimSpace(displayName))) {
+			cBare := bareJID(c.UserKey)
+			if (targetJID != "" && strings.EqualFold(cBare, targetJID)) ||
+				(displayName != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), displayName)) {
+				if targetJID == "" && cBare != "" {
+					targetJID = cBare
+				}
+				if out.DisplayName == "" {
+					out.DisplayName = c.DisplayName
+				}
+				out.GroupName = c.GroupName
+				out.Title = c.Title
 				out.Email = c.Email
 				out.Phone = c.Phone
+				out.PersonalMessage = c.PersonalMessage
+				out.Status = c.Status
 				out.AvatarURL = c.AvatarURL
 				break
 			}
 		}
 	}
+	out.IsSelf = (myBare != "" && strings.EqualFold(targetJID, myBare)) ||
+		(selfName != "" && strings.EqualFold(out.DisplayName, selfName))
+	if out.IsSelf {
+		if out.PersonalMessage == "" {
+			out.PersonalMessage = a.status.PersonalMessage
+		}
+		if out.Status == "" {
+			out.Status = a.status.MyStatus
+		}
+	}
 	a.mu.RUnlock()
 
-	if client != nil {
-		if vc, err := client.FetchMyVCard(); err == nil {
+	if client != nil && targetJID != "" {
+		if vc, err := client.FetchVCard(targetJID); err == nil {
 			if vc.Title != "" {
 				out.Title = vc.Title
 			}
@@ -122,12 +155,49 @@ func (a *App) GetMyProfile() ProfileData {
 			if vc.Phone != "" {
 				out.Phone = vc.Phone
 			}
+			if vc.GroupName != "" && out.GroupName == "" {
+				out.GroupName = vc.GroupName
+			}
 			if vc.PhotoDataURL != "" {
 				out.AvatarURL = vc.PhotoDataURL
 			}
+			// Cache fetched vCard fields back into a.meta.Contacts
+			a.mu.Lock()
+			if a.meta != nil {
+				for i := range a.meta.Contacts {
+					c := &a.meta.Contacts[i]
+					if strings.EqualFold(bareJID(c.UserKey), targetJID) ||
+						(out.DisplayName != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), out.DisplayName)) {
+						if out.Title != "" {
+							c.Title = out.Title
+						}
+						if out.Email != "" {
+							c.Email = out.Email
+						}
+						if out.Phone != "" {
+							c.Phone = out.Phone
+						}
+						if out.AvatarURL != "" {
+							c.AvatarURL = out.AvatarURL
+						}
+					}
+				}
+			}
+			a.mu.Unlock()
 		}
 	}
 	return out
+}
+
+func (a *App) GetMyProfile() ProfileData {
+	a.mu.RLock()
+	myBare := bareJID(a.auth.MyJID)
+	selfName := a.status.SelfName
+	if selfName == "" {
+		selfName = a.auth.DisplayName
+	}
+	a.mu.RUnlock()
+	return a.GetUserProfile(myBare, selfName)
 }
 
 func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
@@ -174,6 +244,7 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 			c := &a.meta.Contacts[i]
 			if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
 				(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+				c.Title = title
 				c.Email = email
 				c.Phone = phone
 				if req.RemovePhoto {

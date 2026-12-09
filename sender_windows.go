@@ -38,6 +38,14 @@ type DeleteRequest struct {
 	IsFile    bool   `json:"isFile"`
 }
 
+type EditRequest struct {
+	ChatKey   string `json:"chatKey"`
+	MessageID string `json:"messageId"`
+	NewBody   string `json:"newBody"`
+	Table     string `json:"table"`
+	IsRoom    bool   `json:"isRoom"`
+}
+
 type ReactRequest struct {
 	ChatKey   string `json:"chatKey"`
 	MessageID string `json:"messageId"`

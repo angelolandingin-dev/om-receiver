@@ -20,6 +20,7 @@ type Contact struct {
 	UserKey         string `json:"userKey"`
 	DisplayName     string `json:"displayName"`
 	GroupName       string `json:"groupName"`
+	Title           string `json:"title"`
 	Email           string `json:"email"`
 	Phone           string `json:"phone"`
 	PersonalMessage string `json:"personalMessage"`
