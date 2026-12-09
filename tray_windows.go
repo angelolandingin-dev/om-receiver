@@ -28,7 +28,9 @@ const (
 	wmDestroy         = 0x0002
 	wmPaint           = 0x000F
 	wmClose           = 0x0010
+	wmSetCursor       = 0x0020
 	wmSetIcon         = 0x0080
+	idcHand           = 32649
 	wmCommand         = 0x0111
 	wmTimer           = 0x0113
 	wmLButtonUp       = 0x0202
@@ -210,6 +212,8 @@ var (
 	procTrackPopupMenu          = modUser32.NewProc("TrackPopupMenu")
 	procDestroyMenu             = modUser32.NewProc("DestroyMenu")
 	procGetCursorPos            = modUser32.NewProc("GetCursorPos")
+	procLoadCursorW             = modUser32.NewProc("LoadCursorW")
+	procSetCursor               = modUser32.NewProc("SetCursor")
 	procSetForegroundWindow     = modUser32.NewProc("SetForegroundWindow")
 	procShowWindow              = modUser32.NewProc("ShowWindow")
 	procIsIconic                = modUser32.NewProc("IsIconic")
@@ -367,11 +371,13 @@ func (tm *TrayManager) runLoop() {
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
+	handCursor, _, _ := procLoadCursorW.Call(0, idcHand)
 	toastClassName, _ := syscall.UTF16PtrFromString("OutpostCompactToastWnd")
 	toastWC := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		lpfnWndProc:   syscall.NewCallback(toastWndProc),
 		hInstance:     hInst,
+		hCursor:       handCursor,
 		lpszClassName: toastClassName,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&toastWC)))
@@ -497,6 +503,12 @@ func (tm *TrayManager) showCompactToastOnThread() {
 func toastWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	tm := globalTray
 	switch msg {
+	case wmSetCursor:
+		hCur, _, _ := procLoadCursorW.Call(0, idcHand)
+		if hCur != 0 {
+			procSetCursor.Call(hCur)
+		}
+		return 1
 	case wmPaint:
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
