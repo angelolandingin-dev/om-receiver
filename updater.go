@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -70,12 +71,72 @@ func isNewerVersion(latest, current string) bool {
 	return false
 }
 
+var (
+	updateCacheMu   sync.Mutex
+	lastReleaseETag string
+	lastReleaseInfo UpdateInfo
+)
+
+func fetchLatestReleaseViaRedirect(info UpdateInfo) (UpdateInfo, bool) {
+	webURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest", RepoOwner, RepoName)
+	req, err := http.NewRequest(http.MethodHead, webURL, nil)
+	if err != nil {
+		return info, false
+	}
+	req.Header.Set("User-Agent", fmt.Sprintf("Outpost/%s", AppVersion))
+	noRedirectClient := &http.Client{
+		Timeout: 12 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return info, false
+	}
+	_ = resp.Body.Close()
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return info, false
+	}
+	const marker = "/releases/tag/"
+	idx := strings.Index(loc, marker)
+	if idx == -1 {
+		return info, false
+	}
+	tag := strings.TrimSpace(loc[idx+len(marker):])
+	if q := strings.IndexAny(tag, "?#/"); q != -1 {
+		tag = tag[:q]
+	}
+	if tag == "" {
+		return info, false
+	}
+	ver := strings.TrimPrefix(tag, "v")
+	info.LatestVersion = ver
+	info.ReleaseURL = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", RepoOwner, RepoName, tag)
+	info.DownloadURL = fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/Outpost-windows-amd64.exe", RepoOwner, RepoName, tag)
+	info.AssetName = "Outpost-windows-amd64.exe"
+	info.HasUpdate = isNewerVersion(ver, info.CurrentVersion)
+	info.Error = ""
+	if info.HasUpdate {
+		info.ReleaseNotes = fmt.Sprintf("Outpost **%s** is available. Click **Download & Restart** to update, or **View on GitHub** for full release notes.", tag)
+	} else {
+		info.ReleaseNotes = fmt.Sprintf("You are running the latest release (**%s**).", tag)
+	}
+	return info, true
+}
+
 func fetchLatestReleaseInfo() UpdateInfo {
 	info := UpdateInfo{
 		CurrentVersion: strings.TrimPrefix(AppVersion, "v"),
 		CheckedAt:      time.Now().Format(time.RFC3339),
 		ReleaseURL:     fmt.Sprintf("https://github.com/%s/%s/releases", RepoOwner, RepoName),
 	}
+
+	updateCacheMu.Lock()
+	cachedETag := lastReleaseETag
+	cachedInfo := lastReleaseInfo
+	updateCacheMu.Unlock()
 
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", RepoOwner, RepoName)
 	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
@@ -84,27 +145,46 @@ func fetchLatestReleaseInfo() UpdateInfo {
 		return info
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", fmt.Sprintf("om-receiver/%s", AppVersion))
+	req.Header.Set("User-Agent", fmt.Sprintf("Outpost/%s", AppVersion))
+	if cachedETag != "" {
+		req.Header.Set("If-None-Match", cachedETag)
+	}
 
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
+		if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
+			return fallback
+		}
 		info.Error = fmt.Sprintf("update check failed: %v", err)
 		return info
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotModified && cachedInfo.LatestVersion != "" {
+		cachedInfo.CurrentVersion = info.CurrentVersion
+		cachedInfo.CheckedAt = info.CheckedAt
+		cachedInfo.HasUpdate = isNewerVersion(cachedInfo.LatestVersion, cachedInfo.CurrentVersion)
+		cachedInfo.Error = ""
+		return cachedInfo
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		info.LatestVersion = info.CurrentVersion
 		return info
 	}
 	if resp.StatusCode != http.StatusOK {
+		if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
+			return fallback
+		}
 		info.Error = fmt.Sprintf("GitHub API returned status %d", resp.StatusCode)
 		return info
 	}
 
 	var rel githubRelease
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
+			return fallback
+		}
 		info.Error = fmt.Sprintf("failed to decode release: %v", err)
 		return info
 	}
@@ -130,6 +210,13 @@ func fetchLatestReleaseInfo() UpdateInfo {
 		if strings.Contains(lower, "amd64") || strings.Contains(lower, "windows") {
 			break
 		}
+	}
+
+	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
+		updateCacheMu.Lock()
+		lastReleaseETag = etag
+		lastReleaseInfo = info
+		updateCacheMu.Unlock()
 	}
 
 	return info
