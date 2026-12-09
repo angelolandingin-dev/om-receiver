@@ -3330,25 +3330,37 @@ html[data-style="thread"] .msg-group:hover {
   object-fit: contain;
 }
 
-/* Settings Controls */
+/* Settings Controls (Modern Overhaul) */
 .setting-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-surface) 72%, var(--bg-app));
+  border: 1px solid var(--border);
 }
 
 .section-label {
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-3);
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 }
 
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
+}
+
+.segmented-wrap {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 340px;
 }
 
 .theme-card {
@@ -4547,8 +4559,9 @@ html[data-theme="light"] .md-body code.md-inline-code {
 /* ================= WIDE TABBED SETTINGS MODAL ================= */
 .modal-settings {
   width: min(760px, 92vw);
+  width: min(920px, 92vw);
   max-width: 92vw;
-  height: min(580px, 86vh);
+  height: min(680px, 86vh);
   display: flex;
   flex-direction: column;
 }
@@ -4561,7 +4574,7 @@ html[data-theme="light"] .md-body code.md-inline-code {
 }
 
 .settings-nav {
-  width: 172px;
+  width: 198px;
   flex-shrink: 0;
   padding: 14px 10px;
   border-right: 1px solid var(--border);
@@ -4573,14 +4586,22 @@ html[data-theme="light"] .md-body code.md-inline-code {
 
 .settings-nav-btn {
   width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   text-align: left;
-  padding: 8px 11px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.8px;
   font-weight: 560;
   color: var(--text-2);
   background: transparent;
-  transition: background 0.12s, color 0.12s;
+  transition: background 0.14s, color 0.14s, transform 0.1s;
+}
+
+.settings-nav-btn svg {
+  flex-shrink: 0;
+  opacity: 0.78;
 }
 
 .settings-nav-btn:hover {
@@ -4592,6 +4613,12 @@ html[data-theme="light"] .md-body code.md-inline-code {
   background: color-mix(in srgb, var(--accent) 16%, var(--bg-elevated));
   color: var(--text-1);
   font-weight: 650;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.settings-nav-btn.active svg {
+  color: var(--accent);
+  opacity: 1;
 }
 
 .settings-panes {
@@ -4599,17 +4626,73 @@ html[data-theme="light"] .md-body code.md-inline-code {
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 18px 22px;
+  padding: 20px 24px;
 }
 
 .settings-pane {
   display: none;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 .settings-pane.active {
   display: flex;
+}
+
+/* ================= BUZZ VISUAL EFFECTS ================= */
+.buzz-fx-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 140;
+}
+
+.buzz-fx-overlay.buzz-fx-thunder {
+  background: radial-gradient(circle at 50% 25%, rgba(210, 232, 255, 0.72), rgba(99, 140, 255, 0.24) 45%, transparent 78%);
+  animation: buzzThunderFlash 0.95s ease-out forwards;
+}
+
+.buzz-fx-overlay.buzz-fx-pulse {
+  box-shadow: inset 0 0 0 4px var(--accent), inset 0 0 64px color-mix(in srgb, var(--accent) 45%, transparent);
+  animation: buzzPulseGlow 0.9s ease-out forwards;
+}
+
+@keyframes buzzThunderFlash {
+  0% { opacity: 0; }
+  8% { opacity: 0.95; }
+  16% { opacity: 0.12; }
+  26% { opacity: 0.85; }
+  40% { opacity: 0.08; }
+  52% { opacity: 0.55; }
+  100% { opacity: 0; }
+}
+
+@keyframes buzzPulseGlow {
+  0% { opacity: 0; }
+  20% { opacity: 1; }
+  60% { opacity: 0.55; }
+  100% { opacity: 0; }
+}
+
+/* Recent chat hover remove button */
+.recent-remove-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 11px;
+  color: var(--text-3);
+  background: transparent;
+  flex-shrink: 0;
+}
+.convo-row:hover .recent-remove-btn {
+  display: inline-flex;
+}
+.recent-remove-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
 }
 
 /* ================= UNIFIED CONTEXT MENU ================= */

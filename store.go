@@ -271,6 +271,32 @@ func upsertOMDBUserPhoto(profileDir string, serverUserID int64, photoKey string)
 	)
 }
 
+func normalizeDBStatus(raw string) string {
+	s := strings.TrimSpace(raw)
+	switch strings.ToLower(s) {
+	case "", "f", "false", "0", "offline", "unavailable":
+		return "Offline"
+	case "t", "true", "1", "available", "online", "chat", "none":
+		return "Online"
+	case "away":
+		return "Away"
+	case "xa", "idle":
+		return "Idle"
+	case "dnd", "busy":
+		return "Busy"
+	case "lunch":
+		return "Lunch"
+	case "meet", "meeting":
+		return "Meeting"
+	case "mobile":
+		return "Mobile"
+	case "invisible":
+		return "Invisible"
+	default:
+		return s
+	}
+}
+
 func loadAvatarDataURL(photoKey string, serverUserID int64) string {
 	key := strings.TrimSpace(photoKey)
 	if key == "" {
@@ -498,7 +524,7 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 				); scanErr == nil {
 					c.DisplayName = strings.TrimSpace(c.DisplayName)
 					c.GroupName = strings.TrimSpace(c.GroupName)
-					c.Status = strings.TrimSpace(c.Status)
+					c.Status = normalizeDBStatus(c.Status)
 					c.IsActive = toBool(isAct)
 					c.IsHidden = toBool(isHid)
 					if c.ServerUserID > 0 {

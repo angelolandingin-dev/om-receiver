@@ -85,6 +85,7 @@
 
   const TAB_TITLES = {
     all: "Messages",
+    recent: "Recent Chats",
     dms: "Direct Messages",
     rooms: "Chat Rooms",
     directory: "People",
@@ -772,14 +773,15 @@
   }
 
   function isImagePath(p) {
-    return /\.(png|jpe?g|gif|webp)$/i.test(String(p || ""));
+    return /\.(png|jpe?g|jfif|gif|webp|bmp|avif|ico|svg)$/i.test(String(p || ""));
   }
 
   function normalizeStatusLabel(s) {
     const raw = String(s || "").trim();
     const v = raw.toLowerCase();
     if (!v) return "";
-    if (v === "f" || v === "available" || v === "online" || v === "chat") return "Online";
+    if (v === "f" || v === "false" || v === "0" || v === "offline" || v === "unavailable") return "Offline";
+    if (v === "t" || v === "true" || v === "1" || v === "available" || v === "online" || v === "chat" || v === "none") return "Online";
     if (v === "xa" || v === "idle") return "Idle";
     if (v === "away" || v.includes("step")) return "Away";
     if (v === "lunch") return "Lunch";
@@ -787,7 +789,6 @@
     if (v === "dnd" || v === "busy" || v.includes("disturb")) return "Busy";
     if (v === "mobile") return "Mobile";
     if (v === "invisible") return "Invisible";
-    if (v === "offline" || v === "unavailable") return "Offline";
     return raw;
   }
 
@@ -872,52 +873,212 @@
   function playBuzzSound(force = false) {
     if (!force && (state.config.doNotDisturb || !state.config.soundEnabled)) return;
     const cfg = state.draftConfig || state.config;
+    const preset = cfg.buzzSound || "classic";
     const vol = Math.max(0.1, Math.min(1, Number(cfg.soundVolume || 75) / 100));
     try {
       const ctx = getAudioCtx();
       const now = ctx.currentTime;
-      // Classic urgent double-burst buzzer
-      [0, 0.22].forEach((offset) => {
+      const playTone = (type, freq, start, dur, peak, endFreq = null) => {
         const osc = ctx.createOscillator();
-        const mod = ctx.createOscillator();
-        const modGain = ctx.createGain();
         const gain = ctx.createGain();
-
-        osc.type = "sawtooth";
-        osc.frequency.setValueAtTime(195, now + offset);
-        mod.type = "square";
-        mod.frequency.setValueAtTime(28, now + offset);
-        modGain.gain.setValueAtTime(42, now + offset);
-
-        mod.connect(modGain).connect(osc.frequency);
-        gain.gain.setValueAtTime(0.001, now + offset);
-        gain.gain.linearRampToValueAtTime(0.32 * vol, now + offset + 0.015);
-        gain.gain.setValueAtTime(0.30 * vol, now + offset + 0.14);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.19);
-
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, start);
+        if (endFreq != null) osc.frequency.exponentialRampToValueAtTime(endFreq, start + dur);
+        gain.gain.setValueAtTime(0.0008, start);
+        gain.gain.linearRampToValueAtTime(peak * vol, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0008, start + dur);
         osc.connect(gain).connect(ctx.destination);
-        mod.start(now + offset);
-        osc.start(now + offset);
-        mod.stop(now + offset + 0.2);
-        osc.stop(now + offset + 0.2);
-      });
+        osc.start(start);
+        osc.stop(start + dur + 0.02);
+      };
+
+      if (preset === "thunder") {
+        // Sharp lightning crack + deep rolling thunder rumble
+        const len = Math.floor(ctx.sampleRate * 1.15);
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          const t = i / ctx.sampleRate;
+          const env = t < 0.06 ? 1.0 : Math.exp(-(t - 0.06) * 2.8);
+          data[i] = (Math.random() * 2 - 1) * env;
+        }
+        const noise = ctx.createBufferSource();
+        noise.buffer = buf;
+        const filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(2600, now);
+        filter.frequency.exponentialRampToValueAtTime(110, now + 0.9);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.55 * vol, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.12);
+        noise.connect(filter).connect(gain).connect(ctx.destination);
+        noise.start(now);
+        playTone("sine", 95, now, 0.75, 0.36, 38);
+      } else if (preset === "klaxon") {
+        [0, 0.24].forEach((offset) => {
+          playTone("sawtooth", 440, now + offset, 0.19, 0.24, 587);
+          playTone("square", 220, now + offset, 0.19, 0.14, 293);
+        });
+      } else if (preset === "sonar") {
+        playTone("sine", 1320, now, 0.35, 0.28);
+        playTone("sine", 1320, now + 0.28, 0.45, 0.18);
+      } else if (preset === "doorbell") {
+        playTone("triangle", 659.25, now, 0.34, 0.30);
+        playTone("triangle", 523.25, now + 0.26, 0.48, 0.28);
+      } else if (preset === "retro") {
+        [523, 659, 784, 1046].forEach((f, idx) => {
+          playTone("square", f, now + idx * 0.065, 0.08, 0.18);
+        });
+      } else {
+        // Classic urgent double-burst buzzer
+        [0, 0.22].forEach((offset) => {
+          const osc = ctx.createOscillator();
+          const mod = ctx.createOscillator();
+          const modGain = ctx.createGain();
+          const gain = ctx.createGain();
+
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(195, now + offset);
+          mod.type = "square";
+          mod.frequency.setValueAtTime(28, now + offset);
+          modGain.gain.setValueAtTime(42, now + offset);
+
+          mod.connect(modGain).connect(osc.frequency);
+          gain.gain.setValueAtTime(0.001, now + offset);
+          gain.gain.linearRampToValueAtTime(0.32 * vol, now + offset + 0.015);
+          gain.gain.setValueAtTime(0.30 * vol, now + offset + 0.14);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.19);
+
+          osc.connect(gain).connect(ctx.destination);
+          mod.start(now + offset);
+          osc.start(now + offset);
+          mod.stop(now + offset + 0.2);
+          osc.stop(now + offset + 0.2);
+        });
+      }
     } catch (_) {}
   }
 
   function triggerBuzzAlert(senderName, forceSound = false) {
+    const cfg = state.draftConfig || state.config;
     playBuzzSound(forceSound);
-    api()?.ShakeWindow?.();
 
-    const shell = $("appShell");
-    shell.classList.remove("buzzing");
-    void shell.offsetWidth;
-    shell.classList.add("buzzing");
-    setTimeout(() => shell.classList.remove("buzzing"), 500);
+    const animOn = cfg.buzzAnimEnabled !== false;
+    const animStyle = cfg.buzzAnimStyle || "thunder";
+    if (animOn && animStyle !== "none") {
+      if (animStyle === "shake" || animStyle === "thunder") {
+        api()?.ShakeWindow?.();
+        const shell = $("appShell");
+        shell.classList.remove("buzzing");
+        void shell.offsetWidth;
+        shell.classList.add("buzzing");
+        setTimeout(() => shell.classList.remove("buzzing"), 520);
+      }
+      const fx = $("buzzFxOverlay");
+      if (fx && (animStyle === "thunder" || animStyle === "pulse")) {
+        fx.className = "buzz-fx-overlay";
+        void fx.offsetWidth;
+        fx.classList.add(animStyle === "thunder" ? "buzz-fx-thunder" : "buzz-fx-pulse");
+        clearTimeout(state.buzzFxTimer);
+        state.buzzFxTimer = setTimeout(() => {
+          fx.className = "buzz-fx-overlay hidden";
+        }, 980);
+      }
+    }
 
     $("buzzBannerText").textContent = `${senderName || "Someone"} buzzed you!`;
     $("buzzBanner").classList.remove("hidden");
     clearTimeout(state.buzzBannerTimer);
     state.buzzBannerTimer = setTimeout(() => $("buzzBanner").classList.add("hidden"), 8000);
+  }
+
+  // Extract Opera GX-style matching dark/light background & vibrant accent from a wallpaper image
+  function extractThemeColorsFromDataURL(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = 64, h = 64;
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, w, h);
+          const { data } = ctx.getImageData(0, 0, w, h);
+
+          let bgR = 0, bgG = 0, bgB = 0, bgCount = 0;
+          const buckets = new Map();
+          for (let i = 0; i < data.length; i += 4) {
+            const a = data[i + 3];
+            if (a < 180) continue;
+            const r = data[i], g = data[i + 1], b = data[i + 2];
+            bgR += r; bgG += g; bgB += b; bgCount++;
+
+            const max = Math.max(r, g, b), min = Math.min(r, g, b);
+            const sat = max === 0 ? 0 : (max - min) / max;
+            const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+            if (sat < 0.22 || lum < 0.16 || lum > 0.90) continue;
+            const key = `${r >> 4},${g >> 4},${b >> 4}`;
+            const cur = buckets.get(key) || { r: 0, g: 0, b: 0, score: 0, n: 0 };
+            cur.r += r; cur.g += g; cur.b += b; cur.n++;
+            cur.score += sat * sat * (1 - Math.abs(lum - 0.56));
+            buckets.set(key, cur);
+          }
+          if (!bgCount) return reject(new Error("Empty image"));
+
+          // Build a deep ambient background tint from the image's average hue
+          const avgR = bgR / bgCount, avgG = bgG / bgCount, avgB = bgB / bgCount;
+          const toHex = (r, g, b) =>
+            "#" + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+
+          const curTheme = String(state.draftConfig?.theme || state.config.theme || "obsidian").toLowerCase();
+          const isLight = ["light", "latte", "solarized", "sakura"].includes(curTheme);
+          const bgHex = isLight
+            ? toHex(226 + (avgR - 128) * 0.14, 226 + (avgG - 128) * 0.14, 226 + (avgB - 128) * 0.14)
+            : toHex(12 + avgR * 0.14, 13 + avgG * 0.14, 18 + avgB * 0.16);
+
+          let best = null;
+          for (const b of buckets.values()) {
+            if (!best || b.score > best.score) best = b;
+          }
+          let accR = best ? best.r / best.n : avgR;
+          let accG = best ? best.g / best.n : avgG;
+          let accB = best ? best.b / best.n : avgB;
+          // Boost visibility so accent pops cleanly against the chosen background
+          const accLum = (0.2126 * accR + 0.7152 * accG + 0.0722 * accB) / 255;
+          if (!isLight && accLum < 0.42) {
+            const lift = 0.48 / Math.max(accLum, 0.15);
+            accR = Math.min(245, accR * lift);
+            accG = Math.min(245, accG * lift);
+            accB = Math.min(245, accB * lift);
+          } else if (isLight && accLum > 0.58) {
+            const scale = 0.45 / accLum;
+            accR *= scale; accG *= scale; accB *= scale;
+          }
+          resolve({ bgColor: bgHex, accent: toHex(accR, accG, accB) });
+        } catch (e) {
+          reject(e);
+        }
+      };
+      img.onerror = () => reject(new Error("Could not decode wallpaper"));
+      img.src = dataUrl;
+    });
+  }
+
+  async function applyAutoThemeFromWallpaper(wallpaperPath, silent = false) {
+    if (!wallpaperPath || !state.draftConfig) return;
+    try {
+      const dataUrl = await api().GetImageDataURL(wallpaperPath);
+      if (!dataUrl) return;
+      const { bgColor, accent } = await extractThemeColorsFromDataURL(dataUrl);
+      state.draftConfig.bgColor = bgColor;
+      state.draftConfig.accent = accent;
+      syncSettingsUI(state.draftConfig);
+      applyAppearance(state.draftConfig);
+      if (!silent) showToast(`Matched colors: ${bgColor} / ${accent}`, "success", 2200);
+    } catch (err) {
+      if (!silent) showToast("Could not extract colors from wallpaper", "error", 2400);
+    }
   }
 
   async function resolveCustomCssLocalUrls(cssText) {
@@ -1540,7 +1701,22 @@
       return;
     }
 
-    const filtered = convos.filter((c) => {
+    let listSource = convos;
+    if (state.tab === "recent") {
+      const recentOrder = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
+      const byKey = new Map(convos.map((c) => [c.key, c]));
+      const ordered = [];
+      for (const rk of recentOrder) {
+        if (byKey.has(rk)) ordered.push(byKey.get(rk));
+      }
+      if (!ordered.length) {
+        // Seed initial Recent view with top 15 active conversations if user hasn't opened any yet
+        ordered.push(...convos.filter((c) => c.lastMsg).slice(0, 15));
+      }
+      listSource = ordered;
+    }
+
+    const filtered = listSource.filter((c) => {
       if (state.tab === "rooms" && !c.isRoom) return false;
       if (state.unreadOnly && !(state.unreadByConvo.get(c.key) > 0)) return false;
       if (!q) return true;
@@ -1554,7 +1730,11 @@
 
     if (!filtered.length) {
       $("convoList").innerHTML = `<div class="sidebar-empty">${
-        state.unreadOnly ? "All caught up — no unread chats" : "No matching conversations"
+        state.tab === "recent"
+          ? "No recent chats yet — open any conversation to pin it here"
+          : state.unreadOnly
+            ? "All caught up — no unread chats"
+            : "No matching conversations"
       }</div>`;
       return;
     }
@@ -1603,6 +1783,7 @@
                   ${isConvoPinned(c.key) ? `<span class="convo-flag" title="Pinned">📌</span>` : ""}
                   ${isConvoMuted(c.key) ? `<span class="convo-flag" title="Muted">🔇</span>` : ""}
                   ${unread > 0 ? `<span class="unread-pill">${unread}</span>` : ""}
+                  ${state.tab === "recent" ? `<span class="recent-remove-btn" data-remove-recent="${esc(c.key)}" title="Remove from Recent">✕</span>` : ""}
                 </span>
               </div>
             </div>
@@ -2360,10 +2541,11 @@
     let fileHtml = "";
     if (m.isFile || m.filePath) {
       const fname = m.fileName || (m.filePath ? m.filePath.split(/[\\/]/).pop() : "Attachment");
-      if (state.config.showInlineImages && m.filePath && isImagePath(m.filePath)) {
+      const imgSource = m.filePath || (isImagePath(fname) ? fname : "");
+      if (state.config.showInlineImages && imgSource && isImagePath(imgSource)) {
         fileHtml += `
-          <div class="img-preview-wrap" data-lightbox-path="${esc(m.filePath)}" data-lightbox-name="${esc(fname)}" title="Click to enlarge">
-            <img class="img-preview" data-img-path="${esc(m.filePath)}" alt="${esc(fname)}" />
+          <div class="img-preview-wrap" data-lightbox-path="${esc(imgSource)}" data-lightbox-name="${esc(fname)}" title="Click to enlarge">
+            <img class="img-preview" data-img-path="${esc(imgSource)}" alt="${esc(fname)}" />
           </div>`;
       }
       const fStatus = getFileTransferStatus(m);
@@ -2617,10 +2799,15 @@
       const pinAfterLoad = () => {
         if (state.pinBottom) scrollToBottom(false);
       };
+      const onImgFail = () => {
+        state.imageCache.set(p, "");
+        img.closest(".img-preview-wrap")?.remove();
+      };
       if (state.imageCache.has(p)) {
         const cached = state.imageCache.get(p);
         if (cached) {
           img.onload = pinAfterLoad;
+          img.onerror = onImgFail;
           img.src = cached;
           pinAfterLoad();
         } else {
@@ -2630,13 +2817,17 @@
       }
       try {
         const url = await api().GetImageDataURL(p);
+        if (!url) {
+          onImgFail();
+          continue;
+        }
         state.imageCache.set(p, url);
         img.onload = pinAfterLoad;
+        img.onerror = onImgFail;
         img.src = url;
         pinAfterLoad();
       } catch (_) {
-        state.imageCache.set(p, "");
-        img.closest(".img-preview-wrap")?.remove();
+        onImgFail();
       }
     }
     hydrateMarkdownPreviews();
@@ -2739,6 +2930,15 @@
     renderAttachQueue();
   }
 
+  function touchRecentConvo(key) {
+    if (!key) return;
+    const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
+    const next = [key, ...prev.filter((k) => k !== key)].slice(0, 25);
+    if (prev[0] === next[0] && prev.length === next.length) return;
+    state.config.recentConvos = next;
+    api()?.SaveConfig?.(state.config).catch(() => {});
+  }
+
   function selectConversation(key, jumpMsgId = "", jumpMsgKey = "") {
     if (state.activeConvo && state.activeConvo !== key) {
       saveDraftForConvo(state.activeConvo);
@@ -2747,6 +2947,7 @@
       state.inspectorLimit = 48;
     }
     state.activeConvo = key;
+    touchRecentConvo(key);
     state.unreadByConvo.delete(key);
     const notifStack = $("notifStack");
     if (notifStack && key) {
@@ -3566,6 +3767,22 @@
     document.querySelectorAll("#soundPresetPicker button").forEach((b) =>
       b.classList.toggle("active", b.dataset.soundVal === (cfg.soundPreset || "chime"))
     );
+    document.querySelectorAll("#buzzSoundPicker button").forEach((b) =>
+      b.classList.toggle("active", b.dataset.buzzSound === (cfg.buzzSound || "classic"))
+    );
+    document.querySelectorAll("#buzzAnimPicker button").forEach((b) =>
+      b.classList.toggle("active", b.dataset.buzzAnim === (cfg.buzzAnimStyle || "thunder"))
+    );
+    if ($("buzzAnimToggle")) $("buzzAnimToggle").checked = cfg.buzzAnimEnabled !== false;
+    if ($("buzzAnimStyleRow")) {
+      $("buzzAnimStyleRow").style.opacity = cfg.buzzAnimEnabled === false ? "0.45" : "1";
+    }
+    if ($("autoThemeWallpaperToggle")) {
+      $("autoThemeWallpaperToggle").checked = Boolean(cfg.autoThemeFromWallpaper);
+    }
+    if ($("extractWallpaperColorsBtn")) {
+      $("extractWallpaperColorsBtn").disabled = !(cfg.chatWallpaper || "").trim();
+    }
     document.querySelectorAll("#accentSwatches button").forEach((b) =>
       b.classList.toggle("active", b.dataset.color.toLowerCase() === (cfg.accent || "").toLowerCase())
     );
@@ -4291,6 +4508,16 @@
     };
 
     $("convoList").onclick = (e) => {
+      const rem = e.target.closest("[data-remove-recent]");
+      if (rem) {
+        e.stopPropagation();
+        const k = rem.dataset.removeRecent;
+        const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
+        state.config.recentConvos = prev.filter((x) => x !== k);
+        api()?.SaveConfig?.(state.config).catch(() => {});
+        renderSidebar();
+        return;
+      }
       const row = e.target.closest(".convo-row");
       if (!row) return;
       selectConversation(row.dataset.convo, row.dataset.jumpId || "", row.dataset.jumpKey || "");
@@ -5312,9 +5539,57 @@
           state.draftConfig.chatWallpaper = p;
           syncSettingsUI(state.draftConfig);
           applyAppearance(state.draftConfig);
+          if (state.draftConfig.autoThemeFromWallpaper) {
+            await applyAutoThemeFromWallpaper(p, false);
+          }
         } catch (err) {
           showToast(String(err).replace(/^Error:\s*/i, ""), "error");
         }
+      };
+    }
+
+    if ($("extractWallpaperColorsBtn")) {
+      $("extractWallpaperColorsBtn").onclick = async () => {
+        if (!state.draftConfig || !state.draftConfig.chatWallpaper) return;
+        await applyAutoThemeFromWallpaper(state.draftConfig.chatWallpaper, false);
+      };
+    }
+
+    if ($("autoThemeWallpaperToggle")) {
+      $("autoThemeWallpaperToggle").onchange = async (e) => {
+        if (!state.draftConfig) return;
+        state.draftConfig.autoThemeFromWallpaper = e.target.checked;
+        if (e.target.checked && state.draftConfig.chatWallpaper) {
+          await applyAutoThemeFromWallpaper(state.draftConfig.chatWallpaper, false);
+        }
+      };
+    }
+
+    if ($("buzzSoundPicker")) {
+      $("buzzSoundPicker").onclick = (e) => {
+        const btn = e.target.closest("button");
+        if (!btn || !state.draftConfig) return;
+        state.draftConfig.buzzSound = btn.dataset.buzzSound;
+        syncSettingsUI(state.draftConfig);
+        playBuzzSound(true);
+      };
+    }
+
+    if ($("buzzAnimToggle")) {
+      $("buzzAnimToggle").onchange = (e) => {
+        if (!state.draftConfig) return;
+        state.draftConfig.buzzAnimEnabled = e.target.checked;
+        syncSettingsUI(state.draftConfig);
+      };
+    }
+
+    if ($("buzzAnimPicker")) {
+      $("buzzAnimPicker").onclick = (e) => {
+        const btn = e.target.closest("button");
+        if (!btn || !state.draftConfig) return;
+        state.draftConfig.buzzAnimStyle = btn.dataset.buzzAnim;
+        syncSettingsUI(state.draftConfig);
+        triggerBuzzAlert("Preview", true);
       };
     }
 
@@ -5670,12 +5945,28 @@
 
     window.runtime.EventsOn("om:message", (msg) => {
       if (!msg) return;
-      if (msg.messageId && state.messages.some((m) => m.messageId === msg.messageId)) {
-        return;
+      if (msg.messageId) {
+        const existingIdx = state.messages.findIndex((m) => m.messageId === msg.messageId);
+        if (existingIdx !== -1) {
+          const cur = state.messages[existingIdx];
+          let changed = false;
+          for (const f of ["isFile", "fileName", "filePath", "fileSize", "fileMode", "fileDescription", "isAcknowledgement"]) {
+            if (msg[f] && !cur[f]) {
+              cur[f] = msg[f];
+              changed = true;
+            }
+          }
+          if (changed) {
+            renderSidebar();
+            if (state.activeConvo === messageConvoKey(cur)) renderTimeline(false);
+          }
+          return;
+        }
       }
       state.messages.push(msg);
 
       const key = messageConvoKey(msg);
+      touchRecentConvo(key);
       const freshKey = `${msg.table}:${msg.logId}`;
       state.freshIds.add(freshKey);
       setTimeout(() => state.freshIds.delete(freshKey), 2500);

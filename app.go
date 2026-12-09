@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -568,7 +569,8 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnReaction:     a.handleXMPPReaction,
 		OnAck:          a.handleXMPPAck,
 		OnReplace:      a.handleXMPPReplace,
-		OnPresence:     a.handleXMPPPresence,
+		OnPresence:         a.handleXMPPPresence,
+		OnPresenceSnapshot: a.handleXMPPPresenceSnapshot,
 		OnTyping:       a.handleXMPPTyping,
 		OnReceipt:      a.handleXMPPReceipt,
 		OnProfileZip:   a.handleProfileZip,
@@ -718,6 +720,11 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			if c.PersonalMessage == "" {
 				c.PersonalMessage = existing.PersonalMessage
 			}
+			if c.Status == "" {
+				c.Status = existing.Status
+			} else {
+				c.Status = normalizeDBStatus(c.Status)
+			}
 			if c.PhotoKey == "" {
 				c.PhotoKey = existing.PhotoKey
 			}
@@ -856,11 +863,52 @@ func (a *App) handleXMPPMessage(msg Message) {
 		}
 		resolveMessageIdentity(&msg, a.meta, a.status.SelfName)
 	}
-	// Deduplicate by MessageID so server backlog sync never creates duplicate rows
+	// Deduplicate by MessageID; if an attachment/caption arrives for an existing ID, merge it instead of dropping
 	if id := strings.TrimSpace(msg.MessageID); id != "" {
 		for i := len(a.messages) - 1; i >= 0; i-- {
 			if a.messages[i].MessageID == id {
+				cur := &a.messages[i]
+				updated := false
+				if msg.IsFile && !cur.IsFile {
+					cur.IsFile = true
+					updated = true
+				}
+				if msg.FileName != "" && cur.FileName == "" {
+					cur.FileName = msg.FileName
+					updated = true
+				}
+				if msg.FilePath != "" && cur.FilePath == "" {
+					cur.FilePath = msg.FilePath
+					updated = true
+				}
+				if msg.FileSize != "" && cur.FileSize == "" {
+					cur.FileSize = msg.FileSize
+					updated = true
+				}
+				if msg.FileMode != "" && cur.FileMode == "" {
+					cur.FileMode = msg.FileMode
+					updated = true
+				}
+				if msg.FileDescription != "" && cur.FileDescription == "" {
+					cur.FileDescription = msg.FileDescription
+					updated = true
+				}
+				if msg.IsAcknowledgement && !cur.IsAcknowledgement {
+					cur.IsAcknowledgement = true
+					updated = true
+				}
+				if !updated {
+					a.mu.Unlock()
+					return
+				}
+				mergedMsg := *cur
+				profDir := a.profileDir
+				username := a.auth.Username
 				a.mu.Unlock()
+				go upsertOMLogMessage(profDir, username, mergedMsg)
+				if a.ctx != nil {
+					runtime.EventsEmit(a.ctx, "om:message", mergedMsg)
+				}
 				return
 			}
 		}
@@ -1208,6 +1256,103 @@ func (a *App) EditMessage(req EditRequest) (SendResult, error) {
 	return SendResult{OK: true, Detail: "Message edited", Method: "xmpp"}, nil
 }
 
+func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
+	byBare := make(map[string]XMPPPresenceEvent, len(events))
+	byUID := make(map[int64]XMPPPresenceEvent, len(events))
+	for _, ev := range events {
+		b := strings.ToLower(bareJID(ev.FromJID))
+		if b == "" {
+			continue
+		}
+		byBare[b] = ev
+		if uid, err := strconv.ParseInt(jidLocalPart(b), 10, 64); err == nil && uid > 0 {
+			byUID[uid] = ev
+		}
+	}
+
+	a.mu.Lock()
+	var missingUIDs []int64
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	selfStatusChanged := false
+	myBare := strings.ToLower(bareJID(a.auth.MyJID))
+	if ev, ok := byBare[myBare]; ok && myBare != "" {
+		if ev.Status != "" && a.status.MyStatus != ev.Status {
+			a.status.MyStatus = ev.Status
+			selfStatusChanged = true
+		}
+		if ev.StatusText != "" && a.status.PersonalMessage != ev.StatusText {
+			a.status.PersonalMessage = ev.StatusText
+			selfStatusChanged = true
+		}
+	}
+	if a.meta != nil {
+		for i := range a.meta.Contacts {
+			c := &a.meta.Contacts[i]
+			cBare := strings.ToLower(bareJID(c.UserKey))
+			ev, online := byBare[cBare]
+			if !online && c.ServerUserID > 0 {
+				ev, online = byUID[c.ServerUserID]
+			}
+			if online {
+				c.Status = ev.Status
+				if ev.StatusText != "" {
+					c.PersonalMessage = ev.StatusText
+				}
+				if pk := strings.TrimSpace(ev.PhotoKey); pk != "" {
+					if c.ServerUserID > 0 {
+						a.meta.PhotoKeysByServerID[c.ServerUserID] = pk
+					}
+					if c.PhotoKey != pk || c.AvatarURL == "" {
+						c.PhotoKey = pk
+						if av := loadAvatarDataURL(pk, c.ServerUserID); av != "" {
+							c.AvatarURL = av
+						} else if c.ServerUserID > 0 {
+							missingUIDs = append(missingUIDs, c.ServerUserID)
+						}
+					}
+				}
+			} else {
+				// cmd='46' is the authoritative list of all currently online users; everyone else is Offline
+				c.Status = "Offline"
+			}
+			if c.ServerUserID > 0 {
+				a.meta.UsersByServerID[c.ServerUserID] = *c
+			}
+			if c.DisplayName != "" {
+				a.meta.UsersByName[strings.ToLower(c.DisplayName)] = *c
+			}
+		}
+		for uid, ev := range byUID {
+			if pk := strings.TrimSpace(ev.PhotoKey); pk != "" {
+				a.meta.PhotoKeysByServerID[uid] = pk
+				if !profilePhotoFileExists(pk) {
+					missingUIDs = append(missingUIDs, uid)
+				}
+			}
+		}
+		contactsCopy = append([]Contact{}, a.meta.Contacts...)
+		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+	}
+	statusCopy := a.status
+	a.mu.Unlock()
+
+	if a.ctx != nil {
+		if len(contactsCopy) > 0 {
+			runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+				"contacts":  contactsCopy,
+				"chatrooms": roomsCopy,
+			})
+		}
+		if selfStatusChanged {
+			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+		}
+	}
+	if len(missingUIDs) > 0 {
+		a.queueProfilePhotoDownload(missingUIDs...)
+	}
+}
+
 func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 	a.mu.Lock()
 	changed := false
@@ -1262,17 +1407,35 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 	}
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	selfStatusChanged := false
+	myBare := bareJID(a.auth.MyJID)
+	if myBare != "" && strings.EqualFold(evBare, myBare) && ev.Status != "" {
+		if a.status.MyStatus != ev.Status {
+			a.status.MyStatus = ev.Status
+			selfStatusChanged = true
+		}
+		if ev.StatusText != "" && a.status.PersonalMessage != ev.StatusText {
+			a.status.PersonalMessage = ev.StatusText
+			selfStatusChanged = true
+		}
+	}
+	statusCopy := a.status
 	if changed && a.meta != nil {
 		contactsCopy = append([]Contact{}, a.meta.Contacts...)
 		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
 	}
 	a.mu.Unlock()
 
-	if changed && a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
-			"contacts":  contactsCopy,
-			"chatrooms": roomsCopy,
-		})
+	if a.ctx != nil {
+		if changed {
+			runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+				"contacts":  contactsCopy,
+				"chatrooms": roomsCopy,
+			})
+		}
+		if selfStatusChanged {
+			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+		}
 	}
 	if downloadUID > 0 {
 		a.queueProfilePhotoDownload(downloadUID)
@@ -1599,10 +1762,41 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		}
 		a.mu.Lock()
 		a.status.MyStatus = req.StatusText
+		var contactsCopy []Contact
+		var roomsCopy []Chatroom
+		dirChanged := false
+		if a.meta != nil {
+			myBare := bareJID(a.auth.MyJID)
+			selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
+			for i := range a.meta.Contacts {
+				c := &a.meta.Contacts[i]
+				if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
+					(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+					c.Status = req.StatusText
+					if c.ServerUserID > 0 {
+						a.meta.UsersByServerID[c.ServerUserID] = *c
+					}
+					if c.DisplayName != "" {
+						a.meta.UsersByName[strings.ToLower(c.DisplayName)] = *c
+					}
+					dirChanged = true
+				}
+			}
+			if dirChanged {
+				contactsCopy = append([]Contact{}, a.meta.Contacts...)
+				roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+			}
+		}
 		statusCopy := a.status
 		a.mu.Unlock()
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+			if dirChanged {
+				runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+					"contacts":  contactsCopy,
+					"chatrooms": roomsCopy,
+				})
+			}
 		}
 		return SendResult{OK: true, Detail: "Status set to " + req.StatusText, Method: "xmpp"}, nil
 	}
@@ -2057,32 +2251,101 @@ func (a *App) CopyFileToClipboard(filePath string) error {
 	return copyFileToWindowsClipboard(clean)
 }
 
+func (a *App) resolveLocalImagePath(filePath string) string {
+	raw := strings.TrimSpace(filePath)
+	if raw == "" {
+		return ""
+	}
+	clean := filepath.Clean(raw)
+	if info, err := os.Stat(clean); err == nil && !info.IsDir() {
+		return clean
+	}
+	base := filepath.Base(clean)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	a.mu.RLock()
+	prof := a.profileDir
+	a.mu.RUnlock()
+
+	searchRoots := []string{
+		resolveSharedFilesDir(prof, "Received Files", "Outpost"),
+		resolveSharedFilesDir(prof, "Screenshots", "Outpost-Screenshots"),
+	}
+	if prof != "" {
+		searchRoots = append(searchRoots, filepath.Join(prof, "Received Files"), filepath.Join(prof, "Screenshots"))
+	}
+	seen := make(map[string]bool)
+	for _, root := range searchRoots {
+		root = filepath.Clean(root)
+		if root == "" || seen[root] {
+			continue
+		}
+		seen[root] = true
+		direct := filepath.Join(root, base)
+		if info, err := os.Stat(direct); err == nil && !info.IsDir() {
+			return direct
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for i := len(entries) - 1; i >= 0; i-- {
+			if !entries[i].IsDir() {
+				continue
+			}
+			cand := filepath.Join(root, entries[i].Name(), base)
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
 func (a *App) GetImageDataURL(filePath string) (string, error) {
-	if filePath == "" {
+	if strings.TrimSpace(filePath) == "" {
 		return "", fmt.Errorf("empty path")
 	}
-	clean := filepath.Clean(filePath)
-	ext := strings.ToLower(filepath.Ext(clean))
-	var mime string
+	resolved := a.resolveLocalImagePath(filePath)
+	if resolved == "" {
+		return "", fmt.Errorf("image file not found")
+	}
+	ext := strings.ToLower(filepath.Ext(resolved))
+	var fallbackMime string
 	switch ext {
 	case ".png":
-		mime = "image/png"
-	case ".jpg", ".jpeg":
-		mime = "image/jpeg"
+		fallbackMime = "image/png"
+	case ".jpg", ".jpeg", ".jfif":
+		fallbackMime = "image/jpeg"
 	case ".gif":
-		mime = "image/gif"
+		fallbackMime = "image/gif"
 	case ".webp":
-		mime = "image/webp"
+		fallbackMime = "image/webp"
+	case ".bmp":
+		fallbackMime = "image/bmp"
+	case ".avif":
+		fallbackMime = "image/avif"
+	case ".ico":
+		fallbackMime = "image/x-icon"
+	case ".svg":
+		fallbackMime = "image/svg+xml"
 	default:
 		return "", fmt.Errorf("not an image")
 	}
-	info, err := os.Stat(clean)
-	if err != nil || info.IsDir() || info.Size() > 8*1024*1024 {
+	info, err := os.Stat(resolved)
+	if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 25*1024*1024 {
 		return "", fmt.Errorf("image unavailable or too large")
 	}
-	data, err := os.ReadFile(clean)
+	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return "", err
+	}
+	mime := fallbackMime
+	if ext != ".svg" {
+		if detected := http.DetectContentType(data); strings.HasPrefix(detected, "image/") {
+			mime = detected
+		}
 	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }

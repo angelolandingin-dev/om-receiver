@@ -10,10 +10,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,7 +82,8 @@ type XMPPCallbacks struct {
 	OnReaction     func(ev XMPPReactionEvent)
 	OnAck          func(ev XMPPAckEvent)
 	OnReplace      func(ev XMPPReplaceEvent)
-	OnPresence     func(ev XMPPPresenceEvent)
+	OnPresence         func(ev XMPPPresenceEvent)
+	OnPresenceSnapshot func(events []XMPPPresenceEvent)
 	OnTyping       func(ev XMPPTypingEvent)
 	OnReceipt      func(ev XMPPReceiptEvent)
 	OnProfileZip   func(zipPath string)
@@ -127,6 +130,8 @@ type pendingIncomingFile struct {
 	FileDescription   string
 	Size              int64
 	MessageID         string
+	ReplyMessageID    string
+	DT                string
 	IsRoom            bool
 	ChatroomKey       string
 	NeedAck           bool
@@ -134,6 +139,26 @@ type pendingIncomingFile struct {
 	IsOffline         bool
 	SessionID         string
 	CreatedAt         time.Time
+}
+
+var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
+
+func cleanFileDescription(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "<") && strings.Contains(s, ">") {
+		s = strings.ReplaceAll(s, "<br/>", "\n")
+		s = strings.ReplaceAll(s, "<br />", "\n")
+		s = strings.ReplaceAll(s, "<br>", "\n")
+		s = strings.ReplaceAll(s, "</p>", "\n")
+		s = strings.ReplaceAll(s, "</div>", "\n")
+		s = htmlTagRe.ReplaceAllString(s, "")
+		s = html.UnescapeString(s)
+		s = strings.TrimSpace(s)
+	}
+	return s
 }
 
 func xmlEscape(s string) string {
@@ -400,10 +425,15 @@ type rawIQ struct {
 	ID           string    `xml:"id,attr"`
 	From         string    `xml:"from,attr"`
 	To           string    `xml:"to,attr"`
-	Hash         string    `xml:"hash,attr"`
-	MessageID         string    `xml:"messageid,attr"`
-	FDescription      string    `xml:"fdescription,attr"`
-	Ack               string    `xml:"ack,attr"`
+	Hash                string    `xml:"hash,attr"`
+	MessageID           string    `xml:"messageid,attr"`
+	ReplyMessageID      string    `xml:"replymessageid,attr"`
+	RID                 string    `xml:"rid,attr"`
+	DT                  string    `xml:"dt,attr"`
+	Chatroom            string    `xml:"chatroom,attr"`
+	ChatroomKey         string    `xml:"chatroomkey,attr"`
+	FDescription        string    `xml:"fdescription,attr"`
+	Ack                 string    `xml:"ack,attr"`
 	Silent              string    `xml:"silent,attr"`
 	SyncLog             string    `xml:"synclog,attr"`
 	UploadProfile       string    `xml:"uploadprofile,attr"`
@@ -647,16 +677,25 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
 			siHash = hex.EncodeToString(sum[:])
 		}
-		fileDesc := strings.TrimSpace(iq.FDescription)
+		fileDesc := cleanFileDescription(iq.FDescription)
 		if fileDesc == "" {
-			fileDesc = strings.TrimSpace(iq.SI.FDescription)
+			fileDesc = cleanFileDescription(iq.SI.FDescription)
 		}
 		if fileDesc == "" {
-			fileDesc = strings.TrimSpace(iq.SI.File.Desc)
+			fileDesc = cleanFileDescription(iq.SI.File.Desc)
 		}
 		siMsgID := strings.TrimSpace(iq.SI.MessageID)
 		if siMsgID == "" {
 			siMsgID = strings.TrimSpace(iq.MessageID)
+		}
+		siReplyID := strings.TrimSpace(iq.ReplyMessageID)
+		if siReplyID == "" {
+			siReplyID = strings.TrimSpace(iq.RID)
+		}
+		isRoom := iq.Chatroom == "1" || iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference.")
+		roomKey := strings.TrimSpace(iq.ChatroomKey)
+		if roomKey == "" {
+			roomKey = strings.TrimSpace(iq.SI.ChatroomKey)
 		}
 		isOffline := iq.Offline == "1" || strings.EqualFold(iq.Offline, "true")
 		sessID := strings.TrimSpace(iq.SessionID)
@@ -668,8 +707,10 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			FileDescription:   fileDesc,
 			Size:              iq.SI.File.Size,
 			MessageID:         siMsgID,
-			IsRoom:            iq.SI.Chatroom == "1" || strings.Contains(iq.From, "@conference."),
-			ChatroomKey:       strings.TrimSpace(iq.SI.ChatroomKey),
+			ReplyMessageID:    siReplyID,
+			DT:                strings.TrimSpace(iq.DT),
+			IsRoom:            isRoom,
+			ChatroomKey:       roomKey,
 			NeedAck:           iq.Ack == "1" || iq.SI.Ack == "1",
 			IsDownloadProfile: isDownloadProfile,
 			IsOffline:         isOffline,
@@ -679,7 +720,12 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		c.incomingMu.Unlock()
 
 		// Accept XEP-0096 SI file transfer matching OM.File.dll Acceptfile verbatim:
-		// server-relayed offline/downloadprofile offers require offline='true' and sid='<sessionId>'.
+		// server-relayed offline/downloadprofile offers require offline='true' and sid='<sessionId>';
+		// chatroom transfers also echo chatroom='1'.
+		roomAttr := ""
+		if isRoom {
+			roomAttr = ` chatroom='1'`
+		}
 		var accept string
 		if isOffline {
 			sidAttr := ""
@@ -687,23 +733,23 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 				sidAttr = fmt.Sprintf(` sid='%s'`, xmlEscape(sessID))
 			}
 			accept = fmt.Sprintf(
-				`<iq id='%s' to='%s' type='result' offline='true'%s>`+
+				`<iq id='%s' to='%s' type='result' offline='true'%s%s>`+
 					`<si xmlns='http://jabber.org/protocol/si' id='%s'>`+
 					`<feature xmlns='http://jabber.org/protocol/feature-neg'>`+
 					`<x xmlns='jabber:x:data' type='submit'>`+
 					`<field var='stream-method'><value>http://jabber.org/protocol/bytestreams</value></field>`+
 					`</x></feature></si></iq>`,
-				xmlEscape(iq.ID), xmlEscape(iq.From), sidAttr, xmlEscape(sid),
+				xmlEscape(iq.ID), xmlEscape(iq.From), roomAttr, sidAttr, xmlEscape(sid),
 			)
 		} else {
 			accept = fmt.Sprintf(
-				`<iq type='result' id='%s' to='%s' from='%s' hash='%s'>`+
+				`<iq type='result' id='%s' to='%s' from='%s' hash='%s'%s>`+
 					`<si xmlns='http://jabber.org/protocol/si' id='%s'>`+
 					`<feature xmlns='http://jabber.org/protocol/feature-neg'>`+
 					`<x xmlns='jabber:x:data' type='submit'>`+
 					`<field var='stream-method'><value>http://jabber.org/protocol/bytestreams</value></field>`+
 					`</x></feature></si></iq>`,
-				xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(siHash), xmlEscape(sid),
+				xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(siHash), roomAttr, xmlEscape(sid),
 			)
 		}
 		_ = c.sendRaw(accept)
@@ -835,15 +881,17 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 
 func mapOMShowStatus(show string) string {
 	switch strings.ToLower(strings.TrimSpace(show)) {
+	case "f", "false", "0", "offline", "unavailable":
+		return "Offline"
 	case "away":
 		return "Away"
-	case "xa":
+	case "xa", "idle":
 		return "Idle"
-	case "dnd":
+	case "dnd", "busy":
 		return "Busy"
 	case "lunch":
 		return "Lunch"
-	case "meet":
+	case "meet", "meeting":
 		return "Meeting"
 	case "mobile":
 		return "Mobile"
@@ -857,7 +905,8 @@ func mapOMShowStatus(show string) string {
 func (c *XMPPClient) handleMessage(rm rawMessage) {
 	// Output Messenger login presence + PhotoKey batch: <message type='custom' mt='5' cmd='46'><body>jid^show^pmsg^photoKey^...|...</body></message>
 	if rm.Type == "custom" && rm.Cmd == "46" {
-		if c.cb.OnPresence != nil && strings.TrimSpace(rm.Body) != "" {
+		if strings.TrimSpace(rm.Body) != "" {
+			var batch []XMPPPresenceEvent
 			for _, rec := range strings.Split(rm.Body, "|") {
 				parts := strings.Split(rec, "^")
 				if len(parts) < 1 {
@@ -885,12 +934,19 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				if len(parts) > 3 {
 					pk = strings.TrimSpace(parts[3])
 				}
-				c.cb.OnPresence(XMPPPresenceEvent{
+				batch = append(batch, XMPPPresenceEvent{
 					FromJID:    bare,
 					Status:     mapOMShowStatus(show),
 					StatusText: pmsg,
 					PhotoKey:   pk,
 				})
+			}
+			if c.cb.OnPresenceSnapshot != nil {
+				c.cb.OnPresenceSnapshot(batch)
+			} else if c.cb.OnPresence != nil {
+				for _, ev := range batch {
+					c.cb.OnPresence(ev)
+				}
 			}
 		}
 		return
@@ -1501,20 +1557,24 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 	if strings.TrimSpace(siResp.From) != "" {
 		targetJID = strings.TrimSpace(siResp.From)
 	}
-	offlineAttr := ""
-	if siResp.Offline == "1" || strings.EqualFold(siResp.Offline, "true") || strings.Contains(siResp.InnerXML, `offline="1"`) || strings.Contains(siResp.InnerXML, `offline='1'`) {
-		offlineAttr = ` offline='1'`
+	// Match OM.File.FileTransfer.SendStreamHosts: offline, chatroom, and enc live on <iq> itself
+	iqExtra := ` enc='0'`
+	if isRoom {
+		iqExtra += ` chatroom='1'`
+	}
+	if siResp.Offline == "1" || strings.EqualFold(siResp.Offline, "true") || strings.Contains(siResp.InnerXML, `offline="1"`) || strings.Contains(siResp.InnerXML, `offline='1'`) || strings.Contains(strings.ToLower(siResp.InnerXML), `offline="true"`) || strings.Contains(strings.ToLower(siResp.InnerXML), `offline='true'`) {
+		iqExtra += ` offline='true'`
 	}
 
 	// 2. XEP-0065 StreamHosts offer (enc='0' = unencrypted raw bytes)
 	bsID := "bs_" + generateHexID(4)
 	bsStanza := fmt.Sprintf(
-		`<iq id='%s' type='set' to='%s' from='%s'>`+
-			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s' enc='0'%s>`+
+		`<iq id='%s' type='set' to='%s' from='%s'%s>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'>`+
 			`<streamhost jid='%s' host='%s' port='%d'/>`+
 			`</query></iq>`,
-		xmlEscape(bsID), xmlEscape(targetJID), xmlEscape(c.myJID),
-		xmlEscape(sid), offlineAttr,
+		xmlEscape(bsID), xmlEscape(targetJID), xmlEscape(c.myJID), iqExtra,
+		xmlEscape(sid),
 		xmlEscape(streamerJID), xmlEscape(streamHost), streamPort,
 	)
 	bsResp, err := c.sendIQAndWait(bsID, bsStanza, 20*time.Second)
@@ -1797,8 +1857,23 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 
 	now := time.Now()
+	if pending.DT != "" {
+		for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339, "2006-01-02T15:04:05"} {
+			if parsed, err := time.ParseInLocation(layout, pending.DT, time.UTC); err == nil {
+				now = parsed.Local()
+				break
+			}
+		}
+	}
 	bareFrom := bareJID(pending.FromJID)
-	srvID, _ := strconv.ParseInt(jidLocalPart(bareFrom), 10, 64)
+	isOutgoing := strings.EqualFold(bareFrom, bareJID(c.myJID))
+	peerJID := bareFrom
+	if isOutgoing && !pending.IsRoom {
+		if toBare := bareJID(strings.TrimSpace(iq.To)); toBare != "" && !strings.EqualFold(toBare, bareJID(c.myJID)) {
+			peerJID = toBare
+		}
+	}
+	srvID, _ := strconv.ParseInt(jidLocalPart(peerJID), 10, 64)
 	// Use pending.Hash (the 40-char SI transfer hash) so MessageID matches sender & OMLog.db3 read receipts
 	msgID := strings.TrimSpace(pending.Hash)
 	if msgID == "" {
@@ -1808,32 +1883,46 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		msgID = generateMessageID()
 	}
 	// Send XEP-0022 <delivered/> ack now that file bytes are saved locally
-	if !pending.IsRoom && bareFrom != "" {
+	if !pending.IsRoom && !isOutgoing && bareFrom != "" {
 		_ = c.sendRaw(fmt.Sprintf(
 			`<message to='%s' from='%s'><x xmlns='jabber:x:event'><delivered/><id>%s</id></x></message>`,
 			xmlEscape(bareFrom), xmlEscape(c.myJID), xmlEscape(msgID),
 		))
 	}
+	msgType := "R"
+	fileMode := "file received"
+	fromName := jidLocalPart(bareFrom)
+	toName := c.selfName
+	if isOutgoing {
+		msgType = "S"
+		fileMode = "file sent"
+		fromName = c.selfName
+		toName = jidLocalPart(peerJID)
+	}
+	baseName := filepath.Base(outPath)
 	msg := Message{
-		Table:      "M" + now.Format("200601"),
-		LogID:      now.UnixNano(),
-		Date:       now.Format("2006-01-02"),
-		Time:       now.Format("15:04:05"),
-		UserID:     srvID,
-		Type:       "R",
-		From:       jidLocalPart(bareFrom),
-		To:         c.selfName,
-		ChatKey:    bareFrom,
-		IsChatroom: pending.IsRoom,
-		IsUnread:   true,
-		IsFile:     true,
-		FileName:        filepath.Base(outPath),
-		FilePath:        outPath,
-		FileSize:        formatByteSize(written),
-		FileMode:          "file received",
+		Table:             "M" + now.Format("200601"),
+		LogID:             now.UnixNano(),
+		Date:              now.Format("2006-01-02"),
+		Time:              now.Format("15:04:05"),
+		UserID:            srvID,
+		Type:              msgType,
+		From:              fromName,
+		To:                toName,
+		ChatKey:           peerJID,
+		IsChatroom:        pending.IsRoom,
+		IsOutgoing:        isOutgoing,
+		IsUnread:          !isOutgoing,
+		IsFile:            true,
+		Message:           baseName,
+		FileName:          baseName,
+		FilePath:          outPath,
+		FileSize:          formatByteSize(written),
+		FileMode:          fileMode,
 		FileDescription:   pending.FileDescription,
 		IsAcknowledgement: pending.NeedAck,
 		MessageID:         msgID,
+		ReplyMessageID:    pending.ReplyMessageID,
 	}
 	if pending.IsRoom {
 		rk := pending.ChatroomKey
@@ -2061,19 +2150,21 @@ func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 	if strings.TrimSpace(siResp.From) != "" {
 		targetJID = strings.TrimSpace(siResp.From)
 	}
-	offlineAttr := ""
-	if siResp.Offline == "1" || strings.EqualFold(siResp.Offline, "true") || strings.Contains(siResp.InnerXML, `offline="1"`) || strings.Contains(siResp.InnerXML, `offline='1'`) {
-		offlineAttr = ` offline='1'`
+	// Match OM.File.FileTransfer.SendStreamHosts: offline='true' and enc='0' must be on <iq> itself
+	// so the server intercepts the self-addressed uploadprofile bytestream offer instead of timing out.
+	iqExtra := ` enc='0' offline='true'`
+	if siResp.Offline != "" && siResp.Offline != "1" && !strings.EqualFold(siResp.Offline, "true") {
+		iqExtra = ` enc='0'`
 	}
 
 	bsID := "bs_" + generateHexID(4)
 	bsStanza := fmt.Sprintf(
-		`<iq id='%s' type='set' to='%s' from='%s'>`+
-			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s' enc='0'%s>`+
+		`<iq id='%s' type='set' to='%s' from='%s'%s>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'>`+
 			`<streamhost jid='%s' host='%s' port='%d'/>`+
 			`</query></iq>`,
-		xmlEscape(bsID), xmlEscape(targetJID), xmlEscape(c.myJID),
-		xmlEscape(sid), offlineAttr,
+		xmlEscape(bsID), xmlEscape(targetJID), xmlEscape(c.myJID), iqExtra,
+		xmlEscape(sid),
 		xmlEscape(streamerJID), xmlEscape(streamHost), streamPort,
 	)
 	bsResp, err := c.sendIQAndWait(bsID, bsStanza, 15*time.Second)

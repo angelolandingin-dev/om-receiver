@@ -18,8 +18,9 @@ type AppConfig struct {
 	BgColor          string   `json:"bgColor"`
 	OutgoingColor    string   `json:"outgoingColor"`
 	ChatPattern      string   `json:"chatPattern"`
-	ChatWallpaper    string   `json:"chatWallpaper"`
-	WallpaperDim     int      `json:"wallpaperDim"`
+	ChatWallpaper          string   `json:"chatWallpaper"`
+	WallpaperDim           int      `json:"wallpaperDim"`
+	AutoThemeFromWallpaper bool     `json:"autoThemeFromWallpaper"`
 	FontFamily       string   `json:"fontFamily"`
 	ChatStyle        string   `json:"chatStyle"`
 	Density          string   `json:"density"`
@@ -42,6 +43,9 @@ type AppConfig struct {
 	SoundEnabled         bool     `json:"soundEnabled"`
 	SoundPreset          string   `json:"soundPreset"`
 	SoundVolume          int      `json:"soundVolume"`
+	BuzzSound            string   `json:"buzzSound"`
+	BuzzAnimEnabled      bool     `json:"buzzAnimEnabled"`
+	BuzzAnimStyle        string   `json:"buzzAnimStyle"`
 	ShowInlineImages     bool     `json:"showInlineImages"`
 	RenderMarkdown       bool     `json:"renderMarkdown"`
 	EnterToSend          bool     `json:"enterToSend"`
@@ -51,6 +55,7 @@ type AppConfig struct {
 	StarredKeys      []string `json:"starredKeys"`
 	PinnedConvos     []string `json:"pinnedConvos"`
 	MutedConvos      []string `json:"mutedConvos"`
+	RecentConvos     []string `json:"recentConvos"`
 	QuickEmojis      []string `json:"quickEmojis"`
 	AutoCheckUpdates bool     `json:"autoCheckUpdates"`
 	PersonalMessage  string   `json:"personalMessage"`
@@ -69,8 +74,9 @@ func defaultConfig() AppConfig {
 		BgColor:          "",
 		OutgoingColor:    "",
 		ChatPattern:      "none",
-		ChatWallpaper:    "",
-		WallpaperDim:     55,
+		ChatWallpaper:          "",
+		WallpaperDim:           55,
+		AutoThemeFromWallpaper: false,
 		FontFamily:       "system",
 		ChatStyle:        "bubbles",
 		Density:          "comfortable",
@@ -92,6 +98,9 @@ func defaultConfig() AppConfig {
 		SoundEnabled:         true,
 		SoundPreset:          "chime",
 		SoundVolume:          75,
+		BuzzSound:            "classic",
+		BuzzAnimEnabled:      true,
+		BuzzAnimStyle:        "thunder",
 		ShowInlineImages:     true,
 		RenderMarkdown:       true,
 		EnterToSend:          true,
@@ -101,6 +110,7 @@ func defaultConfig() AppConfig {
 		StarredKeys:      []string{},
 		PinnedConvos:     []string{},
 		MutedConvos:      []string{},
+		RecentConvos:     []string{},
 		QuickEmojis:      []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"},
 		AutoCheckUpdates: true,
 	}
@@ -154,6 +164,16 @@ func normalizeConfig(cfg *AppConfig) {
 	default:
 		cfg.SoundPreset = "chime"
 	}
+	switch cfg.BuzzSound {
+	case "classic", "thunder", "klaxon", "sonar", "doorbell", "retro":
+	default:
+		cfg.BuzzSound = "classic"
+	}
+	switch cfg.BuzzAnimStyle {
+	case "thunder", "shake", "pulse", "none":
+	default:
+		cfg.BuzzAnimStyle = "thunder"
+	}
 	if cfg.SoundVolume < 10 || cfg.SoundVolume > 100 {
 		cfg.SoundVolume = 75
 	}
@@ -183,6 +203,9 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	if cfg.MutedConvos == nil {
 		cfg.MutedConvos = []string{}
+	}
+	if cfg.RecentConvos == nil {
+		cfg.RecentConvos = []string{}
 	}
 	if len(cfg.QuickEmojis) == 0 {
 		cfg.QuickEmojis = []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"}
