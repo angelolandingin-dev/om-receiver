@@ -224,6 +224,7 @@ var (
 	procGlobalLock              = modKernel32.NewProc("GlobalLock")
 	procGlobalUnlock            = modKernel32.NewProc("GlobalUnlock")
 	procGlobalFree              = modKernel32.NewProc("GlobalFree")
+	procRtlMoveMemory           = modKernel32.NewProc("RtlMoveMemory")
 	procSetForegroundWindow     = modUser32.NewProc("SetForegroundWindow")
 	procShowWindow              = modUser32.NewProc("ShowWindow")
 	procIsIconic                = modUser32.NewProc("IsIconic")
@@ -1439,13 +1440,6 @@ func SetWindowsAutoStart(enabled bool) {
 	)
 }
 
-type winDropFiles struct {
-	pFiles uint32
-	pt     winPoint
-	fNC    int32
-	fWide  int32
-}
-
 // copyFileToWindowsClipboard places a file path on the Windows clipboard using CF_HDROP
 // (the same lightweight path-reference format Windows Explorer uses for Ctrl+C).
 func copyFileToWindowsClipboard(filePath string) error {
@@ -1457,17 +1451,22 @@ func copyFileToWindowsClipboard(filePath string) error {
 	if err != nil {
 		return err
 	}
-	// DROPFILES header (20 bytes) + UTF-16 path (with 1 NUL) + extra trailing NUL
+	// DROPFILES header (20 bytes: pFiles=20, pt={0,0}, fNC=0, fWide=1) + UTF-16 path + double NUL
 	u16 = append(u16, 0)
-	hdrSize := unsafe.Sizeof(winDropFiles{})
-	totalBytes := hdrSize + uintptr(len(u16)*2)
+	const hdrSize = 20
+	buf := make([]byte, hdrSize+len(u16)*2)
+	binary.LittleEndian.PutUint32(buf[0:4], hdrSize)
+	binary.LittleEndian.PutUint32(buf[16:20], 1) // fWide = TRUE
+	for i, ch := range u16 {
+		binary.LittleEndian.PutUint16(buf[hdrSize+i*2:hdrSize+i*2+2], ch)
+	}
 
 	const (
 		gmemMoveable = 0x0002
 		gmemZeroInit = 0x0040
 		cfHDrop      = 15
 	)
-	hMem, _, allocErr := procGlobalAlloc.Call(gmemMoveable|gmemZeroInit, totalBytes)
+	hMem, _, allocErr := procGlobalAlloc.Call(gmemMoveable|gmemZeroInit, uintptr(len(buf)))
 	if hMem == 0 {
 		return fmt.Errorf("GlobalAlloc failed: %v", allocErr)
 	}
@@ -1476,11 +1475,7 @@ func copyFileToWindowsClipboard(filePath string) error {
 		procGlobalFree.Call(hMem)
 		return fmt.Errorf("GlobalLock failed: %v", lockErr)
 	}
-	df := (*winDropFiles)(unsafe.Pointer(ptr))
-	df.pFiles = uint32(hdrSize)
-	df.fWide = 1
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr+hdrSize)), len(u16))
-	copy(dst, u16)
+	procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	procGlobalUnlock.Call(hMem)
 
 	runtime.LockOSThread()
