@@ -889,6 +889,7 @@ button {
 
 /* ================= 2. CONVERSATION SIDEBAR ================= */
 .sidebar {
+  position: relative;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
@@ -1493,7 +1494,8 @@ button {
 
 /* ================= RIGHT DETAILS INSPECTOR ================= */
 .inspector {
-  width: 296px;
+  position: relative;
+  width: var(--inspector-width, 296px);
   flex-shrink: 0;
   background: var(--bg-sidebar);
   border-left: 1px solid var(--border);
@@ -1501,6 +1503,47 @@ button {
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
+}
+
+.panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 25;
+  --wails-draggable: no-drag;
+}
+
+.panel-resizer-right {
+  right: -3px;
+}
+
+.panel-resizer-left {
+  left: -3px;
+}
+
+.panel-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.panel-resizer:hover::after,
+.panel-resizer.dragging::after {
+  background: var(--accent);
+}
+
+body.resizing-panels,
+body.resizing-panels * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .inspector-head {

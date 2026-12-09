@@ -5175,6 +5175,127 @@
       state.inspectorOpen = false;
       renderInspector();
     };
+
+    // Interactive drag-to-resize handles for Sidebar (210-420px) and Shared & Info (240-460px)
+    (() => {
+      const SIDEBAR_MIN = 210, SIDEBAR_MAX = 420, SIDEBAR_DEF = 292;
+      const INSP_MIN = 240, INSP_MAX = 460, INSP_DEF = 296;
+      const MIN_CHAT_STAGE = 360;
+      const RAIL_W = 60;
+
+      const getCurrentInspectorW = () => {
+        const raw = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--inspector-width"), 10);
+        return Number.isFinite(raw) ? raw : INSP_DEF;
+      };
+      const getCurrentSidebarW = () => {
+        const raw = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-width"), 10);
+        return Number.isFinite(raw) ? raw : (state.config.sidebarWidth || SIDEBAR_DEF);
+      };
+      const clampSidebarW = (w) => {
+        const inspW = state.inspectorOpen ? getCurrentInspectorW() : 0;
+        const maxAllowed = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, window.innerWidth - RAIL_W - inspW - MIN_CHAT_STAGE));
+        return Math.round(Math.max(SIDEBAR_MIN, Math.min(maxAllowed, w)));
+      };
+      const clampInspectorW = (w) => {
+        const sbW = getCurrentSidebarW();
+        const maxAllowed = Math.max(INSP_MIN, Math.min(INSP_MAX, window.innerWidth - RAIL_W - sbW - MIN_CHAT_STAGE));
+        return Math.round(Math.max(INSP_MIN, Math.min(maxAllowed, w)));
+      };
+
+      const savedInsp = parseInt(localStorage.getItem("outpost_inspector_width") || "", 10);
+      if (Number.isFinite(savedInsp)) {
+        document.documentElement.style.setProperty("--inspector-width", `${clampInspectorW(savedInsp)}px`);
+      }
+
+      const sbHandle = $("sidebarResizer");
+      if (sbHandle) {
+        sbHandle.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          const startX = e.clientX;
+          const startW = getCurrentSidebarW();
+          sbHandle.classList.add("dragging");
+          document.body.classList.add("resizing-panels");
+          let latestW = startW;
+
+          const onMove = (ev) => {
+            latestW = clampSidebarW(startW + (ev.clientX - startX));
+            document.documentElement.style.setProperty("--sidebar-width", `${latestW}px`);
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            sbHandle.classList.remove("dragging");
+            document.body.classList.remove("resizing-panels");
+            if (latestW !== startW) {
+              state.config.sidebarWidth = latestW;
+              if (state.draftConfig) state.draftConfig.sidebarWidth = latestW;
+              if ($("sidebarWidthRange")) $("sidebarWidthRange").value = String(latestW);
+              if ($("sidebarWidthVal")) $("sidebarWidthVal").textContent = `${latestW}px`;
+              api()?.SaveConfig?.(state.config).catch?.(() => {});
+            }
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+        sbHandle.addEventListener("dblclick", () => {
+          const resetW = clampSidebarW(SIDEBAR_DEF);
+          document.documentElement.style.setProperty("--sidebar-width", `${resetW}px`);
+          state.config.sidebarWidth = resetW;
+          if (state.draftConfig) state.draftConfig.sidebarWidth = resetW;
+          if ($("sidebarWidthRange")) $("sidebarWidthRange").value = String(resetW);
+          if ($("sidebarWidthVal")) $("sidebarWidthVal").textContent = `${resetW}px`;
+          api()?.SaveConfig?.(state.config).catch?.(() => {});
+        });
+      }
+
+      const inspHandle = $("inspectorResizer");
+      if (inspHandle) {
+        inspHandle.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          const startX = e.clientX;
+          const startW = getCurrentInspectorW();
+          inspHandle.classList.add("dragging");
+          document.body.classList.add("resizing-panels");
+          let latestW = startW;
+
+          const onMove = (ev) => {
+            latestW = clampInspectorW(startW + (startX - ev.clientX));
+            document.documentElement.style.setProperty("--inspector-width", `${latestW}px`);
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            inspHandle.classList.remove("dragging");
+            document.body.classList.remove("resizing-panels");
+            try { localStorage.setItem("outpost_inspector_width", String(latestW)); } catch (_) {}
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+        inspHandle.addEventListener("dblclick", () => {
+          const resetW = clampInspectorW(INSP_DEF);
+          document.documentElement.style.setProperty("--inspector-width", `${resetW}px`);
+          try { localStorage.setItem("outpost_inspector_width", String(resetW)); } catch (_) {}
+        });
+      }
+
+      window.addEventListener("resize", () => {
+        const curSb = getCurrentSidebarW();
+        const clampedSb = clampSidebarW(curSb);
+        if (clampedSb !== curSb) {
+          document.documentElement.style.setProperty("--sidebar-width", `${clampedSb}px`);
+        }
+        if (state.inspectorOpen) {
+          const curInsp = getCurrentInspectorW();
+          const clampedInsp = clampInspectorW(curInsp);
+          if (clampedInsp !== curInsp) {
+            document.documentElement.style.setProperty("--inspector-width", `${clampedInsp}px`);
+          }
+        }
+      });
+    })();
     $("inspectorBody").onclick = (e) => {
       if (e.target.closest("#inspSearchClearBtn")) {
         state.inspectorSearch = "";
