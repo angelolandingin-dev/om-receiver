@@ -1037,12 +1037,9 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		}
 		a.mu.RUnlock()
 		repairOMLogCompatibility(prof, user, nameMap)
-	}()
-
-	// Request missed message backlog from server once roster settles
-	go func() {
-		time.Sleep(1500 * time.Millisecond)
+		// Backlog sync can reinsert rows; repair again after it lands.
 		_ = a.SyncBacklog(3)
+		repairOMLogCompatibility(prof, user, nameMap)
 	}()
 
 	return a.GetBootstrap(), nil

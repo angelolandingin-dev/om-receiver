@@ -277,6 +277,15 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 	if msg.IsFile && msgText == "" {
 		msgText = msg.FileName
 	}
+	// Output Messenger maps these to DateTime?; an empty string breaks EF
+	// materialization of the whole recents page. Write NULL when unknown.
+	var seenVal, readDateVal any
+	if seen != "" {
+		seenVal = seen
+	}
+	if readDate != "" {
+		readDateVal = readDate
+	}
 	candidates := []struct {
 		col string
 		val any
@@ -315,8 +324,8 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 		{"is_server_delivered", boolToInt(msg.IsServerDelivered)},
 		{"is_groupchat_subject", 0},
 		{"is_rightside_notify", 0},
-		{"seen_date", seen},
-		{"message_read_date", readDate},
+		{"seen_date", seenVal},
+		{"message_read_date", readDateVal},
 		{"is_voicecall", boolToInt(msg.IsVoiceCall)},
 		{"is_plugin_file", 0},
 		{"is_peer", 0},
@@ -433,6 +442,13 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 		}
 		if len(sets) > 0 {
 			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE is_mail IS NULL OR is_announcement IS NULL OR is_api_notify IS NULL OR is_html IS NULL OR is_edit IS NULL`, tbl, strings.Join(sets, ", ")))
+		}
+		// Empty-string dates cannot materialize into DateTime? in Output Messenger;
+		// they nulled the whole GetRecentUsers page. Convert ''/whitespace to NULL.
+		for _, c := range []string{"message_read_date", "seen_date", "updated_date"} {
+			if avail[c] {
+				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "%s" = NULL WHERE CAST("%s" AS TEXT) != '' AND TRIM(CAST("%s" AS TEXT)) = ''`, tbl, c, c, c))
+			}
 		}
 		// Backfill user_id = 0 on outgoing (to_name) and incoming (from_name) DM rows -> server_user_id
 		if avail["user_id"] && avail["to_name"] && avail["from_name"] && avail["type"] && len(usersByName) > 0 {
