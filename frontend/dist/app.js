@@ -8045,12 +8045,15 @@
 
       if (!msg.isOutgoing && !isConvoMuted(key) && !isHistorical) {
         const bodyPreview = cleanBody(msg) || (msg.fileName ? `📎 ${msg.fileName}` : "New message");
+        const notifSender = (msg.isChatroom && msg.room && !looksLikeRawGroupKey(msg.room))
+          ? `${msg.from} · ${msg.room}`
+          : msg.from;
         if (msg.isBuzz || bodyPreview.toUpperCase() === "BUZZ!") {
           triggerBuzzAlert(msg.from);
-          pushPersistentNotif({ convoKey: key, sender: msg.from, text: "Sent you an urgent Buzz!", urgent: true });
+          pushPersistentNotif({ convoKey: key, sender: notifSender, text: "Sent you an urgent Buzz!", urgent: true });
         } else {
           playMessageSound();
-          pushPersistentNotif({ convoKey: key, sender: msg.from, text: bodyPreview, urgent: false });
+          pushPersistentNotif({ convoKey: key, sender: notifSender, text: bodyPreview, urgent: false });
         }
       }
 

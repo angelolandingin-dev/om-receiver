@@ -165,8 +165,9 @@ type XMPPClient struct {
 
 	peerResMu     sync.RWMutex
 	peerResources map[string]string
-	roomsMu       sync.Mutex
-	joinedRooms   map[string]string
+	roomsMu            sync.Mutex
+	joinedRooms        map[string]string
+	lastRoomTypingSent map[string]time.Time
 }
 
 type pendingIncomingFile struct {
@@ -343,8 +344,9 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 		cb:            cb,
 		iqWaiters:     make(map[string]chan rawIQ),
 		incomingFiles: make(map[string]pendingIncomingFile),
-		peerResources: make(map[string]string),
-		joinedRooms:   make(map[string]string),
+		peerResources:      make(map[string]string),
+		joinedRooms:        make(map[string]string),
+		lastRoomTypingSent: make(map[string]time.Time),
 	}
 
 	if err := c.handshake(user, creds.Password); err != nil {
@@ -650,6 +652,9 @@ type rawMessage struct {
 	ID             string       `xml:"id,attr"`
 	MessageIDAttr  string       `xml:"messageid,attr"`
 	From           string       `xml:"from,attr"`
+	FU             string       `xml:"fu,attr"`
+	RName          string       `xml:"rname,attr"`
+	CRoomName      string       `xml:"croomname,attr"`
 	FromName       string       `xml:"fromname,attr"`
 	Sender         string       `xml:"sender,attr"`
 	UserIDAttr     string       `xml:"userid,attr"`
@@ -1206,6 +1211,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				if isRoom {
 					if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
 						readerNick = strings.TrimSpace(rm.From[idx+1:])
+					} else if fu := strings.TrimSpace(rm.FU); fu != "" {
+						readerNick = fu
 					}
 				}
 				// Output Messenger's SendDisplayedReport batches multiple IDs comma-separated in <id>
@@ -1298,19 +1305,36 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	body := rm.Body
 	if body == "" && rm.Buzz != "1" {
 		// Output Messenger SendChatNotification sends a bare empty <message type='chat|groupchat'/>
-		// (no <body>, no <subject>, no <x>, no <replace>, no mt/cmd/file) as its typing indicator.
+		// Output Messenger sends an empty <message type='chat|groupchat'/> as its typing indicator.
+		// For groupchats, the server stamps mt='5' and echoes our own typing stanza back within ~15-150ms without 'fu'.
 		if (rm.Type == "chat" || rm.Type == "groupchat") &&
 			rm.Subject == "" && len(rm.XList) == 0 && rm.Replace == nil &&
-			rm.MT == "" && rm.Cmd == "" && rm.FileAttr == "" &&
+			(rm.MT == "" || (isRoom && rm.MT == "5")) && rm.Cmd == "" && rm.FileAttr == "" &&
 			bareFrom != "" && !strings.EqualFold(bareFrom, bareJID(c.myJID)) {
 			if c.cb.OnTyping != nil {
 				senderNick := ""
 				if isRoom {
 					if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
 						senderNick = strings.TrimSpace(rm.From[idx+1:])
+					} else if fu := strings.TrimSpace(rm.FU); fu != "" {
+						senderNick = fu
 					}
 				}
-				if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
+				isSelfEcho := false
+				if isRoom {
+					myUID := jidLocalPart(c.myJID)
+					if senderNick != "" && ((c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) || (myUID != "" && strings.EqualFold(senderNick, myUID))) {
+						isSelfEcho = true
+					} else if senderNick == "" {
+						c.roomsMu.Lock()
+						lastSent := c.lastRoomTypingSent[strings.ToLower(bareFrom)]
+						c.roomsMu.Unlock()
+						if !lastSent.IsZero() && time.Since(lastSent) < 500*time.Millisecond {
+							isSelfEcho = true
+						}
+					}
+				}
+				if !isSelfEcho {
 					c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
 				}
 			}
@@ -1351,11 +1375,14 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	bareTo := bareJID(strings.TrimSpace(rm.To))
 	isOutgoing := strings.EqualFold(bareFrom, bareJID(c.myJID))
 
-	// For MUC groupchat, sender resource is after '/'
+	// For MUC groupchat, Output Messenger's server sends from='<roomBare>' and puts the sender's
+	// ServerUserID in attribute fu='<uid>' (or occasionally '/<nick>' on MUC resource).
 	senderName := jidLocalPart(rm.From)
 	if isRoom {
 		if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
 			senderName = strings.TrimSpace(rm.From[idx+1:])
+		} else if fu := strings.TrimSpace(rm.FU); fu != "" {
+			senderName = fu
 		} else if fn := strings.TrimSpace(rm.FromName); fn != "" {
 			senderName = fn
 		} else if sn := strings.TrimSpace(rm.Sender); sn != "" {
@@ -1363,7 +1390,9 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		} else if uid := strings.TrimSpace(rm.UserIDAttr); uid != "" {
 			senderName = uid
 		}
-		if !isOutgoing && c.selfName != "" && strings.EqualFold(strings.TrimSpace(senderName), strings.TrimSpace(c.selfName)) {
+		myUID := jidLocalPart(c.myJID)
+		if !isOutgoing && ((myUID != "" && strings.EqualFold(strings.TrimSpace(senderName), myUID)) ||
+			(c.selfName != "" && strings.EqualFold(strings.TrimSpace(senderName), strings.TrimSpace(c.selfName)))) {
 			isOutgoing = true
 		}
 	}
@@ -1412,6 +1441,9 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		msg.ChatKey = roomKey
 		msg.GroupChatKey = roomKey
 		msg.ConvoKey = "room:" + roomKey
+		if rn := strings.TrimSpace(rm.RName); rn != "" {
+			msg.Room = rn
+		}
 	}
 
 	// Send delivery receipt back for live incoming DMs (skip for historical backlog)
@@ -1873,6 +1905,12 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 	extra := ""
 	if isRoom {
 		_ = c.EnsureJoinedRoom(toJID)
+		c.roomsMu.Lock()
+		if c.lastRoomTypingSent == nil {
+			c.lastRoomTypingSent = make(map[string]time.Time)
+		}
+		c.lastRoomTypingSent[strings.ToLower(bareJID(toJID))] = time.Now()
+		c.roomsMu.Unlock()
 		msgType = "groupchat"
 		extra = ` chatroom='1'`
 	}

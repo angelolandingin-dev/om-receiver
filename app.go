@@ -1324,11 +1324,33 @@ func (a *App) handleXMPPMessage(msg Message) {
 					msg.ChatKey = c.UserKey
 				}
 			}
-		} else if !msg.IsOutgoing {
-			if uid, name := resolveRoomSender(a.meta, msg.From); name != "" {
-				msg.From = name
-				if uid > 0 {
-					msg.UserID = uid
+		} else {
+			if !msg.IsOutgoing {
+				if uid, name := resolveRoomSender(a.meta, msg.From); name != "" {
+					msg.From = name
+					if uid > 0 {
+						msg.UserID = uid
+					}
+				}
+			}
+			// Sync server-provided room name (rname='...') into directory so invitees see the real title
+			if rn := strings.TrimSpace(msg.Room); rn != "" && msg.ChatKey != "" {
+				rk := bareJID(msg.ChatKey)
+				for i := range a.meta.Chatrooms {
+					r := &a.meta.Chatrooms[i]
+					if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+						curName := strings.TrimSpace(r.Name)
+						if curName == "" || curName == rk || strings.EqualFold(curName, "Group Chat") || strings.HasPrefix(curName, "Group with ") {
+							r.Name = rn
+							if r.Key != "" {
+								a.meta.RoomsByKey[r.Key] = *r
+							}
+							if r.NewKey != "" {
+								a.meta.RoomsByKey[r.NewKey] = *r
+							}
+						}
+						break
+					}
 				}
 			}
 		}

@@ -900,9 +900,9 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 	if m.IsChatroom || m.IsGroupchat || strings.TrimSpace(m.GroupChatKey) != "" {
 		gk := strings.TrimSpace(m.GroupChatKey)
 		if meta != nil && gk != "" {
-			if r, ok := meta.RoomsByKey[gk]; ok {
+			if r, ok := meta.RoomsByKey[gk]; ok && strings.TrimSpace(r.Name) != "" {
 				m.Room = r.Name
-			} else {
+			} else if strings.TrimSpace(m.Room) == "" {
 				m.Room = gk
 			}
 			if canon, ok := meta.RoomCanonicalKey[gk]; ok && canon != "" {
