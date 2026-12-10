@@ -58,9 +58,10 @@ type AppConfig struct {
 	LeftRooms        []string `json:"leftRooms,omitempty"`
 	MutedConvos      []string `json:"mutedConvos"`
 	RecentConvos     []string `json:"recentConvos"`
-	QuickEmojis      []string `json:"quickEmojis"`
-	AutoCheckUpdates bool     `json:"autoCheckUpdates"`
-	PersonalMessage  string   `json:"personalMessage"`
+	QuickEmojis        []string `json:"quickEmojis"`
+	AutoCheckUpdates   bool     `json:"autoCheckUpdates"`
+	IncludePrereleases bool     `json:"includePrereleases"`
+	PersonalMessage    string   `json:"personalMessage"`
 }
 
 func defaultConfig() AppConfig {
@@ -115,8 +116,9 @@ func defaultConfig() AppConfig {
 		LeftRooms:        []string{},
 		MutedConvos:      []string{},
 		RecentConvos:     []string{},
-		QuickEmojis:      []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"},
-		AutoCheckUpdates: true,
+		QuickEmojis:        []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"},
+		AutoCheckUpdates:   true,
+		IncludePrereleases: false,
 	}
 }
 

@@ -147,6 +147,7 @@
       mutedConvos: [],
       quickEmojis: ["❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"],
       autoCheckUpdates: true,
+      includePrereleases: false,
     },
     draftConfig: null,
     status: { version: "0.5.0", repoUrl: "", selfName: "", myStatus: "Online", serverAddr: "" },
@@ -5398,6 +5399,7 @@
     $("alwaysOnTopToggle").checked = Boolean(cfg.alwaysOnTop);
     $("soundSettingToggle").checked = Boolean(cfg.soundEnabled);
     $("autoUpdateToggle").checked = Boolean(cfg.autoCheckUpdates);
+    if ($("prereleaseToggle")) $("prereleaseToggle").checked = Boolean(cfg.includePrereleases);
 
     const opts = [`<option value="">Auto-detect latest profile</option>`];
     for (const p of state.profiles) {
@@ -5556,6 +5558,7 @@
       soundEnabled: $("soundSettingToggle") ? $("soundSettingToggle").checked : state.draftConfig.soundEnabled,
       soundVolume: $("soundVolumeRange") ? Number($("soundVolumeRange").value || 75) : state.draftConfig.soundVolume,
       autoCheckUpdates: $("autoUpdateToggle") ? $("autoUpdateToggle").checked : state.draftConfig.autoCheckUpdates,
+      includePrereleases: $("prereleaseToggle") ? $("prereleaseToggle").checked : Boolean(state.draftConfig.includePrereleases),
     };
   }
 
@@ -5640,14 +5643,16 @@
       return;
     }
 
+    const channelLabel = state.config?.includePrereleases ? "Pre-release channel" : "Stable channel";
     if (info.hasUpdate) {
-      $("updateTitle").textContent = `Outpost v${info.latestVersion}`;
-      $("updateMeta").textContent = `Current v${info.currentVersion} → New v${info.latestVersion}`;
+      const preTag = info.isPrerelease ? " (Pre-release)" : "";
+      $("updateTitle").textContent = `Outpost v${info.latestVersion}${preTag}`;
+      $("updateMeta").textContent = `Current v${info.currentVersion} → New v${info.latestVersion} · ${channelLabel}`;
       $("updateNotes").innerHTML = renderMarkdown(info.releaseNotes || "New release ready to install.");
       if (info.downloadUrl) $("installUpdateBtn").classList.remove("hidden");
     } else {
       $("updateTitle").textContent = "You're Up to Date";
-      $("updateMeta").textContent = `v${info.currentVersion} is the latest release`;
+      $("updateMeta").textContent = `v${info.currentVersion} is the latest release · ${channelLabel}`;
       $("updateNotes").innerHTML = renderMarkdown(info.releaseNotes || "No newer GitHub Release found.");
     }
   }
@@ -7856,8 +7861,14 @@
       state.draftConfig.soundEnabled = $("soundSettingToggle").checked;
       state.draftConfig.soundVolume = Number($("soundVolumeRange").value || 75);
       state.draftConfig.autoCheckUpdates = $("autoUpdateToggle").checked;
+      const prereleaseChanged = Boolean(state.config?.includePrereleases) !== Boolean($("prereleaseToggle")?.checked);
+      state.draftConfig.includePrereleases = Boolean($("prereleaseToggle")?.checked);
 
       state.config = await api().SaveConfig(state.draftConfig);
+      if (prereleaseChanged) {
+        state.update = null;
+        renderUpdateIndicators();
+      }
       if (profileDraft.dirty || profileDraft.photoPath || profileDraft.removePhoto) {
         try {
           await api().SaveMyProfile({

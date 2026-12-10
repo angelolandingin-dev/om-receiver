@@ -2894,7 +2894,10 @@ func (a *App) updateLoop() {
 }
 
 func (a *App) checkAndEmitUpdate() {
-	info := fetchLatestReleaseInfo()
+	a.mu.RLock()
+	includePre := a.config.IncludePrereleases
+	a.mu.RUnlock()
+	info := fetchLatestReleaseInfo(includePre)
 	a.mu.Lock()
 	a.lastUpdate = &info
 	a.mu.Unlock()
@@ -3654,6 +3657,10 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	}
 	normalizeConfig(&cfg)
 	profileChanged := cfg.ProfileDir != a.config.ProfileDir
+	prereleaseChanged := cfg.IncludePrereleases != a.config.IncludePrereleases
+	if prereleaseChanged {
+		a.lastUpdate = nil
+	}
 	a.config = cfg
 	a.mu.Unlock()
 
@@ -3667,6 +3674,9 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	}
 	if profileChanged {
 		a.loadLocalHistory()
+	}
+	if prereleaseChanged && cfg.AutoCheckUpdates {
+		go a.checkAndEmitUpdate()
 	}
 	safe := cfg
 	safe.SavedPassword = ""
@@ -3683,7 +3693,10 @@ func (a *App) PreviewAppIcon(theme, accent string) {
 }
 
 func (a *App) CheckForUpdates() UpdateInfo {
-	info := fetchLatestReleaseInfo()
+	a.mu.RLock()
+	includePre := a.config.IncludePrereleases
+	a.mu.RUnlock()
+	info := fetchLatestReleaseInfo(includePre)
 	a.mu.Lock()
 	a.lastUpdate = &info
 	a.mu.Unlock()

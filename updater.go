@@ -24,6 +24,7 @@ type UpdateInfo struct {
 	CurrentVersion string `json:"currentVersion"`
 	LatestVersion  string `json:"latestVersion"`
 	HasUpdate      bool   `json:"hasUpdate"`
+	IsPrerelease   bool   `json:"isPrerelease"`
 	ReleaseURL     string `json:"releaseUrl"`
 	DownloadURL    string `json:"downloadUrl"`
 	AssetName      string `json:"assetName"`
@@ -39,6 +40,8 @@ type githubRelease struct {
 	HTMLURL     string `json:"html_url"`
 	Body        string `json:"body"`
 	PublishedAt string `json:"published_at"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
 	Assets      []struct {
 		Name               string `json:"name"`
 		Size               int64  `json:"size"`
@@ -46,35 +49,89 @@ type githubRelease struct {
 	} `json:"assets"`
 }
 
-func parseSemver(v string) [3]int {
+func splitSemver(v string) ([3]int, string) {
 	v = strings.TrimSpace(strings.TrimPrefix(v, "v"))
-	if idx := strings.IndexAny(v, "-+"); idx != -1 {
+	if idx := strings.IndexByte(v, '+'); idx != -1 {
+		v = v[:idx]
+	}
+	pre := ""
+	if idx := strings.IndexByte(v, '-'); idx != -1 {
+		pre = v[idx+1:]
 		v = v[:idx]
 	}
 	parts := strings.Split(v, ".")
-	var out [3]int
+	var core [3]int
 	for i := 0; i < 3 && i < len(parts); i++ {
 		n, _ := strconv.Atoi(parts[i])
-		out[i] = n
+		core[i] = n
 	}
-	return out
+	return core, pre
+}
+
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	ap := strings.Split(a, ".")
+	bp := strings.Split(b, ".")
+	n := len(ap)
+	if len(bp) < n {
+		n = len(bp)
+	}
+	for i := 0; i < n; i++ {
+		if ap[i] == bp[i] {
+			continue
+		}
+		ai, aErr := strconv.Atoi(ap[i])
+		bi, bErr := strconv.Atoi(bp[i])
+		if aErr == nil && bErr == nil {
+			if ai > bi {
+				return 1
+			}
+			return -1
+		}
+		if aErr == nil {
+			return -1
+		}
+		if bErr == nil {
+			return 1
+		}
+		if ap[i] > bp[i] {
+			return 1
+		}
+		return -1
+	}
+	if len(ap) > len(bp) {
+		return 1
+	}
+	return -1
 }
 
 func isNewerVersion(latest, current string) bool {
-	l := parseSemver(latest)
-	c := parseSemver(current)
+	lCore, lPre := splitSemver(latest)
+	cCore, cPre := splitSemver(current)
 	for i := 0; i < 3; i++ {
-		if l[i] != c[i] {
-			return l[i] > c[i]
+		if lCore[i] != cCore[i] {
+			return lCore[i] > cCore[i]
 		}
 	}
-	return false
+	return comparePrerelease(lPre, cPre) > 0
+}
+
+type releaseCacheEntry struct {
+	etag string
+	info UpdateInfo
 }
 
 var (
-	updateCacheMu   sync.Mutex
-	lastReleaseETag string
-	lastReleaseInfo UpdateInfo
+	updateCacheMu sync.Mutex
+	releaseCache  = map[bool]releaseCacheEntry{}
 )
 
 func fetchLatestReleaseViaRedirect(info UpdateInfo) (UpdateInfo, bool) {
@@ -126,70 +183,9 @@ func fetchLatestReleaseViaRedirect(info UpdateInfo) (UpdateInfo, bool) {
 	return info, true
 }
 
-func fetchLatestReleaseInfo() UpdateInfo {
-	info := UpdateInfo{
-		CurrentVersion: strings.TrimPrefix(AppVersion, "v"),
-		CheckedAt:      time.Now().Format(time.RFC3339),
-		ReleaseURL:     fmt.Sprintf("https://github.com/%s/%s/releases", RepoOwner, RepoName),
-	}
-
-	updateCacheMu.Lock()
-	cachedETag := lastReleaseETag
-	cachedInfo := lastReleaseInfo
-	updateCacheMu.Unlock()
-
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", RepoOwner, RepoName)
-	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
-	if err != nil {
-		info.Error = err.Error()
-		return info
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", fmt.Sprintf("Outpost/%s", AppVersion))
-	if cachedETag != "" {
-		req.Header.Set("If-None-Match", cachedETag)
-	}
-
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
-			return fallback
-		}
-		info.Error = fmt.Sprintf("update check failed: %v", err)
-		return info
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotModified && cachedInfo.LatestVersion != "" {
-		cachedInfo.CurrentVersion = info.CurrentVersion
-		cachedInfo.CheckedAt = info.CheckedAt
-		cachedInfo.HasUpdate = isNewerVersion(cachedInfo.LatestVersion, cachedInfo.CurrentVersion)
-		cachedInfo.Error = ""
-		return cachedInfo
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		info.LatestVersion = info.CurrentVersion
-		return info
-	}
-	if resp.StatusCode != http.StatusOK {
-		if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
-			return fallback
-		}
-		info.Error = fmt.Sprintf("GitHub API returned status %d", resp.StatusCode)
-		return info
-	}
-
-	var rel githubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
-			return fallback
-		}
-		info.Error = fmt.Sprintf("failed to decode release: %v", err)
-		return info
-	}
-
+func populateUpdateInfoFromRelease(info UpdateInfo, rel githubRelease) UpdateInfo {
 	info.LatestVersion = strings.TrimPrefix(rel.TagName, "v")
+	info.IsPrerelease = rel.Prerelease || strings.Contains(info.LatestVersion, "-")
 	info.ReleaseURL = rel.HTMLURL
 	info.ReleaseNotes = rel.Body
 	info.PublishedAt = rel.PublishedAt
@@ -211,11 +207,105 @@ func fetchLatestReleaseInfo() UpdateInfo {
 			break
 		}
 	}
+	return info
+}
+
+func fetchLatestReleaseInfo(includePrereleases bool) UpdateInfo {
+	info := UpdateInfo{
+		CurrentVersion: strings.TrimPrefix(AppVersion, "v"),
+		CheckedAt:      time.Now().Format(time.RFC3339),
+		ReleaseURL:     fmt.Sprintf("https://github.com/%s/%s/releases", RepoOwner, RepoName),
+	}
+
+	updateCacheMu.Lock()
+	cached := releaseCache[includePrereleases]
+	updateCacheMu.Unlock()
+
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", RepoOwner, RepoName)
+	if includePrereleases {
+		apiURL = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=20", RepoOwner, RepoName)
+	}
+	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", fmt.Sprintf("Outpost/%s", AppVersion))
+	if cached.etag != "" {
+		req.Header.Set("If-None-Match", cached.etag)
+	}
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
+			return fallback
+		}
+		info.Error = fmt.Sprintf("update check failed: %v", err)
+		return info
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotModified && cached.info.LatestVersion != "" {
+		cachedInfo := cached.info
+		cachedInfo.CurrentVersion = info.CurrentVersion
+		cachedInfo.CheckedAt = info.CheckedAt
+		cachedInfo.HasUpdate = isNewerVersion(cachedInfo.LatestVersion, cachedInfo.CurrentVersion)
+		cachedInfo.Error = ""
+		return cachedInfo
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		info.LatestVersion = info.CurrentVersion
+		return info
+	}
+	if resp.StatusCode != http.StatusOK {
+		if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
+			return fallback
+		}
+		info.Error = fmt.Sprintf("GitHub API returned status %d", resp.StatusCode)
+		return info
+	}
+
+	var chosen githubRelease
+	if includePrereleases {
+		var rels []githubRelease
+		if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
+			if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
+				return fallback
+			}
+			info.Error = fmt.Sprintf("failed to decode releases: %v", err)
+			return info
+		}
+		found := false
+		for _, r := range rels {
+			if r.Draft || strings.TrimSpace(r.TagName) == "" {
+				continue
+			}
+			if !found || isNewerVersion(strings.TrimPrefix(r.TagName, "v"), strings.TrimPrefix(chosen.TagName, "v")) {
+				chosen = r
+				found = true
+			}
+		}
+		if !found {
+			info.LatestVersion = info.CurrentVersion
+			return info
+		}
+	} else {
+		if err := json.NewDecoder(resp.Body).Decode(&chosen); err != nil {
+			if fallback, ok := fetchLatestReleaseViaRedirect(info); ok {
+				return fallback
+			}
+			info.Error = fmt.Sprintf("failed to decode release: %v", err)
+			return info
+		}
+	}
+
+	info = populateUpdateInfoFromRelease(info, chosen)
 
 	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
 		updateCacheMu.Lock()
-		lastReleaseETag = etag
-		lastReleaseInfo = info
+		releaseCache[includePrereleases] = releaseCacheEntry{etag: etag, info: info}
 		updateCacheMu.Unlock()
 	}
 
