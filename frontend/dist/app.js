@@ -2250,6 +2250,7 @@
       let entry = map.get(key);
       if (!entry) {
         const room = isRoom ? roomByKey.get(key) : null;
+        if (isRoom && room && room.isActive === false) continue;
         entry = {
           key,
           chatKey: room ? (room.key || room.newKey || "") : contact ? (contact.userKey || "") : (m.chatKey || ""),
@@ -4559,6 +4560,9 @@
     try {
       const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
       await api().LeaveGroupChat(roomKey);
+      for (const r of state.chatrooms || []) {
+        if (r.key === roomKey || r.newKey === roomKey) r.isActive = false;
+      }
       closeRecentTab(cur.key);
       state.activeConvo = "";
       renderSidebar();
@@ -4758,7 +4762,7 @@
 
     const note = ($("forwardNoteInput")?.value || "").trim();
     const sender = m.isOutgoing ? (state.status.selfName || state.auth.displayName || "You") : (m.from || m.peerName || "Sender");
-    const isFile = Boolean(m.filePath);
+    const isFile = Boolean(m.isFile || m.filePath);
     const body = cleanBody(m);
     const quotedLines = (body || m.fileName || "").split("\n").map((l) => `> ${l}`).join("\n");
     const fwdText = note
@@ -4779,7 +4783,7 @@
             targetType: t.isRoom ? "room" : "dm",
             message: cap,
             mode: "file",
-            filePath: m.filePath,
+            filePath: m.filePath || m.fileName || "",
           });
         } else {
           await api().SendMessage({

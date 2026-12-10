@@ -586,6 +586,9 @@ type rawMessage struct {
 	ID             string       `xml:"id,attr"`
 	MessageIDAttr  string       `xml:"messageid,attr"`
 	From           string       `xml:"from,attr"`
+	FromName       string       `xml:"fromname,attr"`
+	Sender         string       `xml:"sender,attr"`
+	UserIDAttr     string       `xml:"userid,attr"`
 	To             string       `xml:"to,attr"`
 	Type           string       `xml:"type,attr"`
 	Cmd            string       `xml:"cmd,attr"`
@@ -1231,7 +1234,13 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	senderName := jidLocalPart(rm.From)
 	if isRoom {
 		if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
-			senderName = rm.From[idx+1:]
+			senderName = strings.TrimSpace(rm.From[idx+1:])
+		} else if fn := strings.TrimSpace(rm.FromName); fn != "" {
+			senderName = fn
+		} else if sn := strings.TrimSpace(rm.Sender); sn != "" {
+			senderName = sn
+		} else if uid := strings.TrimSpace(rm.UserIDAttr); uid != "" {
+			senderName = uid
 		}
 		if !isOutgoing && c.selfName != "" && strings.EqualFold(strings.TrimSpace(senderName), strings.TrimSpace(c.selfName)) {
 			isOutgoing = true
@@ -1297,6 +1306,16 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 }
 
+func (c *XMPPClient) SetSelfName(name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	c.roomsMu.Lock()
+	c.selfName = name
+	c.roomsMu.Unlock()
+}
+
 // EnsureJoinedRoom sends Output Messenger's MUC room join <presence> (ExtendsGroupChat.EnterRoom)
 // once per session per room so the server routes outgoing <message type='groupchat'/> stanzas.
 func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
@@ -1314,9 +1333,9 @@ func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
 		c.joinedRooms = make(map[string]bool)
 	}
 	c.joinedRooms[key] = true
+	nick := strings.TrimSpace(c.selfName)
 	c.roomsMu.Unlock()
 
-	nick := strings.TrimSpace(c.selfName)
 	if nick == "" {
 		nick = jidLocalPart(c.myJID)
 	}
@@ -1324,8 +1343,8 @@ func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
 		nick = "User"
 	}
 	stanza := fmt.Sprintf(
-		`<presence to='%s/%s' from='%s' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
-		xmlEscape(bare), xmlEscape(nick), xmlEscape(c.myJID),
+		`<presence to='%s/%s'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
+		xmlEscape(bare), xmlEscape(nick),
 	)
 	if err := c.sendRaw(stanza); err != nil {
 		c.roomsMu.Lock()
@@ -2423,6 +2442,11 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	msgType := "R"
 	fileMode := "file received"
 	fromName := jidLocalPart(bareFrom)
+	if pending.IsRoom {
+		if idx := strings.IndexByte(pending.FromJID, '/'); idx != -1 && idx+1 < len(pending.FromJID) {
+			fromName = strings.TrimSpace(pending.FromJID[idx+1:])
+		}
+	}
 	toName := c.selfName
 	if isOutgoing {
 		msgType = "S"

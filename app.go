@@ -995,6 +995,9 @@ func (a *App) Login(host string, port int, username, password string, remember b
 			if a.auth.DisplayName == "" || strings.EqualFold(a.auth.DisplayName, username) {
 				a.auth.DisplayName = diskMeta.SelfName
 			}
+			if a.xmpp != nil {
+				a.xmpp.SetSelfName(diskMeta.SelfName)
+			}
 		}
 		if len(allMonths) > 0 {
 			a.status.ActiveTable = allMonths[0]
@@ -2985,6 +2988,11 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 
 	if mode == "file" {
 		clean := filepath.Clean(strings.TrimSpace(req.FilePath))
+		if _, statErr := os.Stat(clean); statErr != nil {
+			if resolved := a.resolveLocalImagePath(req.FilePath); resolved != "" {
+				clean = resolved
+			}
+		}
 		ext := strings.ToLower(filepath.Ext(clean))
 		if (ext == ".md" || ext == ".markdown" || ext == ".txt") && req.Message == "__SEND_MD_CONTENT__" {
 			data, err := os.ReadFile(clean)
