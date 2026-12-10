@@ -103,6 +103,12 @@ type XMPPPinEvent struct {
 	IsRoom     bool
 }
 
+type XMPPRoomInviteEvent struct {
+	RoomJID    string
+	InviterJID string
+	Reason     string
+}
+
 type XMPPCallbacks struct {
 	OnRoster           func(contacts []Contact)
 	OnMessage          func(msg Message)
@@ -110,6 +116,7 @@ type XMPPCallbacks struct {
 	OnAck              func(ev XMPPAckEvent)
 	OnReplace          func(ev XMPPReplaceEvent)
 	OnPinMessage       func(ev XMPPPinEvent)
+	OnRoomInvite       func(ev XMPPRoomInviteEvent)
 	OnPresence         func(ev XMPPPresenceEvent)
 	OnPresenceSnapshot func(events []XMPPPresenceEvent)
 	OnTyping           func(ev XMPPTypingEvent)
@@ -148,6 +155,8 @@ type XMPPClient struct {
 
 	peerResMu     sync.RWMutex
 	peerResources map[string]string
+	roomsMu       sync.Mutex
+	joinedRooms   map[string]bool
 }
 
 type pendingIncomingFile struct {
@@ -271,6 +280,7 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 		iqWaiters:     make(map[string]chan rawIQ),
 		incomingFiles: make(map[string]pendingIncomingFile),
 		peerResources: make(map[string]string),
+		joinedRooms:   make(map[string]bool),
 	}
 
 	if err := c.handshake(user, creds.Password); err != nil {
@@ -605,15 +615,23 @@ type rawMessageReplace struct {
 	ID string `xml:"id,attr"`
 }
 
+type rawXInvite struct {
+	From   string `xml:"from,attr"`
+	To     string `xml:"to,attr"`
+	Reason string `xml:"reason"`
+}
+
 type rawXEvent struct {
-	ID              string    `xml:"id"`
-	Reacted         *struct{} `xml:"reacted"`
-	Delivered       *struct{} `xml:"delivered"`
-	ServerDelivered *struct{} `xml:"serverdelivered"`
-	Displayed       *struct{} `xml:"displayed"`
-	Acknowledge     *struct{} `xml:"acknowledge"`
-	Acknowledged    *struct{} `xml:"acknowledged"`
-	Composing       *struct{} `xml:"composing"`
+	XMLNS           string      `xml:"xmlns,attr"`
+	ID              string      `xml:"id"`
+	Reacted         *struct{}   `xml:"reacted"`
+	Delivered       *struct{}   `xml:"delivered"`
+	ServerDelivered *struct{}   `xml:"serverdelivered"`
+	Displayed       *struct{}   `xml:"displayed"`
+	Acknowledge     *struct{}   `xml:"acknowledge"`
+	Acknowledged    *struct{}   `xml:"acknowledged"`
+	Composing       *struct{}   `xml:"composing"`
+	Invite          *rawXInvite `xml:"invite"`
 }
 
 type rawPresenceX struct {
@@ -1038,6 +1056,23 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		return
 	}
 
+	// Incoming MUC groupchat invite: <message from='room@conference.a'><x xmlns='http://jabber.org/protocol/muc#user'><invite from='...'/></x></message>
+	for _, x := range rm.XList {
+		if x.Invite != nil && (x.XMLNS == "http://jabber.org/protocol/muc#user" || strings.Contains(bareFrom, "@conference.")) {
+			go func(rJID string) {
+				_ = c.EnsureJoinedRoom(rJID)
+			}(bareFrom)
+			if c.cb.OnRoomInvite != nil {
+				c.cb.OnRoomInvite(XMPPRoomInviteEvent{
+					RoomJID:    bareFrom,
+					InviterJID: bareJID(strings.TrimSpace(x.Invite.From)),
+					Reason:     strings.TrimSpace(x.Invite.Reason),
+				})
+			}
+			return
+		}
+	}
+
 	isRoom := rm.Type == "groupchat" || rm.Chatroom == "1" || strings.Contains(rm.From, "@conference.")
 	if !isRoom && strings.Contains(rm.From, "/") {
 		c.peerResMu.Lock()
@@ -1198,6 +1233,9 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
 			senderName = rm.From[idx+1:]
 		}
+		if !isOutgoing && c.selfName != "" && strings.EqualFold(strings.TrimSpace(senderName), strings.TrimSpace(c.selfName)) {
+			isOutgoing = true
+		}
 	}
 	if isOutgoing {
 		senderName = c.selfName
@@ -1259,6 +1297,164 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 }
 
+// EnsureJoinedRoom sends Output Messenger's MUC room join <presence> (ExtendsGroupChat.EnterRoom)
+// once per session per room so the server routes outgoing <message type='groupchat'/> stanzas.
+func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
+	bare := bareJID(strings.TrimSpace(roomJID))
+	if bare == "" {
+		return nil
+	}
+	key := strings.ToLower(bare)
+	c.roomsMu.Lock()
+	if c.joinedRooms != nil && c.joinedRooms[key] {
+		c.roomsMu.Unlock()
+		return nil
+	}
+	if c.joinedRooms == nil {
+		c.joinedRooms = make(map[string]bool)
+	}
+	c.joinedRooms[key] = true
+	c.roomsMu.Unlock()
+
+	nick := strings.TrimSpace(c.selfName)
+	if nick == "" {
+		nick = jidLocalPart(c.myJID)
+	}
+	if nick == "" {
+		nick = "User"
+	}
+	stanza := fmt.Sprintf(
+		`<presence to='%s/%s' from='%s' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
+		xmlEscape(bare), xmlEscape(nick), xmlEscape(c.myJID),
+	)
+	if err := c.sendRaw(stanza); err != nil {
+		c.roomsMu.Lock()
+		delete(c.joinedRooms, key)
+		c.roomsMu.Unlock()
+		return err
+	}
+	// Give the server a brief moment to register room membership before sending the first stanza
+	time.Sleep(120 * time.Millisecond)
+	return nil
+}
+
+type GroupInviteTarget struct {
+	JID         string
+	DisplayName string
+}
+
+// CreateGroupChat mirrors Output Messenger's CreateGroupChatByDragDrop + EnterRoom + SendGroupChatUsersToServer (cmd='80') + InviteUser.
+func (c *XMPPClient) CreateGroupChat(roomJID, ownerID string, memberUserIDs []string, targets []GroupInviteTarget) error {
+	bare := bareJID(strings.TrimSpace(roomJID))
+	if bare == "" {
+		return errors.New("missing room JID")
+	}
+	nick := strings.TrimSpace(c.selfName)
+	if nick == "" {
+		nick = jidLocalPart(c.myJID)
+	}
+	if nick == "" {
+		nick = "User"
+	}
+	// 1. Enter room as owner
+	joinStanza := fmt.Sprintf(
+		`<presence to='%s/%s' from='%s' owner='1' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
+		xmlEscape(bare), xmlEscape(nick), xmlEscape(c.myJID),
+	)
+	if err := c.sendRaw(joinStanza); err != nil {
+		return err
+	}
+	c.roomsMu.Lock()
+	if c.joinedRooms == nil {
+		c.joinedRooms = make(map[string]bool)
+	}
+	c.joinedRooms[strings.ToLower(bare)] = true
+	c.roomsMu.Unlock()
+	time.Sleep(120 * time.Millisecond)
+
+	// 2. Register groupchat member list on server (cmd='80', semicolon-separated server user IDs)
+	if len(memberUserIDs) > 0 {
+		usersBody := strings.Join(memberUserIDs, ";")
+		regStanza := fmt.Sprintf(
+			`<message type='custom' to='%s' from='%s' mt='5' cmd='80' owner='%s' isnewgc='1'><body>%s</body></message>`,
+			xmlEscape(bare), xmlEscape(c.myJID), xmlEscape(ownerID), xmlEscape(usersBody),
+		)
+		if err := c.sendRaw(regStanza); err != nil {
+			return err
+		}
+	}
+
+	// 3. Send XEP-0045 MUC <invite> to each member
+	for _, t := range targets {
+		toBare := bareJID(strings.TrimSpace(t.JID))
+		if toBare == "" || strings.EqualFold(toBare, bareJID(c.myJID)) {
+			continue
+		}
+		invStanza := fmt.Sprintf(
+			`<message to='%s' from='%s'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='%s' from='%s' dname='%s'><reason/></invite></x></message>`,
+			xmlEscape(bare), xmlEscape(c.myJID), xmlEscape(toBare), xmlEscape(c.myJID), xmlEscape(strings.TrimSpace(t.DisplayName)),
+		)
+		_ = c.sendRaw(invStanza)
+	}
+	return nil
+}
+
+// InviteGroupChatMembers mirrors Output Messenger's SendInviteGroupChatUsersToServer (cmd='113') + ExtendsGroupChat.InviteUser.
+func (c *XMPPClient) InviteGroupChatMembers(roomJID string, memberUserIDs []string, targets []GroupInviteTarget) error {
+	bare := bareJID(strings.TrimSpace(roomJID))
+	if bare == "" {
+		return errors.New("missing room JID")
+	}
+	if err := c.EnsureJoinedRoom(bare); err != nil {
+		return err
+	}
+	if len(memberUserIDs) > 0 {
+		usersBody := strings.Join(memberUserIDs, ";")
+		cmdStanza := fmt.Sprintf(
+			`<message type='custom' to='%s' from='%s' mt='5' cmd='113'><body>%s</body></message>`,
+			xmlEscape(bare), xmlEscape(c.myJID), xmlEscape(usersBody),
+		)
+		if err := c.sendRaw(cmdStanza); err != nil {
+			return err
+		}
+	}
+	for _, t := range targets {
+		toBare := bareJID(strings.TrimSpace(t.JID))
+		if toBare == "" || strings.EqualFold(toBare, bareJID(c.myJID)) {
+			continue
+		}
+		invStanza := fmt.Sprintf(
+			`<message to='%s' from='%s'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='%s' from='%s' dname='%s'><reason/></invite></x></message>`,
+			xmlEscape(bare), xmlEscape(c.myJID), xmlEscape(toBare), xmlEscape(c.myJID), xmlEscape(strings.TrimSpace(t.DisplayName)),
+		)
+		_ = c.sendRaw(invStanza)
+	}
+	return nil
+}
+
+// LeaveGroupChat mirrors Output Messenger's ExtendsGroupChat.ExitGroupChat (<presence type='unavailable'/> to room).
+func (c *XMPPClient) LeaveGroupChat(roomJID string) error {
+	bare := bareJID(strings.TrimSpace(roomJID))
+	if bare == "" {
+		return errors.New("missing room JID")
+	}
+	nick := strings.TrimSpace(c.selfName)
+	if nick == "" {
+		nick = jidLocalPart(c.myJID)
+	}
+	if nick == "" {
+		nick = "User"
+	}
+	stanza := fmt.Sprintf(
+		`<presence to='%s/%s' from='%s' type='unavailable'/>`,
+		xmlEscape(bare), xmlEscape(nick), xmlEscape(c.myJID),
+	)
+	c.roomsMu.Lock()
+	delete(c.joinedRooms, strings.ToLower(bare))
+	c.roomsMu.Unlock()
+	return c.sendRaw(stanza)
+}
+
 func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
 	return c.SendChatWithID(generateMessageID(), toJID, body, replyMsgID, isRoom, needAck)
 }
@@ -1270,6 +1466,7 @@ func (c *XMPPClient) SendChatWithID(msgID, toJID, body, replyMsgID string, isRoo
 	msgType := "chat"
 	extra := ""
 	if isRoom {
+		_ = c.EnsureJoinedRoom(toJID)
 		msgType = "groupchat"
 		extra += ` chatroom='1'`
 	}
@@ -1303,6 +1500,7 @@ func (c *XMPPClient) SendPinMessage(toJID string, isRoom bool, payloadJSON strin
 	id := generateMessageID()
 	roomAttr := ""
 	if isRoom {
+		_ = c.EnsureJoinedRoom(toJID)
 		roomAttr = ` chatroom='1'`
 	}
 	stanza := fmt.Sprintf(
@@ -1609,6 +1807,7 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 	extraIQ := ""
 	extraSI := ""
 	if isRoom {
+		_ = c.EnsureJoinedRoom(toJID)
 		extraIQ = fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(toJID))
 		extraSI = extraIQ
 	}
@@ -1777,11 +1976,10 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 	if _, err := io.Copy(sock, f); err != nil {
 		return "", fmt.Errorf("file upload interrupted: %w", err)
 	}
-	// Half-close write and wait briefly for proxy/peer EOF so final bytes flush cleanly
-	if tc, ok := sock.(*net.TCPConn); ok {
-		_ = tc.CloseWrite()
-	}
-	_ = sock.SetReadDeadline(time.Now().Add(8 * time.Second))
+	// Keep the socket open until the receiver reads all bytes and closes its side of the relay
+	// (calling CloseWrite/FIN immediately causes OM's Switching Server relay to tear down the
+	// paired connection before small files finish flushing to the receiver).
+	_ = sock.SetReadDeadline(time.Now().Add(15 * time.Second))
 	_, _ = io.Copy(io.Discard, sock)
 
 	// Return initHash (the exact hash= attribute sent in the SI offer), which Output Messenger
@@ -2463,10 +2661,8 @@ func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 	if _, err := io.Copy(sock, f); err != nil {
 		return fmt.Errorf("profile photo upload interrupted: %w", err)
 	}
-	if tc, ok := sock.(*net.TCPConn); ok {
-		_ = tc.CloseWrite()
-	}
-	_ = sock.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// Keep socket open until server finishes reading the uploaded profile photo and closes the relay
+	_ = sock.SetReadDeadline(time.Now().Add(8 * time.Second))
 	_, _ = io.Copy(io.Discard, sock)
 	return nil
 }

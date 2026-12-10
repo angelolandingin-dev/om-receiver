@@ -2525,6 +2525,7 @@
     $("sidebarTitle").textContent = TAB_TITLES[state.tab] || "Messages";
     $("unreadOnlyBtn").classList.toggle("active", state.unreadOnly);
     $("unreadOnlyBtn").classList.toggle("hidden", state.tab === "directory" || state.tab === "starred");
+    if ($("newGroupBtn")) $("newGroupBtn").classList.toggle("hidden", state.tab !== "rooms");
     $("onlineOnlyBtn").classList.toggle("hidden", state.tab !== "directory");
     $("onlineOnlyBtn").classList.toggle("active", state.onlineOnly);
 
@@ -3174,7 +3175,7 @@
       { id: "links", label: "Links", count: links.length },
       { id: "starred", label: "Starred", count: starred.length },
     ];
-    if (cur.isRoom && cur.members.length) {
+    if (cur.isRoom) {
       tabs.unshift({ id: "members", label: "Members", count: cur.members.length });
     }
     if (!tabs.some((t) => t.id === state.inspectorTab)) {
@@ -3432,7 +3433,10 @@
             <button class="insp-act-btn ${pinned ? "active" : ""}" data-insp-act="pin" title="${pinned ? "Unpin" : "Pin to top"}">${pinned ? "Pinned" : "Pin"}</button>
             <button class="insp-act-btn ${muted ? "active" : ""}" data-insp-act="mute" title="${muted ? "Unmute" : "Mute notifications"}">${muted ? "Muted" : "Mute"}</button>
             <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
-            ${!cur.isRoom ? `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>` : ""}
+            ${cur.isRoom
+              ? `<button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">+ Add</button>
+                 <button class="insp-act-btn danger" data-insp-act="leave-room" title="Leave group chat">Leave</button>`
+              : `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>`}
           </div>
         </div>
         <div class="insp-tabs" id="inspTabs">${tabsHtml}</div>
@@ -4420,6 +4424,144 @@
     }
   }
 
+  // ================= GROUP CHAT CREATE / INVITE / LEAVE =================
+  let groupModalState = { mode: "create", roomKey: "", excludeIds: new Set(), selected: new Set(), query: "", submitting: false };
+
+  function renderGroupMemberList() {
+    const listEl = $("groupMemberList");
+    if (!listEl) return;
+    const q = groupModalState.query.trim().toLowerCase();
+    const myBare = (state.auth?.myJid || "").toLowerCase().split("/")[0];
+    const selfName = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
+    const contacts = (state.contacts || []).filter((c) => {
+      if (!c.serverUserId || c.isHidden) return false;
+      const bare = (c.userKey || "").toLowerCase().split("/")[0];
+      if (myBare && bare === myBare) return false;
+      if (selfName && (c.displayName || "").trim().toLowerCase() === selfName) return false;
+      if (groupModalState.excludeIds.has(Number(c.serverUserId))) return false;
+      if (!q) return true;
+      return (c.displayName || "").toLowerCase().includes(q) || (c.groupName || "").toLowerCase().includes(q);
+    });
+    contacts.sort((a, b) => {
+      const sa = groupModalState.selected.has(Number(a.serverUserId)) ? 0 : 1;
+      const sb = groupModalState.selected.has(Number(b.serverUserId)) ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      const oa = statusClass(a.status) ? 0 : 1;
+      const ob = statusClass(b.status) ? 0 : 1;
+      if (oa !== ob) return oa - ob;
+      return (a.displayName || "").localeCompare(b.displayName || "");
+    });
+    listEl.innerHTML = contacts.length
+      ? contacts.map((c) => {
+          const uid = Number(c.serverUserId);
+          const sel = groupModalState.selected.has(uid);
+          const stCls = statusClass(c.status);
+          const [fg, bg] = hashColor(c.displayName);
+          return `
+            <button type="button" class="forward-row ${sel ? "selected" : ""}" data-grp-uid="${uid}">
+              <span class="forward-check">${sel ? "✓" : ""}</span>
+              <div class="avatar-wrap small"><div class="avatar" style="color:${fg};background:${bg};">${avatarInner(c.displayName, false, c.avatarUrl)}</div>${stCls ? `<span class="avatar-presence ${stCls}"></span>` : ""}</div>
+              <div class="forward-row-info">
+                <span class="forward-row-name">${esc(c.displayName)}</span>
+                <span class="forward-row-sub">${esc(c.groupName || normalizeStatusLabel(c.status) || "Offline")}</span>
+              </div>
+            </button>`;
+        }).join("")
+      : `<div class="sidebar-empty">No matching contacts</div>`;
+    const n = groupModalState.selected.size;
+    if ($("groupCountLabel")) {
+      $("groupCountLabel").textContent = n ? `${n} ${n === 1 ? "person" : "people"} selected` : "Select people";
+    }
+    const btn = $("confirmGroupModalBtn");
+    if (btn) {
+      btn.disabled = groupModalState.submitting || n === 0;
+      if (groupModalState.mode === "invite") {
+        btn.textContent = groupModalState.submitting ? "Inviting…" : (n > 0 ? `Invite (${n})` : "Invite");
+      } else {
+        btn.textContent = groupModalState.submitting ? "Creating…" : (n > 0 ? `Create Group (${n})` : "Create Group");
+      }
+    }
+  }
+
+  function openGroupChatModal(mode = "create", roomKey = "", preselectIds = [], excludeIds = []) {
+    groupModalState = {
+      mode,
+      roomKey: roomKey || "",
+      excludeIds: new Set((excludeIds || []).map(Number).filter((x) => x > 0)),
+      selected: new Set((preselectIds || []).map(Number).filter((x) => x > 0)),
+      query: "",
+      submitting: false,
+    };
+    const isInvite = mode === "invite";
+    if ($("groupModalTitle")) $("groupModalTitle").textContent = isInvite ? "Add People to Group" : "New Group Chat";
+    if ($("groupModalDesc")) $("groupModalDesc").textContent = isInvite ? "Invite colleagues to join this conversation" : "Select people to start a group conversation";
+    if ($("groupNameInput")) {
+      $("groupNameInput").value = "";
+      $("groupNameInput").classList.toggle("hidden", isInvite);
+    }
+    if ($("groupSearchInput")) $("groupSearchInput").value = "";
+    renderGroupMemberList();
+    $("groupChatBackdrop").classList.remove("hidden");
+    (isInvite ? $("groupSearchInput") : $("groupNameInput"))?.focus();
+  }
+
+  function closeGroupChatModal() {
+    $("groupChatBackdrop")?.classList.add("hidden");
+    groupModalState.selected.clear();
+  }
+
+  async function submitGroupChatModal() {
+    if (groupModalState.submitting || groupModalState.selected.size === 0) return;
+    const memberIds = [...groupModalState.selected];
+    groupModalState.submitting = true;
+    renderGroupMemberList();
+    try {
+      if (groupModalState.mode === "invite") {
+        const res = await api().InviteToGroupChat({ roomKey: groupModalState.roomKey, memberIds });
+        closeGroupChatModal();
+        showToast(res.detail || "Invited members", "success", 2000);
+        renderInspector();
+      } else {
+        const name = ($("groupNameInput")?.value || "").trim();
+        const res = await api().CreateGroupChat({ name, memberIds });
+        closeGroupChatModal();
+        showToast(res.detail || "Group chat created", "success", 2000);
+        if (res && res.convoKey) {
+          state.tab = "messages";
+          renderSidebar();
+          selectConversation(res.convoKey);
+        }
+      }
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
+    } finally {
+      groupModalState.submitting = false;
+      renderGroupMemberList();
+    }
+  }
+
+  async function leaveActiveGroupChat(cur) {
+    if (!cur || !cur.isRoom) return;
+    const ok = await openConfirmDialog({
+      title: "Leave Group Chat?",
+      desc: `You will stop receiving messages from "${cur.title}".`,
+      confirmLabel: "Leave Group",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
+      await api().LeaveGroupChat(roomKey);
+      closeRecentTab(cur.key);
+      state.activeConvo = "";
+      renderSidebar();
+      renderTimeline(false);
+      showToast("Left group chat", "success", 2000);
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
+    }
+  }
+
   function openForwardModal(m) {
     if (!m || isDeletedMessage(m)) return;
     forwardState = { msg: m, selected: new Set(), query: "", sending: false };
@@ -5012,8 +5154,13 @@
       $("autoThemeWallpaperToggle").checked = Boolean(cfg.autoThemeFromWallpaper);
     }
     const hasWp = Boolean((cfg.chatWallpaper || "").trim());
-    if ($("extractWallpaperDarkBtn")) $("extractWallpaperDarkBtn").disabled = !hasWp;
-    if ($("extractWallpaperLightBtn")) $("extractWallpaperLightBtn").disabled = !hasWp;
+    const wpMatchRow = $("wallpaperMatchRow");
+    if (wpMatchRow) wpMatchRow.style.opacity = hasWp ? "1" : "0.45";
+    const activeWpMode = isLightThemeName(cfg.theme) ? "light" : "dark";
+    document.querySelectorAll("#wallpaperMatchModePicker button").forEach((b) => {
+      b.disabled = !hasWp;
+      b.classList.toggle("active", hasWp && b.dataset.wpMatch === activeWpMode);
+    });
     document.querySelectorAll("#accentSwatches button").forEach((b) =>
       b.classList.toggle("active", b.dataset.color.toLowerCase() === (cfg.accent || "").toLowerCase())
     );
@@ -5203,6 +5350,59 @@
     } catch (_) {}
   }
 
+  function collectEffectiveSettingsDraft() {
+    if (!state.draftConfig) return null;
+    return {
+      ...state.draftConfig,
+      profileDir: $("profileSelect") ? $("profileSelect").value : state.draftConfig.profileDir,
+      showAvatars: $("showAvatarsToggle") ? $("showAvatarsToggle").checked : state.draftConfig.showAvatars,
+      use24Hour: $("use24HourToggle") ? $("use24HourToggle").checked : state.draftConfig.use24Hour,
+      enterToSend: $("enterToSendToggle") ? $("enterToSendToggle").checked : state.draftConfig.enterToSend,
+      sendReadReceipts: $("sendReadReceiptsToggle") ? $("sendReadReceiptsToggle").checked : state.draftConfig.sendReadReceipts,
+      sendTyping: $("sendTypingToggle") ? $("sendTypingToggle").checked : state.draftConfig.sendTyping,
+      renderMarkdown: $("renderMarkdownToggle") ? $("renderMarkdownToggle").checked : state.draftConfig.renderMarkdown,
+      customCss: $("customCssInput") ? $("customCssInput").value : state.draftConfig.customCss,
+      doNotDisturb: $("dndToggle") ? $("dndToggle").checked : state.draftConfig.doNotDisturb,
+      desktopNotifications: $("desktopNotifToggle") ? $("desktopNotifToggle").checked : state.draftConfig.desktopNotifications,
+      notificationPreview: $("notifPreviewToggle") ? $("notifPreviewToggle").checked : state.draftConfig.notificationPreview,
+      flashTaskbar: $("flashTaskbarToggle") ? $("flashTaskbarToggle").checked : state.draftConfig.flashTaskbar,
+      closeToTray: $("closeToTrayToggle") ? $("closeToTrayToggle").checked : state.draftConfig.closeToTray,
+      autoStart: $("autoStartToggle") ? $("autoStartToggle").checked : state.draftConfig.autoStart,
+      alwaysOnTop: $("alwaysOnTopToggle") ? $("alwaysOnTopToggle").checked : state.draftConfig.alwaysOnTop,
+      showInlineImages: $("inlineImagesToggle") ? $("inlineImagesToggle").checked : state.draftConfig.showInlineImages,
+      soundEnabled: $("soundSettingToggle") ? $("soundSettingToggle").checked : state.draftConfig.soundEnabled,
+      soundVolume: $("soundVolumeRange") ? Number($("soundVolumeRange").value || 75) : state.draftConfig.soundVolume,
+      autoCheckUpdates: $("autoUpdateToggle") ? $("autoUpdateToggle").checked : state.draftConfig.autoCheckUpdates,
+    };
+  }
+
+  function hasUnsavedSettings() {
+    if (!state.draftConfig) return false;
+    if (profileDraft.dirty || profileDraft.photoPath || profileDraft.removePhoto) return true;
+    const eff = collectEffectiveSettingsDraft();
+    const base = state.config || {};
+    const keys = new Set([...Object.keys(base), ...Object.keys(eff)]);
+    for (const k of keys) {
+      const a = base[k];
+      const b = eff[k];
+      if (a === b) continue;
+      if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) return true;
+    }
+    return false;
+  }
+
+  function updateSettingsDirtyUI() {
+    const dirty = hasUnsavedSettings();
+    const badge = $("settingsDirtyBadge");
+    const foot = $("settingsModalFoot");
+    const cancelBtn = $("cancelSettingsBtn");
+    const saveBtn = $("saveSettingsBtn");
+    if (badge) badge.classList.toggle("hidden", !dirty);
+    if (foot) foot.classList.toggle("is-dirty", dirty);
+    if (cancelBtn) cancelBtn.textContent = dirty ? "Discard" : "Close";
+    if (saveBtn) saveBtn.disabled = !dirty;
+  }
+
   function openSettings(initialTab = "") {
     state.draftConfig = { ...state.config };
     syncSettingsUI(state.draftConfig);
@@ -5217,6 +5417,7 @@
     }
     loadMyProfileForm();
     $("settingsBackdrop").classList.remove("hidden");
+    updateSettingsDirtyUI();
   }
 
   function closeSettings(revert = true) {
@@ -5655,6 +5856,12 @@
           $("chatSearchInput").focus();
         } else if (act === "buzz") {
           executeSend("buzz");
+        } else if (act === "add-member" && cur.isRoom) {
+          const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
+          const existingIds = (cur.members || []).map((m) => Number(m.serverUserId || m.userId || 0)).filter((x) => x > 0);
+          openGroupChatModal("invite", roomKey, [], existingIds);
+        } else if (act === "leave-room" && cur.isRoom) {
+          leaveActiveGroupChat(cur);
         }
         return;
       }
@@ -5706,6 +5913,34 @@
       state.unreadOnly = !state.unreadOnly;
       renderSidebar();
     };
+
+    if ($("newGroupBtn")) {
+      $("newGroupBtn").onclick = () => openGroupChatModal("create");
+    }
+    if ($("closeGroupModalBtn")) $("closeGroupModalBtn").onclick = closeGroupChatModal;
+    if ($("cancelGroupModalBtn")) $("cancelGroupModalBtn").onclick = closeGroupChatModal;
+    if ($("groupChatBackdrop")) {
+      $("groupChatBackdrop").onclick = (e) => {
+        if (e.target === $("groupChatBackdrop")) closeGroupChatModal();
+      };
+    }
+    if ($("groupSearchInput")) {
+      $("groupSearchInput").oninput = (e) => {
+        groupModalState.query = e.target.value;
+        renderGroupMemberList();
+      };
+    }
+    if ($("groupMemberList")) {
+      $("groupMemberList").onclick = (e) => {
+        const row = e.target.closest("[data-grp-uid]");
+        if (!row || groupModalState.submitting) return;
+        const uid = Number(row.dataset.grpUid);
+        if (groupModalState.selected.has(uid)) groupModalState.selected.delete(uid);
+        else groupModalState.selected.add(uid);
+        renderGroupMemberList();
+      };
+    }
+    if ($("confirmGroupModalBtn")) $("confirmGroupModalBtn").onclick = submitGroupChatModal;
 
     $("onlineOnlyBtn").onclick = () => {
       state.onlineOnly = !state.onlineOnly;
@@ -6931,6 +7166,7 @@
         if (!$("settingsBackdrop").classList.contains("hidden")) closeSettings(true);
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
         if (!$("forwardBackdrop").classList.contains("hidden")) closeForwardModal();
+        if (!$("groupChatBackdrop").classList.contains("hidden")) closeGroupChatModal();
         if (!$("jumpDateBackdrop").classList.contains("hidden")) closeJumpDateModal();
         if (!$("confirmBackdrop").classList.contains("hidden")) resolveConfirmDialog(false);
         if (!$("profileCardPopover").classList.contains("hidden")) closeProfileCard();
@@ -7000,16 +7236,11 @@
       };
     }
 
-    if ($("extractWallpaperDarkBtn")) {
-      $("extractWallpaperDarkBtn").onclick = async () => {
-        if (!state.draftConfig || !state.draftConfig.chatWallpaper) return;
-        await applyAutoThemeFromWallpaper(state.draftConfig.chatWallpaper, false, "dark");
-      };
-    }
-    if ($("extractWallpaperLightBtn")) {
-      $("extractWallpaperLightBtn").onclick = async () => {
-        if (!state.draftConfig || !state.draftConfig.chatWallpaper) return;
-        await applyAutoThemeFromWallpaper(state.draftConfig.chatWallpaper, false, "light");
+    if ($("wallpaperMatchModePicker")) {
+      $("wallpaperMatchModePicker").onclick = async (e) => {
+        const btn = e.target.closest("button[data-wp-match]");
+        if (!btn || btn.disabled || !state.draftConfig || !state.draftConfig.chatWallpaper) return;
+        await applyAutoThemeFromWallpaper(state.draftConfig.chatWallpaper, false, btn.dataset.wpMatch);
       };
     }
 
@@ -7332,6 +7563,10 @@
 
     $("testSoundBtn").onclick = () => playMessageSound(true);
     $("testBuzzBtn").onclick = () => triggerBuzzAlert("Test Buzz", true, true);
+
+    $("settingsBackdrop").addEventListener("input", () => updateSettingsDirtyUI());
+    $("settingsBackdrop").addEventListener("change", () => updateSettingsDirtyUI());
+    $("settingsBackdrop").addEventListener("click", () => setTimeout(updateSettingsDirtyUI, 0));
 
     $("saveSettingsBtn").onclick = async () => {
       if (!state.draftConfig) return;

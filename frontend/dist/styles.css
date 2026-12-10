@@ -1867,14 +1867,15 @@ body.resizing-panels * {
 }
 
 .jump-date-modal {
-  max-width: 370px;
+  width: min(400px, 92vw);
+  max-height: none;
 }
 
 .jump-date-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 18px;
+  padding: 16px 20px;
 }
 
 .jump-date-input {
@@ -1882,30 +1883,41 @@ body.resizing-panels * {
   padding: 10px 12px;
   border-radius: 9px;
   border: 1px solid var(--border-strong);
-  background: var(--bg-elev);
+  background: var(--bg-input, var(--bg-elev));
   color: var(--text-1);
   font-size: 13px;
   font-family: inherit;
   outline: none;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] .jump-date-input,
+:root[data-theme="paper"] .jump-date-input,
+:root[data-theme="sakura"] .jump-date-input,
+:root[data-theme="ice"] .jump-date-input {
+  color-scheme: light;
 }
 
 .jump-date-input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .jump-date-presets {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
 }
 
 .jump-date-chip {
-  padding: 5px 10px;
-  border-radius: 999px;
+  padding: 6px 6px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-elev);
   color: var(--text-2);
   font-size: 11.5px;
+  text-align: center;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
@@ -1923,6 +1935,50 @@ body.resizing-panels * {
 
 .day-divider span:hover {
   color: var(--text-1);
+}
+
+.settings-foot {
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.settings-foot.is-dirty {
+  border-top-color: color-mix(in srgb, var(--amber, #f59e0b) 55%, var(--border));
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--amber, #f59e0b) 8%);
+}
+
+.settings-dirty-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--amber, #f59e0b);
+  background: color-mix(in srgb, var(--amber, #f59e0b) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber, #f59e0b) 34%, transparent);
+  margin-right: auto;
+}
+
+.settings-dirty-badge .dirty-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber, #f59e0b);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--amber, #f59e0b) 70%, transparent);
+}
+
+.settings-foot:not(.is-dirty) .inline-actions {
+  margin-left: auto;
+}
+
+.insp-act-btn.danger:hover {
+  border-color: var(--red);
+  color: var(--red);
+  background: rgba(251, 113, 133, 0.12);
 }
 
 .error-banner {

@@ -137,6 +137,7 @@
         <div class="sidebar-title-row">
           <h2 id="sidebarTitle">Messages</h2>
           <button class="chip-toggle" id="unreadOnlyBtn" title="Show unread conversations only">Unread</button>
+          <button class="chip-toggle hidden" id="newGroupBtn" title="Create a new group chat">+ New</button>
           <button class="chip-toggle hidden active" id="onlineOnlyBtn" title="Show online contacts only">Online</button>
         </div>
 
@@ -563,9 +564,18 @@
                 </div>
                 <div class="inline-actions">
                   <button class="btn-ghost" id="pickWallpaperBtn">Choose Image…</button>
-                  <button class="btn-ghost" id="extractWallpaperDarkBtn" title="Match dark background &amp; accent colors from current wallpaper">Match Dark</button>
-                  <button class="btn-ghost" id="extractWallpaperLightBtn" title="Match light background &amp; accent colors from current wallpaper">Match Light</button>
                   <button class="btn-ghost" id="clearWallpaperBtn">Clear</button>
+                </div>
+              </div>
+
+              <div class="setting-row" id="wallpaperMatchRow">
+                <div>
+                  <div class="setting-title">Match wallpaper colors</div>
+                  <div class="setting-desc">Extract background &amp; accent colors from your wallpaper in dark or light mode</div>
+                </div>
+                <div class="segmented" id="wallpaperMatchModePicker">
+                  <button type="button" data-wp-match="dark">Dark</button>
+                  <button type="button" data-wp-match="light">Light</button>
                 </div>
               </div>
 
@@ -917,6 +927,7 @@
               <div class="shortcut-grid">
                 <div class="shortcut-row"><span>Quick jump / Global search</span><kbd>Ctrl + K</kbd></div>
                 <div class="shortcut-row"><span>Search in current chat</span><kbd>Ctrl + F</kbd></div>
+                <div class="shortcut-row"><span>Jump to date in current chat</span><kbd>Ctrl + G</kbd></div>
                 <div class="shortcut-row"><span>Previous / Next conversation</span><kbd>Alt + ↑ / ↓</kbd></div>
                 <div class="shortcut-row"><span>Paste screenshot or file anywhere</span><kbd>Ctrl + V</kbd></div>
                 <div class="shortcut-row"><span>Insert line break</span><kbd>Shift + Enter</kbd></div>
@@ -1005,9 +1016,15 @@
         </div>
       </div>
 
-      <div class="modal-foot">
-        <button class="btn-ghost" id="cancelSettingsBtn">Cancel</button>
-        <button class="btn-primary" id="saveSettingsBtn">Save Changes</button>
+      <div class="modal-foot settings-foot" id="settingsModalFoot">
+        <span class="settings-dirty-badge hidden" id="settingsDirtyBadge">
+          <span class="dirty-dot"></span>
+          <span>Unsaved changes</span>
+        </span>
+        <div class="inline-actions">
+          <button class="btn-ghost" id="cancelSettingsBtn">Cancel</button>
+          <button class="btn-primary" id="saveSettingsBtn">Save Changes</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1107,7 +1124,7 @@
 
   <!-- Jump to Date Modal (Ctrl+G) -->
   <div class="modal-backdrop hidden" id="jumpDateBackdrop">
-    <div class="modal-card jump-date-modal">
+    <div class="modal jump-date-modal">
       <div class="modal-head">
         <div>
           <h2>Jump to Date</h2>
@@ -1127,6 +1144,34 @@
       <div class="modal-foot">
         <button class="btn-ghost" id="cancelJumpDateBtn">Cancel</button>
         <button class="btn-primary" id="confirmJumpDateBtn">Jump</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create / Add Members Group Chat Modal -->
+  <div class="modal-backdrop hidden" id="groupChatBackdrop">
+    <div class="modal modal-forward">
+      <div class="modal-head">
+        <div>
+          <h2 id="groupModalTitle">New Group Chat</h2>
+          <p id="groupModalDesc">Select people to start a group conversation</p>
+        </div>
+        <button class="icon-btn" id="closeGroupModalBtn">✕</button>
+      </div>
+      <div class="modal-body forward-body">
+        <input type="text" class="forward-note-input" id="groupNameInput" placeholder="Group name (optional)…" autocomplete="off" />
+        <div class="search-wrap forward-search">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="search" id="groupSearchInput" placeholder="Search people…" autocomplete="off" />
+        </div>
+        <div class="forward-list" id="groupMemberList"></div>
+      </div>
+      <div class="modal-foot forward-foot">
+        <span class="forward-count" id="groupCountLabel">Select people</span>
+        <div class="inline-actions">
+          <button class="btn-ghost" id="cancelGroupModalBtn">Cancel</button>
+          <button class="btn-primary" id="confirmGroupModalBtn" disabled>Create Group</button>
+        </div>
       </div>
     </div>
   </div>
