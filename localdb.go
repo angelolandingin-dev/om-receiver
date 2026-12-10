@@ -357,6 +357,54 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 	_, _ = db.Exec(fmt.Sprintf(`INSERT INTO "%s" (%s) VALUES (%s)`, table, strings.Join(cols, ","), strings.Join(phs, ",")), vals...)
 }
 
+func saveOMLogStarred(profileDir, username string, msg Message) {
+	msgID := strings.TrimSpace(msg.MessageID)
+	if msgID == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+	db, _, _, err := openOMLogWritable(profileDir, username, "")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	var exists int
+	groupKey := strings.TrimSpace(msg.GroupChatKey)
+	if !msg.IsChatroom && !msg.IsGroupchat {
+		groupKey = ""
+	} else if groupKey == "" {
+		groupKey = msg.ChatKey
+	}
+	if err := db.QueryRow(`SELECT 1 FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE AND user_id = ? AND groupchat_key = ? LIMIT 1`, msgID, msg.UserID, groupKey).Scan(&exists); err == nil {
+		_, _ = db.Exec(`UPDATE om_starred_messages SET updated_time = ? WHERE message_id = ? COLLATE NOCASE AND user_id = ? AND groupchat_key = ?`, time.Now().Format("2006-01-02 15:04:05"), msgID, msg.UserID, groupKey)
+		return
+	}
+	typ := msg.Type
+	if len(typ) > 1 {
+		typ = typ[:1]
+	}
+	now := time.Now().Format("2006-01-02 15:04:05")
+	_, _ = db.Exec(`INSERT INTO om_starred_messages (created_time, user_id, type, message_id, message, is_file, file_name, file_path, is_groupchat, is_chatroom, groupchat_key, updated_time, from_name, is_offline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		msg.Date+" "+msg.Time, msg.UserID, typ, msgID, msg.Message, boolToInt(msg.IsFile), msg.FileName, msg.FilePath,
+		boolToInt(msg.IsGroupchat || msg.IsChatroom), boolToInt(msg.IsChatroom), groupKey, now, msg.From)
+}
+
+func deleteOMLogStarred(profileDir, username, msgID string) {
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+	db, _, _, err := openOMLogWritable(profileDir, username, "")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	_, _ = db.Exec(`DELETE FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE`, msgID)
+}
+
 func updateOMLogReceipt(profileDir, username, table, msgID string, delivered, serverDelivered bool, seenDate string) {
 	msgID = strings.TrimSpace(msgID)
 	if msgID == "" {

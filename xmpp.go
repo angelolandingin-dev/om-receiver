@@ -107,6 +107,16 @@ type XMPPPinEvent struct {
 	IsRoom     bool
 }
 
+type XMPPStarEvent struct {
+	FromJID   string
+	MessageID string
+	Body      string
+	MType     string
+	DT        string
+	IsFile    bool
+	IsRoom    bool
+}
+
 type XMPPRoomInviteEvent struct {
 	RoomJID    string
 	InviterJID string
@@ -126,6 +136,7 @@ type XMPPCallbacks struct {
 	OnAck              func(ev XMPPAckEvent)
 	OnReplace          func(ev XMPPReplaceEvent)
 	OnPinMessage       func(ev XMPPPinEvent)
+	OnStarMessage      func(ev XMPPStarEvent)
 	OnRoomInvite       func(ev XMPPRoomInviteEvent)
 	OnRoomPresence     func(ev XMPPRoomPresenceEvent)
 	OnPresence         func(ev XMPPPresenceEvent)
@@ -164,8 +175,8 @@ type XMPPClient struct {
 	incomingMu    sync.Mutex
 	incomingFiles map[string]pendingIncomingFile
 
-	peerResMu     sync.RWMutex
-	peerResources map[string]string
+	peerResMu          sync.RWMutex
+	peerResources      map[string]string
 	roomsMu            sync.Mutex
 	joinedRooms        map[string]string
 	lastRoomTypingSent map[string]time.Time
@@ -358,17 +369,17 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 		selfName = user
 	}
 	c := &XMPPClient{
-		conn:          conn,
-		reader:        bufio.NewReaderSize(conn, 32*1024),
-		stopCh:        make(chan struct{}),
-		host:          host,
-		port:          port,
-		username:      user,
-		selfName:      selfName,
-		profileDir:    strings.TrimSpace(creds.ProfileDir),
-		cb:            cb,
-		iqWaiters:     make(map[string]chan rawIQ),
-		incomingFiles: make(map[string]pendingIncomingFile),
+		conn:               conn,
+		reader:             bufio.NewReaderSize(conn, 32*1024),
+		stopCh:             make(chan struct{}),
+		host:               host,
+		port:               port,
+		username:           user,
+		selfName:           selfName,
+		profileDir:         strings.TrimSpace(creds.ProfileDir),
+		cb:                 cb,
+		iqWaiters:          make(map[string]chan rawIQ),
+		incomingFiles:      make(map[string]pendingIncomingFile),
 		peerResources:      make(map[string]string),
 		joinedRooms:        make(map[string]string),
 		lastRoomTypingSent: make(map[string]time.Time),
@@ -552,10 +563,10 @@ func (c *XMPPClient) keepaliveLoop() {
 }
 
 type rawIQ struct {
-	Type         string    `xml:"type,attr"`
-	ID           string    `xml:"id,attr"`
-	From         string    `xml:"from,attr"`
-	To           string    `xml:"to,attr"`
+	Type                string    `xml:"type,attr"`
+	ID                  string    `xml:"id,attr"`
+	From                string    `xml:"from,attr"`
+	To                  string    `xml:"to,attr"`
 	Hash                string    `xml:"hash,attr"`
 	MessageID           string    `xml:"messageid,attr"`
 	ReplyMessageID      string    `xml:"replymessageid,attr"`
@@ -576,12 +587,12 @@ type rawIQ struct {
 	Enc                 string    `xml:"enc,attr"`
 	EncKey              string    `xml:"enckey,attr"`
 	EncFileSize         int64     `xml:"encfilesize,attr"`
-	Bind         *rawBind  `xml:"bind"`
-	Query        *rawQuery `xml:"query"`
-	SI                *rawSI    `xml:"si"`
-	VCard             *rawVCard `xml:"vCard"`
-	Ping              *struct{} `xml:"ping"`
-	InnerXML          string    `xml:",innerxml"`
+	Bind                *rawBind  `xml:"bind"`
+	Query               *rawQuery `xml:"query"`
+	SI                  *rawSI    `xml:"si"`
+	VCard               *rawVCard `xml:"vCard"`
+	Ping                *struct{} `xml:"ping"`
+	InnerXML            string    `xml:",innerxml"`
 }
 
 type rawVCard struct {
@@ -674,29 +685,31 @@ type rawRosterItem struct {
 }
 
 type rawMessage struct {
-	ID             string       `xml:"id,attr"`
-	MessageIDAttr  string       `xml:"messageid,attr"`
-	From           string       `xml:"from,attr"`
-	FU             string       `xml:"fu,attr"`
-	RName          string       `xml:"rname,attr"`
-	CRoomName      string       `xml:"croomname,attr"`
-	FromName       string       `xml:"fromname,attr"`
-	Sender         string       `xml:"sender,attr"`
-	UserIDAttr     string       `xml:"userid,attr"`
-	To             string       `xml:"to,attr"`
-	Type           string       `xml:"type,attr"`
-	Cmd            string       `xml:"cmd,attr"`
-	MT             string       `xml:"mt,attr"`
-	Chatroom       string       `xml:"chatroom,attr"`
-	Buzz           string       `xml:"buzz,attr"`
-	ReplyMessageID string       `xml:"reply_message_id,attr"`
-	RID            string       `xml:"rid,attr"`
-	DT             string       `xml:"dt,attr"`
-	IsHTML         string       `xml:"ishtml,attr"`
-	FileAttr       string       `xml:"file,attr"`
-	MTable         string       `xml:"mtable,attr"`
-	RM             string       `xml:"rm,attr"`
-	Priority       string       `xml:"priority,attr"`
+	ID             string             `xml:"id,attr"`
+	MessageIDAttr  string             `xml:"messageid,attr"`
+	From           string             `xml:"from,attr"`
+	FU             string             `xml:"fu,attr"`
+	RName          string             `xml:"rname,attr"`
+	CRoomName      string             `xml:"croomname,attr"`
+	FromName       string             `xml:"fromname,attr"`
+	Sender         string             `xml:"sender,attr"`
+	UserIDAttr     string             `xml:"userid,attr"`
+	To             string             `xml:"to,attr"`
+	Type           string             `xml:"type,attr"`
+	Cmd            string             `xml:"cmd,attr"`
+	MT             string             `xml:"mt,attr"`
+	Chatroom       string             `xml:"chatroom,attr"`
+	Buzz           string             `xml:"buzz,attr"`
+	ReplyMessageID string             `xml:"reply_message_id,attr"`
+	RID            string             `xml:"rid,attr"`
+	DT             string             `xml:"dt,attr"`
+	DT2            string             `xml:"dt2,attr"`
+	MType          string             `xml:"mtype,attr"`
+	IsHTML         string             `xml:"ishtml,attr"`
+	FileAttr       string             `xml:"file,attr"`
+	MTable         string             `xml:"mtable,attr"`
+	RM             string             `xml:"rm,attr"`
+	Priority       string             `xml:"priority,attr"`
 	Body           string             `xml:"body"`
 	Subject        string             `xml:"subject"`
 	XList          []rawXEvent        `xml:"x"`
@@ -1166,6 +1179,24 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		return
 	}
 
+	// Output Messenger star broadcast: <message type='star' id='<msgID>' mtype='...' dt='...' fi='1'>body</message>
+	// Empty body = unstar. Mirror StarredMessagesHelper.ParseMessage.
+	if rm.Type == "star" {
+		fromBare := bareJID(strings.TrimSpace(rm.From))
+		if fromBare != "" && c.cb.OnStarMessage != nil {
+			c.cb.OnStarMessage(XMPPStarEvent{
+				FromJID:   fromBare,
+				MessageID: strings.TrimSpace(rm.ID),
+				Body:      rm.Body,
+				MType:     rm.MType,
+				DT:        rm.DT,
+				IsFile:    rm.FileAttr == "1",
+				IsRoom:    rm.Chatroom == "1" || strings.Contains(fromBare, "@conference."),
+			})
+		}
+		return
+	}
+
 	bareFrom := bareJID(strings.TrimSpace(rm.From))
 	// Ignore server-internal sync/control stanzas (no user/room JID)
 	if bareFrom == "" || !strings.Contains(bareFrom, "@") {
@@ -1205,7 +1236,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 		if xe.Reacted != nil && xe.ID != "" {
 			if c.cb.OnReaction != nil {
-			 reactorName := ""
+				reactorName := ""
 				if isRoom {
 					if fu := strings.TrimSpace(rm.FU); fu != "" {
 						reactorName = fu
@@ -1935,6 +1966,50 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra,
 	)
 	return c.sendRaw(stanza)
+}
+
+// SendStarMessage mirrors StarredMessagesHelper.SendStarredMessage / SendDeleteStarredMessage.
+// Star: type='star' with id=messageID, mtype, dt, optional fi and body. Unstar: body="" and starred=false sends no body/mtype.
+func (c *XMPPClient) SendStarMessage(toJID, messageID, msgType, body, dt string, isFile, isRoom, starred bool) error {
+	if toJID == "" || strings.TrimSpace(messageID) == "" {
+		return nil
+	}
+	target := bareJID(toJID)
+	extra := ""
+	if isRoom {
+		if !strings.Contains(target, "/") && c.selfName != "" {
+			target = target + "/" + c.selfName
+		}
+		extra = ` chatroom='1'`
+	}
+	attrs := fmt.Sprintf(`id='%s' to='%s' from='%s' type='star'%s`, xmlEscape(messageID), xmlEscape(target), xmlEscape(c.myJID), extra)
+	if starred {
+		if msgType != "" {
+			attrs += fmt.Sprintf(` mtype='%s'`, xmlEscape(msgType))
+		}
+		if dt != "" {
+			attrs += fmt.Sprintf(` dt='%s'`, xmlEscape(dt))
+		}
+		if isFile {
+			attrs += ` fi='1'`
+		}
+		return c.sendRaw(fmt.Sprintf(`<message %s><body>%s</body></message>`, attrs, xmlEscape(body)))
+	}
+	if dt != "" {
+		attrs += fmt.Sprintf(` dt='%s'`, xmlEscape(dt))
+	}
+	return c.sendRaw(fmt.Sprintf(`<message %s/>`, attrs))
+}
+
+func (c *XMPPClient) RequestStarredSync(lastMsgID, lastUTC string) error {
+	attrs := fmt.Sprintf(`type='custom' from='%s' mt='15' mtype='star'`, xmlEscape(c.myJID))
+	if strings.TrimSpace(lastMsgID) != "" {
+		attrs += fmt.Sprintf(` mid='%s'`, xmlEscape(strings.TrimSpace(lastMsgID)))
+	}
+	if strings.TrimSpace(lastUTC) != "" {
+		attrs += fmt.Sprintf(` tdt='%s'`, xmlEscape(strings.TrimSpace(lastUTC)))
+	}
+	return c.sendRaw(fmt.Sprintf(`<message %s/>`, attrs))
 }
 
 func (c *XMPPClient) RequestBacklogSync(lastMsgID, lastUTC string, days int) error {

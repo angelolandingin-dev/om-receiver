@@ -114,14 +114,14 @@ type Message struct {
 }
 
 type MetadataCache struct {
-	Contacts         []Contact
-	Chatrooms        []Chatroom
-	Presets          []PresetMessage
-	UsersByServerID  map[int64]Contact
-	UsersByLocalID   map[int64]Contact
-	UsersByName      map[string]Contact
-	RoomsByKey       map[string]Chatroom
-	RoomCanonicalKey map[string]string
+	Contacts            []Contact
+	Chatrooms           []Chatroom
+	Presets             []PresetMessage
+	UsersByServerID     map[int64]Contact
+	UsersByLocalID      map[int64]Contact
+	UsersByName         map[string]Contact
+	RoomsByKey          map[string]Chatroom
+	RoomCanonicalKey    map[string]string
 	SelfName            string
 	StarredMsgIDs       map[string]bool
 	PhotoKeysByServerID map[int64]string
@@ -285,6 +285,29 @@ func removeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string
 				_ = db.Close()
 			}
 		}
+	}
+}
+
+func updateOMDBPinMessage(profileDir string, serverUserID int64, roomKey string, pin string) {
+	if strings.TrimSpace(profileDir) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if serverUserID > 0 {
+		_, _ = db.Exec(`UPDATE om_user_master SET pin_message = ? WHERE server_user_id = ?`, pin, serverUserID)
+		return
+	}
+	key := strings.TrimSpace(roomKey)
+	if key != "" {
+		_, _ = db.Exec(`UPDATE om_chatroom SET pin_message = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, pin, key, key)
 	}
 }
 
@@ -1095,9 +1118,9 @@ func scanMessagesRaw(rows *sql.Rows, tableName string, starredIDs map[string]boo
 	var out []Message
 	for rows.Next() {
 		var (
-			m                                                                  Message
-			isChat, isGroup, isAnn, isMail, isEdit, isUnread, isHTML, isFile   string
-			isVoice, isDel, isSrvDel, isAckReq, isAcked, isMultiAns            string
+			m                                                                Message
+			isChat, isGroup, isAnn, isMail, isEdit, isUnread, isHTML, isFile string
+			isVoice, isDel, isSrvDel, isAckReq, isAcked, isMultiAns          string
 		)
 		err := rows.Scan(
 			&m.LogID,

@@ -30,14 +30,14 @@ type AuthState struct {
 }
 
 type StatusInfo struct {
-	Connected    bool   `json:"connected"`
-	ProfileDir   string `json:"profileDir"`
-	ActiveTable  string `json:"activeTable"`
-	MessageCount int    `json:"messageCount"`
-	LastSync     string `json:"lastSync"`
-	Error        string `json:"error"`
-	Version      string `json:"version"`
-	RepoURL      string `json:"repoUrl"`
+	Connected       bool   `json:"connected"`
+	ProfileDir      string `json:"profileDir"`
+	ActiveTable     string `json:"activeTable"`
+	MessageCount    int    `json:"messageCount"`
+	LastSync        string `json:"lastSync"`
+	Error           string `json:"error"`
+	Version         string `json:"version"`
+	RepoURL         string `json:"repoUrl"`
 	SelfName        string `json:"selfName"`
 	MyStatus        string `json:"myStatus"`
 	PersonalMessage string `json:"personalMessage"`
@@ -59,28 +59,28 @@ type BootstrapData struct {
 }
 
 type App struct {
-	ctx             context.Context
-	mu              sync.RWMutex
-	stopCh          chan struct{}
-	config          AppConfig
-	auth            AuthState
-	xmpp            *XMPPClient
-	profileDir      string
-	meta            *MetadataCache
-	monthsToLoad    int
-	availableMonths []string
-	loadedMonths    []string
-	messages        []Message
-	status          StatusInfo
-	lastUpdate      *UpdateInfo
-	tray            *TrayManager
-	quitting        bool
-	wasMaximized    bool
-	sentReadIDs     map[string]bool
-	lastPassword      string
-	reconnecting      bool
-	profilesSynced    bool
-	photoDlMu         sync.Mutex
+	ctx                context.Context
+	mu                 sync.RWMutex
+	stopCh             chan struct{}
+	config             AppConfig
+	auth               AuthState
+	xmpp               *XMPPClient
+	profileDir         string
+	meta               *MetadataCache
+	monthsToLoad       int
+	availableMonths    []string
+	loadedMonths       []string
+	messages           []Message
+	status             StatusInfo
+	lastUpdate         *UpdateInfo
+	tray               *TrayManager
+	quitting           bool
+	wasMaximized       bool
+	sentReadIDs        map[string]bool
+	lastPassword       string
+	reconnecting       bool
+	profilesSynced     bool
+	photoDlMu          sync.Mutex
 	pendingPhotoUIDs   map[int64]bool
 	photoDlTimer       *time.Timer
 	lastNotifConvo     string
@@ -803,20 +803,21 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		SelfName:   initDisplayName,
 		ProfileDir: initProfileDir,
 	}, XMPPCallbacks{
-		OnRoster:       a.handleXMPPRoster,
-		OnMessage:      a.handleXMPPMessage,
-		OnReaction:     a.handleXMPPReaction,
+		OnRoster:           a.handleXMPPRoster,
+		OnMessage:          a.handleXMPPMessage,
+		OnReaction:         a.handleXMPPReaction,
 		OnAck:              a.handleXMPPAck,
 		OnReplace:          a.handleXMPPReplace,
 		OnPinMessage:       a.handleXMPPPinMessage,
+		OnStarMessage:      a.handleXMPPStarMessage,
 		OnRoomInvite:       a.handleXMPPRoomInvite,
 		OnRoomPresence:     a.handleXMPPRoomPresence,
 		OnPresence:         a.handleXMPPPresence,
 		OnPresenceSnapshot: a.handleXMPPPresenceSnapshot,
-		OnTyping:       a.handleXMPPTyping,
-		OnReceipt:      a.handleXMPPReceipt,
-		OnProfileZip:   a.handleProfileZip,
-		OnDisconnected: a.handleXMPPDisconnect,
+		OnTyping:           a.handleXMPPTyping,
+		OnReceipt:          a.handleXMPPReceipt,
+		OnProfileZip:       a.handleProfileZip,
+		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {
 		a.mu.Lock()
@@ -937,9 +938,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 			for i := range a.meta.Contacts {
 				c := &a.meta.Contacts[i]
 				if dc, ok := diskMeta.UsersByServerID[c.ServerUserID]; ok && c.ServerUserID > 0 {
-					if c.PinMessage == "" && dc.PinMessage != "" {
-						c.PinMessage = dc.PinMessage
-					}
+					c.PinMessage = dc.PinMessage
 					if c.Title == "" && dc.Title != "" {
 						c.Title = dc.Title
 					}
@@ -1779,10 +1778,12 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 	fromUID, _ := strconv.ParseInt(jidLocalPart(fromBare), 10, 64)
 	pinVal := strings.TrimSpace(ev.PinMessage)
 
+	profDir := a.profileDir
 	a.mu.Lock()
 	changed := false
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	var roomPinKeys []string
 	if a.meta != nil {
 		if ev.IsRoom {
 			for i := range a.meta.Chatrooms {
@@ -1791,9 +1792,11 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 					r.PinMessage = pinVal
 					if r.Key != "" {
 						a.meta.RoomsByKey[r.Key] = *r
+						roomPinKeys = append(roomPinKeys, r.Key)
 					}
 					if r.NewKey != "" {
 						a.meta.RoomsByKey[r.NewKey] = *r
+						roomPinKeys = append(roomPinKeys, r.NewKey)
 					}
 					changed = true
 				}
@@ -1819,6 +1822,17 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 		}
 	}
 	a.mu.Unlock()
+	if ev.IsRoom {
+		if len(roomPinKeys) == 0 {
+			go updateOMDBPinMessage(profDir, 0, fromBare, pinVal)
+		} else {
+			for _, k := range roomPinKeys {
+				go updateOMDBPinMessage(profDir, 0, k, pinVal)
+			}
+		}
+	} else if fromUID > 0 {
+		go updateOMDBPinMessage(profDir, fromUID, "", pinVal)
+	}
 
 	if changed && a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
@@ -1863,7 +1877,7 @@ func (a *App) PinMessage(req PinMessageRequest) (SendResult, error) {
 			DisplayName string `json:"DisplayName"`
 			MessageID   string `json:"MessageID"`
 			Message     string `json:"Message"`
-			Date        string `json:"Date"`
+			Date        string `json:"MessageDate"`
 		}{
 			UserID:      uid,
 			DisplayName: strings.TrimSpace(req.DisplayName),
@@ -3199,7 +3213,7 @@ func (a *App) SyncBacklog(days int) error {
 	a.mu.RLock()
 	client := a.xmpp
 	connected := a.status.Connected
-	var lastMsgID, lastUTC string
+	var lastMsgID, lastUTC, lastStarID, lastStarUTC string
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		m := a.messages[i]
 		if strings.TrimSpace(m.MessageID) != "" {
@@ -3210,11 +3224,35 @@ func (a *App) SyncBacklog(days int) error {
 			break
 		}
 	}
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		m := a.messages[i]
+		if m.IsStarred && strings.TrimSpace(m.MessageID) != "" {
+			lastStarID = strings.TrimSpace(m.MessageID)
+			if parsed, err := time.ParseInLocation("2006-01-02 15:04:05", m.Date+" "+m.Time, time.Local); err == nil {
+				lastStarUTC = parsed.UTC().Format("2006-01-02 15:04:05")
+			}
+			break
+		}
+	}
 	a.mu.RUnlock()
 	if client == nil || !connected {
 		return nil
 	}
+	_ = client.RequestStarredSync(lastStarID, lastStarUTC)
 	return client.RequestBacklogSync(lastMsgID, lastUTC, days)
+}
+
+func pruneStarredKeys(keys []string) []string {
+	out := keys[:0]
+	seen := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	return out
 }
 
 func (a *App) LoadOlderMonth() BootstrapData {
@@ -3225,6 +3263,83 @@ func (a *App) LoadOlderMonth() BootstrapData {
 	a.mu.Unlock()
 	a.loadLocalHistory()
 	return a.GetBootstrap()
+}
+
+func (a *App) handleXMPPStarMessage(ev XMPPStarEvent) {
+	msgID := strings.TrimSpace(ev.MessageID)
+	if msgID == "" {
+		return
+	}
+	a.mu.Lock()
+	var found *Message
+	for i := range a.messages {
+		if a.messages[i].MessageID == msgID {
+			found = &a.messages[i]
+			break
+		}
+	}
+	profDir := a.profileDir
+	username := a.auth.Username
+	if username == "" {
+		username = a.config.Username
+	}
+	if found != nil {
+		if strings.TrimSpace(ev.Body) == "" {
+			found.IsStarred = false
+		} else {
+			found.IsStarred = true
+			if found.Message == "" {
+				found.Message = ev.Body
+			}
+		}
+		if a.meta != nil {
+			if a.meta.StarredMsgIDs == nil {
+				a.meta.StarredMsgIDs = make(map[string]bool)
+			}
+			if found.IsStarred {
+				a.meta.StarredMsgIDs[msgID] = true
+			} else {
+				delete(a.meta.StarredMsgIDs, msgID)
+			}
+		}
+		msgCopy := *found
+		a.mu.Unlock()
+		if msgCopy.IsStarred {
+			go saveOMLogStarred(profDir, username, msgCopy)
+		} else {
+			go deleteOMLogStarred(profDir, username, msgID)
+		}
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "om:message", msgCopy)
+		}
+		return
+	}
+	if a.meta != nil {
+		if a.meta.StarredMsgIDs == nil {
+			a.meta.StarredMsgIDs = make(map[string]bool)
+		}
+		if strings.TrimSpace(ev.Body) == "" {
+			delete(a.meta.StarredMsgIDs, msgID)
+		} else {
+			a.meta.StarredMsgIDs[msgID] = true
+		}
+	}
+	a.mu.Unlock()
+	if strings.TrimSpace(ev.Body) == "" {
+		go deleteOMLogStarred(profDir, username, msgID)
+		return
+	}
+	uid, _ := strconv.ParseInt(jidLocalPart(ev.FromJID), 10, 64)
+	date, tm := "", ""
+	if len(ev.DT) >= 19 {
+		date, tm = ev.DT[:10], ev.DT[11:19]
+	}
+	stub := Message{
+		Date: date, Time: tm, UserID: uid, Type: ev.MType,
+		MessageID: msgID, Message: ev.Body, IsFile: ev.IsFile,
+		GroupChatKey: ev.FromJID, IsChatroom: ev.IsRoom, IsGroupchat: ev.IsRoom,
+	}
+	go saveOMLogStarred(profDir, username, stub)
 }
 
 func (a *App) ToggleStar(table string, logID int64) ([]string, error) {
@@ -3244,16 +3359,76 @@ func (a *App) ToggleStar(table string, logID int64) ([]string, error) {
 		a.config.StarredKeys = append(a.config.StarredKeys, key)
 		starred = true
 	}
+	var target *Message
 	for i := range a.messages {
 		if a.messages[i].Table == table && a.messages[i].LogID == logID {
 			a.messages[i].IsStarred = starred
+			target = &a.messages[i]
+		}
+	}
+	if a.meta != nil && target != nil && target.MessageID != "" {
+		if a.meta.StarredMsgIDs == nil {
+			a.meta.StarredMsgIDs = make(map[string]bool)
+		}
+		if starred {
+			a.meta.StarredMsgIDs[target.MessageID] = true
+		} else {
+			delete(a.meta.StarredMsgIDs, target.MessageID)
 		}
 	}
 	cfg := a.config
 	keysCopy := append([]string{}, a.config.StarredKeys...)
+	profDir := a.profileDir
+	username := a.auth.Username
+	if username == "" {
+		username = a.config.Username
+	}
+	var msgCopy Message
+	var hasMsg bool
+	if target != nil {
+		msgCopy = *target
+		hasMsg = true
+	}
 	a.mu.Unlock()
 
-	return keysCopy, saveConfigFile(cfg)
+	if pruned := pruneStarredKeys(cfg.StarredKeys); len(pruned) != len(cfg.StarredKeys) {
+		cfg.StarredKeys = pruned
+		keysCopy = append([]string{}, pruned...)
+	}
+	if err := saveConfigFile(cfg); err != nil {
+		return keysCopy, err
+	}
+	if hasMsg && strings.TrimSpace(msgCopy.MessageID) != "" {
+		if starred {
+			go saveOMLogStarred(profDir, username, msgCopy)
+		} else {
+			go deleteOMLogStarred(profDir, username, msgCopy.MessageID)
+		}
+		_ = a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
+			isRoom := msgCopy.IsChatroom || msgCopy.IsGroupchat
+			toJID := msgCopy.ChatKey
+			if toJID == "" && !isRoom {
+				toJID = a.resolveTargetJID(msgCopy.PeerName, "", false)
+			}
+			if toJID == "" && !isRoom && msgCopy.UserID > 0 {
+				a.mu.RLock()
+				toJID = fmt.Sprintf("%d@%s", msgCopy.UserID, jidDomain(a.auth.MyJID))
+				a.mu.RUnlock()
+			}
+			if toJID == "" && isRoom {
+				toJID = msgCopy.GroupChatKey
+			}
+			dt := ""
+			if msgCopy.Date != "" {
+				dt = msgCopy.Date
+				if msgCopy.Time != "" {
+					dt += " " + msgCopy.Time
+				}
+			}
+			return client.SendStarMessage(toJID, msgCopy.MessageID, msgCopy.Type, msgCopy.Message, dt, msgCopy.IsFile, isRoom, starred)
+		})
+	}
+	return keysCopy, nil
 }
 
 func (a *App) SendMessage(req SendRequest) (SendResult, error) {
