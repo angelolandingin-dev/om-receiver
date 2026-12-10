@@ -1,4 +1,4 @@
-//go:build probe
+﻿//go:build probe
 
 package main
 
@@ -6,7 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
+		"os"
 	"path/filepath"
 	"strings"
 	"testing"
