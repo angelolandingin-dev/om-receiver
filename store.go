@@ -942,11 +942,19 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 		peer = m.To
 	}
 
+	peerUID := parseNumericPeerID(peer)
+	peerIsNumeric := peerUID > 0
 	var matchedContact *Contact
 	if meta != nil {
-		if peer != "" {
+		if peer != "" && !peerIsNumeric {
 			if c, ok := meta.UsersByName[strings.ToLower(peer)]; ok {
 				copyC := c
+				matchedContact = &copyC
+			}
+		}
+		if matchedContact == nil && peerUID > 0 {
+			if cSrv, okSrv := meta.UsersByServerID[peerUID]; okSrv {
+				copyC := cSrv
 				matchedContact = &copyC
 			}
 		}
@@ -954,13 +962,13 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 			// Check server_user_id first, verify against from/to when possible
 			cSrv, okSrv := meta.UsersByServerID[m.UserID]
 			cLoc, okLoc := meta.UsersByLocalID[m.UserID]
-			if okSrv && (peer == "" || strings.EqualFold(cSrv.DisplayName, peer)) {
+			if okSrv && (peer == "" || peerIsNumeric || strings.EqualFold(cSrv.DisplayName, peer)) {
 				copyC := cSrv
 				matchedContact = &copyC
 			} else if okLoc && (peer == "" || strings.EqualFold(cLoc.DisplayName, peer)) {
 				copyC := cLoc
 				matchedContact = &copyC
-			} else if peer == "" && okSrv {
+			} else if (peer == "" || peerIsNumeric) && okSrv {
 				copyC := cSrv
 				matchedContact = &copyC
 			} else if peer == "" && okLoc {
@@ -970,8 +978,13 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 		}
 	}
 
-	if peer == "" && matchedContact != nil {
+	if matchedContact != nil && (peer == "" || peerIsNumeric) && matchedContact.DisplayName != "" {
 		peer = matchedContact.DisplayName
+		if !m.IsOutgoing && parseNumericPeerID(m.From) > 0 {
+			m.From = matchedContact.DisplayName
+		} else if m.IsOutgoing && parseNumericPeerID(m.To) > 0 {
+			m.To = matchedContact.DisplayName
+		}
 	}
 	if peer == "" {
 		if m.UserID > 0 {
@@ -995,6 +1008,32 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 		}
 	}
 	m.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(peer))
+}
+
+func parseNumericPeerID(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	if at := strings.IndexByte(s, '@'); at > 0 {
+		s = s[:at]
+	}
+	if strings.HasPrefix(strings.ToLower(s), "user #") {
+		s = strings.TrimSpace(s[6:])
+	}
+	if s == "" {
+		return 0
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0
+		}
+	}
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 func cleanSeenDate(s string) string {

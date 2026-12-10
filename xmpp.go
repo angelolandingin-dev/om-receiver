@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/tls"
@@ -19,8 +21,27 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var liveLogIDCounter int64
+
+// nextLiveLogID returns a strictly increasing, JS-safe (< 2^53) LogID so multiple
+// messages or files sent/received within the same second never collide on table:logId.
+func nextLiveLogID() int64 {
+	nowUs := time.Now().UnixMicro()
+	for {
+		prev := atomic.LoadInt64(&liveLogIDCounter)
+		next := nowUs
+		if next <= prev {
+			next = prev + 1
+		}
+		if atomic.CompareAndSwapInt64(&liveLogIDCounter, prev, next) {
+			return next
+		}
+	}
+}
 
 type XMPPCredentials struct {
 	Host       string `json:"host"`
@@ -76,18 +97,25 @@ type XMPPReplaceEvent struct {
 	IsDelete  bool
 }
 
+type XMPPPinEvent struct {
+	FromJID    string
+	PinMessage string
+	IsRoom     bool
+}
+
 type XMPPCallbacks struct {
-	OnRoster       func(contacts []Contact)
-	OnMessage      func(msg Message)
-	OnReaction     func(ev XMPPReactionEvent)
-	OnAck          func(ev XMPPAckEvent)
-	OnReplace      func(ev XMPPReplaceEvent)
+	OnRoster           func(contacts []Contact)
+	OnMessage          func(msg Message)
+	OnReaction         func(ev XMPPReactionEvent)
+	OnAck              func(ev XMPPAckEvent)
+	OnReplace          func(ev XMPPReplaceEvent)
+	OnPinMessage       func(ev XMPPPinEvent)
 	OnPresence         func(ev XMPPPresenceEvent)
 	OnPresenceSnapshot func(events []XMPPPresenceEvent)
-	OnTyping       func(ev XMPPTypingEvent)
-	OnReceipt      func(ev XMPPReceiptEvent)
-	OnProfileZip   func(zipPath string)
-	OnDisconnected func(err error)
+	OnTyping           func(ev XMPPTypingEvent)
+	OnReceipt          func(ev XMPPReceiptEvent)
+	OnProfileZip       func(zipPath string)
+	OnDisconnected     func(err error)
 }
 
 type XMPPClient struct {
@@ -138,6 +166,8 @@ type pendingIncomingFile struct {
 	IsDownloadProfile bool
 	IsOffline         bool
 	SessionID         string
+	EncKey            string
+	EncFileSize       int64
 	CreatedAt         time.Time
 }
 
@@ -442,6 +472,9 @@ type rawIQ struct {
 	DownloadRoomProfile string    `xml:"downloadroomprofile,attr"`
 	Offline             string    `xml:"offline,attr"`
 	SessionID           string    `xml:"sid,attr"`
+	Enc                 string    `xml:"enc,attr"`
+	EncKey              string    `xml:"enckey,attr"`
+	EncFileSize         int64     `xml:"encfilesize,attr"`
 	Bind         *rawBind  `xml:"bind"`
 	Query        *rawQuery `xml:"query"`
 	SI                *rawSI    `xml:"si"`
@@ -484,14 +517,18 @@ type rawSI struct {
 	ChatroomKey  string     `xml:"chatroomkey,attr"`
 	FDescription string     `xml:"fdescription,attr"`
 	Ack          string     `xml:"ack,attr"`
+	EncKey       string     `xml:"enckey,attr"`
+	EncFileSize  int64      `xml:"encfilesize,attr"`
 	File         *rawSIFile `xml:"file"`
 }
 
 type rawSIFile struct {
-	Name    string `xml:"name,attr"`
-	OrgName string `xml:"orgname,attr"`
-	Size    int64  `xml:"size,attr"`
-	Desc    string `xml:"desc"`
+	Name        string `xml:"name,attr"`
+	OrgName     string `xml:"orgname,attr"`
+	Size        int64  `xml:"size,attr"`
+	EncKey      string `xml:"enckey,attr"`
+	EncFileSize int64  `xml:"encfilesize,attr"`
+	Desc        string `xml:"desc"`
 }
 
 type rawBind struct {
@@ -701,6 +738,20 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		}
 		isOffline := iq.Offline == "1" || strings.EqualFold(iq.Offline, "true")
 		sessID := strings.TrimSpace(iq.SessionID)
+		encKey := strings.TrimSpace(iq.EncKey)
+		if encKey == "" {
+			encKey = strings.TrimSpace(iq.SI.EncKey)
+		}
+		if encKey == "" && iq.SI.File != nil {
+			encKey = strings.TrimSpace(iq.SI.File.EncKey)
+		}
+		encSize := iq.EncFileSize
+		if encSize <= 0 {
+			encSize = iq.SI.EncFileSize
+		}
+		if encSize <= 0 && iq.SI.File != nil {
+			encSize = iq.SI.File.EncFileSize
+		}
 		c.incomingFiles[sid] = pendingIncomingFile{
 			SID:               sid,
 			Hash:              siHash,
@@ -717,6 +768,8 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			IsDownloadProfile: isDownloadProfile,
 			IsOffline:         isOffline,
 			SessionID:         sessID,
+			EncKey:            encKey,
+			EncFileSize:       encSize,
 			CreatedAt:         time.Now(),
 		}
 		c.incomingMu.Unlock()
@@ -915,6 +968,18 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 					continue
 				}
 				fullJID := strings.TrimSpace(parts[0])
+				if fullJID == "" {
+					continue
+				}
+				if !strings.Contains(fullJID, "@") {
+					if dom := jidDomain(c.myJID); dom != "" {
+						if slash := strings.IndexByte(fullJID, '/'); slash >= 0 {
+							fullJID = fullJID[:slash] + "@" + dom + fullJID[slash:]
+						} else {
+							fullJID = fullJID + "@" + dom
+						}
+					}
+				}
 				bare := bareJID(fullJID)
 				if bare == "" || !strings.Contains(bare, "@") {
 					continue
@@ -950,6 +1015,19 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 					c.cb.OnPresence(ev)
 				}
 			}
+		}
+		return
+	}
+
+	// Output Messenger live pin/unpin broadcast: <message type='custom' mt='5' cmd='142' from='...'><body>JSON_OR_EMPTY</body></message>
+	if rm.Type == "custom" && rm.Cmd == "142" {
+		fromBare := bareJID(strings.TrimSpace(rm.From))
+		if fromBare != "" && c.cb.OnPinMessage != nil {
+			c.cb.OnPinMessage(XMPPPinEvent{
+				FromJID:    fromBare,
+				PinMessage: strings.TrimSpace(rm.Body),
+				IsRoom:     rm.Chatroom == "1" || strings.Contains(fromBare, "@conference."),
+			})
 		}
 		return
 	}
@@ -1133,7 +1211,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 
 	msg := Message{
 		Table:             "M" + msgTime.Format("200601"),
-		LogID:             msgTime.UnixNano(),
+		LogID:             nextLiveLogID(),
 		Date:              msgTime.Format("2006-01-02"),
 		Time:              msgTime.Format("15:04:05"),
 		UserID:            srvID,
@@ -1182,7 +1260,13 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 }
 
 func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
-	msgID := generateMessageID()
+	return c.SendChatWithID(generateMessageID(), toJID, body, replyMsgID, isRoom, needAck)
+}
+
+func (c *XMPPClient) SendChatWithID(msgID, toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
+	if strings.TrimSpace(msgID) == "" {
+		msgID = generateMessageID()
+	}
 	msgType := "chat"
 	extra := ""
 	if isRoom {
@@ -1211,6 +1295,21 @@ func (c *XMPPClient) SendBuzz(toJID string) (string, error) {
 		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID),
 	)
 	return msgID, c.sendRaw(stanza)
+}
+
+// SendPinMessage sends Output Messenger's custom pin/unpin stanza (type='custom' mt='5' cmd='142').
+// Pass payloadJSON="" to unpin the current pinned message in the chat.
+func (c *XMPPClient) SendPinMessage(toJID string, isRoom bool, payloadJSON string) error {
+	id := generateMessageID()
+	roomAttr := ""
+	if isRoom {
+		roomAttr = ` chatroom='1'`
+	}
+	stanza := fmt.Sprintf(
+		`<message id='%s' to='%s' from='%s' type='custom' mt='5' cmd='142'%s><body>%s</body></message>`,
+		xmlEscape(id), xmlEscape(toJID), xmlEscape(c.myJID), roomAttr, xmlEscape(payloadJSON),
+	)
+	return c.sendRaw(stanza)
 }
 
 func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoom, isFile bool) error {
@@ -1441,6 +1540,12 @@ func (c *XMPPClient) discoverStreamHost() {
 				continue
 			}
 			sh := bsResp.Query.StreamHosts[0]
+			for _, cand := range bsResp.Query.StreamHosts {
+				if cand.SSL == "" && cand.SSL2 == "" && cand.Port != 14122 && cand.Port > 0 {
+					sh = cand
+					break
+				}
+			}
 			host := strings.TrimSpace(sh.Host)
 			if host == "" || host == "0.0.0.0" || host == "127.0.0.1" {
 				host = c.host
@@ -1690,6 +1795,44 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 	return msgID, nil
 }
 
+// omFileAESKey is the constant 16-byte AES-128 key derived by OM.Common.Packet("raga", enckey).
+// Output Messenger encrypts transferred files with AES-128-CBC + PKCS7 using this key and IV = []byte(enckey).
+var omFileAESKey = []byte{0xAA, 0xAE, 0xA1, 0x49, 0x9B, 0x25, 0xFA, 0x13, 0x6D, 0xB6, 0xD7, 0x53, 0x6D, 0xF6, 0xFE, 0x53}
+
+func decryptOMEncryptedFile(srcPath, dstPath, encKey string) (int64, error) {
+	iv := []byte(encKey)
+	if len(iv) != aes.BlockSize {
+		return 0, fmt.Errorf("invalid enckey length: %d", len(iv))
+	}
+	block, err := aes.NewCipher(omFileAESKey)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		return 0, err
+	}
+	if len(raw) == 0 || len(raw)%aes.BlockSize != 0 {
+		return 0, fmt.Errorf("invalid ciphertext length: %d", len(raw))
+	}
+	plain := make([]byte, len(raw))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, raw)
+	pad := int(plain[len(plain)-1])
+	if pad < 1 || pad > aes.BlockSize || pad > len(plain) {
+		return 0, fmt.Errorf("invalid PKCS7 padding: %d", pad)
+	}
+	for i := len(plain) - pad; i < len(plain); i++ {
+		if plain[i] != byte(pad) {
+			return 0, fmt.Errorf("corrupt PKCS7 padding")
+		}
+	}
+	plain = plain[:len(plain)-pad]
+	if err := os.WriteFile(dstPath, plain, 0o644); err != nil {
+		return 0, err
+	}
+	return int64(len(plain)), nil
+}
+
 // omSSLRelayConnect implements Output Messenger's OM.File.SSLFileRouter handshake on port 14122:
 // 1. Plain TCP connect -> 2. Send raw UTF-8 hash/routing token -> 3. Read server banner -> 4. StartTLS upgrade.
 func omSSLRelayConnect(conn net.Conn, dst string) (net.Conn, error) {
@@ -1904,27 +2047,71 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		dlDir = dlRoot
 	}
 
-	outPath := filepath.Join(dlDir, pending.FileName)
-	if _, err := os.Stat(outPath); err == nil {
-		ext := filepath.Ext(pending.FileName)
-		stem := strings.TrimSuffix(pending.FileName, ext)
-		outPath = filepath.Join(dlDir, fmt.Sprintf("%s_%d%s", stem, time.Now().Unix(), ext))
+	encKey := strings.TrimSpace(pending.EncKey)
+	if encKey == "" {
+		encKey = strings.TrimSpace(iq.EncKey)
+	}
+	encFileSize := pending.EncFileSize
+	if encFileSize <= 0 {
+		encFileSize = iq.EncFileSize
+	}
+	isEncrypted := len(encKey) == aes.BlockSize && strings.TrimSpace(iq.Enc) != "0"
+	expectedBytes := pending.Size
+	if isEncrypted {
+		if encFileSize > 0 {
+			expectedBytes = encFileSize
+		} else if pending.Size > 0 {
+			expectedBytes = ((pending.Size / aes.BlockSize) + 1) * aes.BlockSize
+		}
 	}
 
-	f, err := os.Create(outPath)
+	// Write to an isolated temp file first so a parallel Output Messenger instance
+	// writing to the same Received Files\YYYYMM folder can never collide mid-transfer.
+	tmpPath := filepath.Join(dlDir, fmt.Sprintf(".outpost-dl-%d-%s.tmp", time.Now().UnixNano(), generateHexID(4)))
+	f, err := os.Create(tmpPath)
 	if err != nil {
 		return
 	}
 	_ = sock.SetDeadline(time.Now().Add(5 * time.Minute))
 	var reader io.Reader = sock
-	if pending.Size > 0 {
-		reader = io.LimitReader(sock, pending.Size)
+	if expectedBytes > 0 {
+		reader = io.LimitReader(sock, expectedBytes)
 	}
 	written, copyErr := io.Copy(f, reader)
 	_ = f.Close()
-	if copyErr != nil || written == 0 || (pending.Size > 0 && written < pending.Size) {
-		_ = os.Remove(outPath)
+	if copyErr != nil || written == 0 || (expectedBytes > 0 && written < expectedBytes) {
+		_ = os.Remove(tmpPath)
 		return
+	}
+
+	readyTmp := tmpPath
+	if isEncrypted {
+		decTmp := filepath.Join(dlDir, fmt.Sprintf(".outpost-dec-%d-%s.tmp", time.Now().UnixNano(), generateHexID(4)))
+		decSize, decErr := decryptOMEncryptedFile(tmpPath, decTmp, encKey)
+		_ = os.Remove(tmpPath)
+		if decErr != nil || decSize == 0 {
+			_ = os.Remove(decTmp)
+			return
+		}
+		written = decSize
+		readyTmp = decTmp
+	}
+
+	// Pick final non-colliding path only after download & decryption have finished
+	outPath := filepath.Join(dlDir, pending.FileName)
+	if _, err := os.Stat(outPath); err == nil {
+		ext := filepath.Ext(pending.FileName)
+		stem := strings.TrimSuffix(pending.FileName, ext)
+		outPath = filepath.Join(dlDir, fmt.Sprintf("%s_%d_%s%s", stem, time.Now().Unix(), generateHexID(2), ext))
+	}
+	if err := os.Rename(readyTmp, outPath); err != nil {
+		ext := filepath.Ext(pending.FileName)
+		stem := strings.TrimSuffix(pending.FileName, ext)
+		outPath = filepath.Join(dlDir, fmt.Sprintf("%s_%d_%s%s", stem, time.Now().Unix(), generateHexID(3), ext))
+		if err2 := os.Rename(readyTmp, outPath); err2 != nil {
+			_ = os.Remove(readyTmp)
+			return
+		}
 	}
 
 	now := time.Now()
@@ -1973,7 +2160,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	baseName := filepath.Base(outPath)
 	msg := Message{
 		Table:             "M" + now.Format("200601"),
-		LogID:             now.UnixNano(),
+		LogID:             nextLiveLogID(),
 		Date:              now.Format("2006-01-02"),
 		Time:              now.Format("15:04:05"),
 		UserID:            srvID,

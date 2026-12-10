@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -80,9 +81,150 @@ type App struct {
 	reconnecting      bool
 	profilesSynced    bool
 	photoDlMu         sync.Mutex
-	pendingPhotoUIDs  map[int64]bool
-	photoDlTimer      *time.Timer
-	lastNotifConvo    string
+	pendingPhotoUIDs   map[int64]bool
+	photoDlTimer       *time.Timer
+	lastNotifConvo     string
+	livePresenceByUID  map[int64]XMPPPresenceEvent
+	livePresenceByBare map[string]XMPPPresenceEvent
+	outboxMu           sync.Mutex
+}
+
+type QueuedMessage struct {
+	Username   string `json:"username"`
+	MessageID  string `json:"messageId"`
+	ToJID      string `json:"toJid"`
+	TargetName string `json:"targetName"`
+	Body       string `json:"body"`
+	ReplyToID  string `json:"replyToId,omitempty"`
+	IsRoom     bool   `json:"isRoom,omitempty"`
+	NeedAck    bool   `json:"needAck,omitempty"`
+	CreatedAt  int64  `json:"createdAt"`
+}
+
+func outboxFilePath() string {
+	return filepath.Join(filepath.Dir(configFilePath()), "outbox.json")
+}
+
+func loadOutboxFile() []QueuedMessage {
+	raw, err := os.ReadFile(outboxFilePath())
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var items []QueuedMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil
+	}
+	return items
+}
+
+func saveOutboxFile(items []QueuedMessage) {
+	p := outboxFilePath()
+	if len(items) == 0 {
+		_ = os.Remove(p)
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	if raw, err := json.MarshalIndent(items, "", "  "); err == nil {
+		_ = os.WriteFile(p, raw, 0o600)
+	}
+}
+
+func (a *App) enqueueOutboxMessage(item QueuedMessage) {
+	a.outboxMu.Lock()
+	items := loadOutboxFile()
+	items = append(items, item)
+	saveOutboxFile(items)
+	a.outboxMu.Unlock()
+}
+
+func (a *App) flushOutbox() {
+	a.outboxMu.Lock()
+	defer a.outboxMu.Unlock()
+
+	items := loadOutboxFile()
+	if len(items) == 0 {
+		return
+	}
+	a.mu.RLock()
+	client := a.xmpp
+	connected := a.status.Connected
+	user := a.auth.Username
+	profDir := a.profileDir
+	a.mu.RUnlock()
+	if client == nil || !connected || user == "" {
+		return
+	}
+
+	remaining := make([]QueuedMessage, 0, len(items))
+	stopped := false
+	for _, it := range items {
+		if stopped || !strings.EqualFold(it.Username, user) {
+			remaining = append(remaining, it)
+			continue
+		}
+		if _, err := client.SendChatWithID(it.MessageID, it.ToJID, it.Body, it.ReplyToID, it.IsRoom, it.NeedAck); err != nil {
+			remaining = append(remaining, it)
+			if isTransientXMPPErr(err) {
+				stopped = true
+				a.TriggerReconnect()
+			}
+			continue
+		}
+		var updatedMsg *Message
+		a.mu.Lock()
+		for i := len(a.messages) - 1; i >= 0; i-- {
+			if strings.EqualFold(a.messages[i].MessageID, it.MessageID) {
+				a.messages[i].IsServerDelivered = true
+				cp := a.messages[i]
+				updatedMsg = &cp
+				break
+			}
+		}
+		a.mu.Unlock()
+		if updatedMsg != nil {
+			go upsertOMLogMessage(profDir, user, *updatedMsg)
+		}
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "om:receipt", map[string]any{
+				"messageId":       it.MessageID,
+				"serverDelivered": true,
+			})
+		}
+	}
+	saveOutboxFile(remaining)
+}
+
+func (a *App) applyLivePresenceLocked(c *Contact) bool {
+	if c == nil {
+		return false
+	}
+	var ev XMPPPresenceEvent
+	found := false
+	if c.ServerUserID > 0 && a.livePresenceByUID != nil {
+		if v, ok := a.livePresenceByUID[c.ServerUserID]; ok {
+			ev, found = v, true
+		}
+	}
+	if !found && a.livePresenceByBare != nil {
+		if b := strings.ToLower(bareJID(c.UserKey)); b != "" {
+			if v, ok := a.livePresenceByBare[b]; ok {
+				ev, found = v, true
+			}
+		}
+	}
+	if !found {
+		return false
+	}
+	if ev.Status != "" {
+		c.Status = ev.Status
+	}
+	if ev.StatusText != "" {
+		c.PersonalMessage = ev.StatusText
+	}
+	if pk := strings.TrimSpace(ev.PhotoKey); pk != "" {
+		c.PhotoKey = pk
+	}
+	return true
 }
 
 func (a *App) queueProfilePhotoDownload(uids ...int64) {
@@ -290,6 +432,32 @@ func (a *App) omLogWatchLoop() {
 					newMsgs = append(newMsgs, dm)
 				} else {
 					cur := &a.messages[idx]
+					fileUpgraded := false
+					curPending := strings.EqualFold(cur.FileMode, "pending") || strings.EqualFold(cur.FileMode, "file receiving")
+					if dm.IsFile && !cur.IsFile {
+						cur.IsFile = true
+						fileUpgraded = true
+					}
+					if dm.FileName != "" && cur.FileName == "" {
+						cur.FileName = dm.FileName
+						fileUpgraded = true
+					}
+					if dm.FilePath != "" && (cur.FilePath == "" || curPending) {
+						cur.FilePath = dm.FilePath
+						fileUpgraded = true
+					}
+					if dm.FileSize != "" && (cur.FileSize == "" || curPending) {
+						cur.FileSize = dm.FileSize
+						fileUpgraded = true
+					}
+					if dm.FileMode != "" && !strings.EqualFold(dm.FileMode, "pending") && (cur.FileMode == "" || curPending) {
+						cur.FileMode = dm.FileMode
+						fileUpgraded = true
+					}
+					if fileUpgraded {
+						changedAny = true
+						newMsgs = append(newMsgs, *cur)
+					}
 					if cur.FileDescription == "" && dm.FileDescription != "" {
 						cur.FileDescription = dm.FileDescription
 						changedAny = true
@@ -547,9 +715,15 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	a.mu.Lock()
 	old := a.xmpp
 	a.xmpp = nil
+	a.livePresenceByUID = make(map[int64]XMPPPresenceEvent)
+	a.livePresenceByBare = make(map[string]XMPPPresenceEvent)
 	prevUsername := a.config.Username
 	if prevUsername == "" {
 		prevUsername = a.auth.Username
+	}
+	if prevUsername != "" && !strings.EqualFold(prevUsername, username) {
+		a.meta = nil
+		a.messages = nil
 	}
 	preferredProfileDir := a.config.ProfileDir
 	initDisplayName := username
@@ -578,8 +752,9 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnRoster:       a.handleXMPPRoster,
 		OnMessage:      a.handleXMPPMessage,
 		OnReaction:     a.handleXMPPReaction,
-		OnAck:          a.handleXMPPAck,
-		OnReplace:      a.handleXMPPReplace,
+		OnAck:              a.handleXMPPAck,
+		OnReplace:          a.handleXMPPReplace,
+		OnPinMessage:       a.handleXMPPPinMessage,
 		OnPresence:         a.handleXMPPPresence,
 		OnPresenceSnapshot: a.handleXMPPPresenceSnapshot,
 		OnTyping:       a.handleXMPPTyping,
@@ -674,38 +849,55 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		a.mu.Lock()
 		a.profileDir = profileDir
 		a.status.ProfileDir = profileDir
-		if a.meta == nil || len(a.meta.Contacts) == 0 || !strings.EqualFold(prevUsername, username) {
-			// Preserve any live presence/roster entries already delivered during DialAndLoginXMPP
-			if a.meta != nil && strings.EqualFold(prevUsername, username) {
-				for i := range diskMeta.Contacts {
-					c := &diskMeta.Contacts[i]
-					if live, ok := a.meta.UsersByServerID[c.ServerUserID]; ok && c.ServerUserID > 0 {
-						if live.Status != "" && live.Status != "Offline" {
-							c.Status = live.Status
-						}
-						if live.PersonalMessage != "" {
-							c.PersonalMessage = live.PersonalMessage
-						}
-						if live.PhotoKey != "" {
-							c.PhotoKey = live.PhotoKey
-						}
-						if live.AvatarURL != "" {
-							c.AvatarURL = live.AvatarURL
-						}
-						diskMeta.UsersByServerID[c.ServerUserID] = *c
-						if c.DisplayName != "" {
-							diskMeta.UsersByName[strings.ToLower(c.DisplayName)] = *c
-						}
-					}
+		if a.meta == nil || len(a.meta.Contacts) == 0 {
+			// Never trust stale OM.db3 Status; default everyone to Offline and overlay live XMPP presence.
+			for i := range diskMeta.Contacts {
+				c := &diskMeta.Contacts[i]
+				c.Status = "Offline"
+				a.applyLivePresenceLocked(c)
+				if c.ServerUserID > 0 {
+					diskMeta.UsersByServerID[c.ServerUserID] = *c
+				}
+				if c.DisplayName != "" {
+					diskMeta.UsersByName[strings.ToLower(c.DisplayName)] = *c
 				}
 			}
 			a.meta = diskMeta
 		} else {
+			// Live XMPP roster already arrived during DialAndLoginXMPP — merge disk metadata
+			// without ever wiping live contacts/UsersByName/UsersByServerID.
 			if len(a.meta.Presets) == 0 && len(diskMeta.Presets) > 0 {
 				a.meta.Presets = diskMeta.Presets
 			}
 			if a.meta.SelfName == "" && diskMeta.SelfName != "" {
 				a.meta.SelfName = diskMeta.SelfName
+			}
+			if len(a.meta.Chatrooms) == 0 && len(diskMeta.Chatrooms) > 0 {
+				a.meta.Chatrooms = diskMeta.Chatrooms
+				a.meta.RoomsByKey = diskMeta.RoomsByKey
+				a.meta.RoomCanonicalKey = diskMeta.RoomCanonicalKey
+			}
+			// Backfill PinMessage / Title / Email / Phone from OM.db3 onto live roster contacts
+			for i := range a.meta.Contacts {
+				c := &a.meta.Contacts[i]
+				if dc, ok := diskMeta.UsersByServerID[c.ServerUserID]; ok && c.ServerUserID > 0 {
+					if c.PinMessage == "" && dc.PinMessage != "" {
+						c.PinMessage = dc.PinMessage
+					}
+					if c.Title == "" && dc.Title != "" {
+						c.Title = dc.Title
+					}
+					if c.Email == "" && dc.Email != "" {
+						c.Email = dc.Email
+					}
+					if c.Phone == "" && dc.Phone != "" {
+						c.Phone = dc.Phone
+					}
+					a.meta.UsersByServerID[c.ServerUserID] = *c
+					if c.DisplayName != "" {
+						a.meta.UsersByName[strings.ToLower(c.DisplayName)] = *c
+					}
+				}
 			}
 			if len(diskMeta.StarredMsgIDs) > 0 {
 				if a.meta.StarredMsgIDs == nil {
@@ -769,6 +961,8 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 	}
 
+	go a.flushOutbox()
+
 	// Request missed message backlog from server once roster settles
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
@@ -795,6 +989,8 @@ func (a *App) Logout() BootstrapData {
 	a.status.SelfName = ""
 	a.messages = nil
 	a.sentReadIDs = make(map[string]bool)
+	a.livePresenceByUID = make(map[int64]XMPPPresenceEvent)
+	a.livePresenceByBare = make(map[string]XMPPPresenceEvent)
 	cfgCopy := a.config
 	authCopy := a.auth
 	statusCopy := a.status
@@ -836,10 +1032,11 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			if c.PersonalMessage == "" {
 				c.PersonalMessage = existing.PersonalMessage
 			}
-			if c.Status == "" {
-				c.Status = existing.Status
-			} else {
-				c.Status = normalizeDBStatus(c.Status)
+			if c.PinMessage == "" {
+				c.PinMessage = existing.PinMessage
+			}
+			if c.Title == "" {
+				c.Title = existing.Title
 			}
 			if c.PhotoKey == "" {
 				c.PhotoKey = existing.PhotoKey
@@ -848,6 +1045,9 @@ func (a *App) handleXMPPRoster(items []Contact) {
 				c.AvatarURL = existing.AvatarURL
 			}
 		}
+		// Never trust stale OM.db3 or roster status; start Offline and overlay buffered live XMPP presence.
+		c.Status = "Offline"
+		a.applyLivePresenceLocked(&c)
 		if c.ServerUserID > 0 {
 			key := strings.TrimSpace(c.PhotoKey)
 			if key != "" {
@@ -940,6 +1140,19 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	}
 	a.meta.Contacts = merged
 	a.profilesSynced = true
+	// Re-resolve any DM messages that arrived before roster (e.g. numeric "58" -> real display name)
+	reResolvedMsgs := false
+	for i := range a.messages {
+		m := &a.messages[i]
+		if !m.IsChatroom && (parseNumericPeerID(m.PeerName) > 0 || parseNumericPeerID(m.From) > 0 || parseNumericPeerID(m.To) > 0) {
+			oldKey := m.ConvoKey
+			oldPeer := m.PeerName
+			resolveMessageIdentity(m, a.meta, a.status.SelfName)
+			if m.ConvoKey != oldKey || m.PeerName != oldPeer {
+				reResolvedMsgs = true
+			}
+		}
+	}
 	statusCopy := a.status
 	contactsCopy := append([]Contact{}, a.meta.Contacts...)
 	roomsCopy := append([]Chatroom{}, a.meta.Chatrooms...)
@@ -950,6 +1163,9 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			"contacts":  contactsCopy,
 			"chatrooms": roomsCopy,
 		})
+		if reResolvedMsgs {
+			runtime.EventsEmit(a.ctx, "om:sync", true)
+		}
 		if statusChanged {
 			runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 		}
@@ -993,7 +1209,7 @@ func (a *App) handleXMPPMessage(msg Message) {
 					cur.FileName = msg.FileName
 					updated = true
 				}
-				if msg.FilePath != "" && cur.FilePath == "" {
+				if msg.FilePath != "" && (cur.FilePath == "" || strings.EqualFold(cur.FileMode, "pending")) {
 					cur.FilePath = msg.FilePath
 					updated = true
 				}
@@ -1001,7 +1217,7 @@ func (a *App) handleXMPPMessage(msg Message) {
 					cur.FileSize = msg.FileSize
 					updated = true
 				}
-				if msg.FileMode != "" && cur.FileMode == "" {
+				if msg.FileMode != "" && (cur.FileMode == "" || strings.EqualFold(cur.FileMode, "pending")) {
 					cur.FileMode = msg.FileMode
 					updated = true
 				}
@@ -1155,12 +1371,6 @@ func (a *App) handleXMPPAck(ev XMPPAckEvent) {
 }
 
 func (a *App) AcknowledgeMessage(req AckRequest) (SendResult, error) {
-	a.mu.RLock()
-	client := a.xmpp
-	a.mu.RUnlock()
-	if client == nil {
-		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
-	}
 	toJID := strings.TrimSpace(req.ChatKey)
 	if toJID == "" {
 		return SendResult{OK: false, Detail: "Unknown chat JID"}, fmt.Errorf("unknown chat JID")
@@ -1172,7 +1382,9 @@ func (a *App) AcknowledgeMessage(req AckRequest) (SendResult, error) {
 	if tbl == "" {
 		tbl = "M" + time.Now().Format("200601")
 	}
-	if err := client.SendAck(toJID, req.MessageID, tbl, req.IsRoom); err != nil {
+	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+		return client.SendAck(toJID, req.MessageID, tbl, req.IsRoom)
+	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
 
@@ -1255,12 +1467,6 @@ func (a *App) handleXMPPReplace(ev XMPPReplaceEvent) {
 }
 
 func (a *App) DeleteMessage(req DeleteRequest) (SendResult, error) {
-	a.mu.RLock()
-	client := a.xmpp
-	a.mu.RUnlock()
-	if client == nil {
-		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
-	}
 	msgID := strings.TrimSpace(req.MessageID)
 	if msgID == "" {
 		return SendResult{OK: false, Detail: "Missing message ID"}, fmt.Errorf("missing message ID")
@@ -1276,7 +1482,9 @@ func (a *App) DeleteMessage(req DeleteRequest) (SendResult, error) {
 	if tbl == "" {
 		tbl = "M" + time.Now().Format("200601")
 	}
-	if err := client.SendDeleteMessage(toJID, msgID, tbl, req.IsRoom, req.IsFile); err != nil {
+	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+		return client.SendDeleteMessage(toJID, msgID, tbl, req.IsRoom, req.IsFile)
+	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
 
@@ -1316,12 +1524,6 @@ func (a *App) DeleteMessage(req DeleteRequest) (SendResult, error) {
 }
 
 func (a *App) EditMessage(req EditRequest) (SendResult, error) {
-	a.mu.RLock()
-	client := a.xmpp
-	a.mu.RUnlock()
-	if client == nil {
-		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
-	}
 	msgID := strings.TrimSpace(req.MessageID)
 	if msgID == "" {
 		return SendResult{OK: false, Detail: "Missing message ID"}, fmt.Errorf("missing message ID")
@@ -1341,7 +1543,9 @@ func (a *App) EditMessage(req EditRequest) (SendResult, error) {
 	if tbl == "" {
 		tbl = "M" + time.Now().Format("200601")
 	}
-	if err := client.SendEditMessage(toJID, msgID, newBody, tbl, req.IsRoom); err != nil {
+	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+		return client.SendEditMessage(toJID, msgID, newBody, tbl, req.IsRoom)
+	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
 
@@ -1372,6 +1576,129 @@ func (a *App) EditMessage(req EditRequest) (SendResult, error) {
 	return SendResult{OK: true, Detail: "Message edited", Method: "xmpp"}, nil
 }
 
+func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
+	fromBare := strings.ToLower(bareJID(ev.FromJID))
+	if fromBare == "" {
+		return
+	}
+	fromUID, _ := strconv.ParseInt(jidLocalPart(fromBare), 10, 64)
+	pinVal := strings.TrimSpace(ev.PinMessage)
+
+	a.mu.Lock()
+	changed := false
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if a.meta != nil {
+		if ev.IsRoom {
+			for i := range a.meta.Chatrooms {
+				r := &a.meta.Chatrooms[i]
+				if strings.EqualFold(bareJID(r.Key), fromBare) || strings.EqualFold(bareJID(r.NewKey), fromBare) {
+					r.PinMessage = pinVal
+					if r.Key != "" {
+						a.meta.RoomsByKey[r.Key] = *r
+					}
+					if r.NewKey != "" {
+						a.meta.RoomsByKey[r.NewKey] = *r
+					}
+					changed = true
+				}
+			}
+		} else {
+			for i := range a.meta.Contacts {
+				c := &a.meta.Contacts[i]
+				if strings.EqualFold(bareJID(c.UserKey), fromBare) || (fromUID > 0 && c.ServerUserID == fromUID) {
+					c.PinMessage = pinVal
+					if c.ServerUserID > 0 {
+						a.meta.UsersByServerID[c.ServerUserID] = *c
+					}
+					if c.DisplayName != "" {
+						a.meta.UsersByName[strings.ToLower(c.DisplayName)] = *c
+					}
+					changed = true
+				}
+			}
+		}
+		if changed {
+			contactsCopy = append([]Contact{}, a.meta.Contacts...)
+			roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+		}
+	}
+	a.mu.Unlock()
+
+	if changed && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+}
+
+type PinMessageRequest struct {
+	TargetName  string `json:"targetName"`
+	TargetKey   string `json:"targetKey"`
+	MessageID   string `json:"messageId"`
+	Message     string `json:"message"`
+	DisplayName string `json:"displayName"`
+	Date        string `json:"date"`
+	UserID      int64  `json:"userId"`
+	IsRoom      bool   `json:"isRoom"`
+	Unpin       bool   `json:"unpin"`
+}
+
+func (a *App) PinMessage(req PinMessageRequest) (SendResult, error) {
+	a.mu.RLock()
+	myBare := bareJID(a.auth.MyJID)
+	a.mu.RUnlock()
+	toJID := a.resolveTargetJID(req.TargetName, req.TargetKey, req.IsRoom)
+	if toJID == "" {
+		return SendResult{OK: false, Detail: "Could not resolve chat JID"}, fmt.Errorf("unknown chat JID")
+	}
+	payload := ""
+	if !req.Unpin {
+		uid := req.UserID
+		if uid <= 0 {
+			uid, _ = strconv.ParseInt(jidLocalPart(myBare), 10, 64)
+		}
+		dt := strings.TrimSpace(req.Date)
+		if dt == "" {
+			dt = time.Now().UTC().Format("2006-01-02 15:04:05")
+		}
+		pinObj := struct {
+			UserID      int64  `json:"UserID"`
+			DisplayName string `json:"DisplayName"`
+			MessageID   string `json:"MessageID"`
+			Message     string `json:"Message"`
+			Date        string `json:"Date"`
+		}{
+			UserID:      uid,
+			DisplayName: strings.TrimSpace(req.DisplayName),
+			MessageID:   strings.TrimSpace(req.MessageID),
+			Message:     strings.TrimSpace(req.Message),
+			Date:        dt,
+		}
+		raw, err := json.Marshal(pinObj)
+		if err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+		payload = string(raw)
+	}
+	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+		return client.SendPinMessage(toJID, req.IsRoom, payload)
+	}); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	// Reflect immediately in local directory & UI
+	a.handleXMPPPinMessage(XMPPPinEvent{
+		FromJID:    toJID,
+		PinMessage: payload,
+		IsRoom:     req.IsRoom,
+	})
+	if req.Unpin {
+		return SendResult{OK: true, Detail: "Message unpinned", Method: "xmpp"}, nil
+	}
+	return SendResult{OK: true, Detail: "Message pinned", Method: "xmpp"}, nil
+}
+
 func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 	byBare := make(map[string]XMPPPresenceEvent, len(events))
 	byUID := make(map[int64]XMPPPresenceEvent, len(events))
@@ -1387,6 +1714,18 @@ func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 	}
 
 	a.mu.Lock()
+	if a.livePresenceByUID == nil {
+		a.livePresenceByUID = make(map[int64]XMPPPresenceEvent)
+	}
+	if a.livePresenceByBare == nil {
+		a.livePresenceByBare = make(map[string]XMPPPresenceEvent)
+	}
+	for b, ev := range byBare {
+		a.livePresenceByBare[b] = ev
+	}
+	for uid, ev := range byUID {
+		a.livePresenceByUID[uid] = ev
+	}
 	var missingUIDs []int64
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
@@ -1406,11 +1745,11 @@ func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 		for i := range a.meta.Contacts {
 			c := &a.meta.Contacts[i]
 			cBare := strings.ToLower(bareJID(c.UserKey))
-			ev, online := byBare[cBare]
-			if !online && c.ServerUserID > 0 {
-				ev, online = byUID[c.ServerUserID]
+			ev, matched := byBare[cBare]
+			if !matched && c.ServerUserID > 0 {
+				ev, matched = byUID[c.ServerUserID]
 			}
-			if online {
+			if matched {
 				c.Status = ev.Status
 				if ev.StatusText != "" {
 					c.PersonalMessage = ev.StatusText
@@ -1428,15 +1767,12 @@ func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 						}
 					}
 				}
-			} else {
-				// cmd='46' is the authoritative list of all currently online users; everyone else is Offline
-				c.Status = "Offline"
-			}
-			if c.ServerUserID > 0 {
-				a.meta.UsersByServerID[c.ServerUserID] = *c
-			}
-			if c.DisplayName != "" {
-				a.meta.UsersByName[strings.ToLower(c.DisplayName)] = *c
+				if c.ServerUserID > 0 {
+					a.meta.UsersByServerID[c.ServerUserID] = *c
+				}
+				if c.DisplayName != "" {
+					a.meta.UsersByName[strings.ToLower(c.DisplayName)] = *c
+				}
 			}
 		}
 		for uid, ev := range byUID {
@@ -1476,6 +1812,18 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 	evBare := bareJID(ev.FromJID)
 	evUID, _ := strconv.ParseInt(jidLocalPart(evBare), 10, 64)
 	pk := strings.TrimSpace(ev.PhotoKey)
+	if a.livePresenceByUID == nil {
+		a.livePresenceByUID = make(map[int64]XMPPPresenceEvent)
+	}
+	if a.livePresenceByBare == nil {
+		a.livePresenceByBare = make(map[string]XMPPPresenceEvent)
+	}
+	if evBare != "" {
+		a.livePresenceByBare[strings.ToLower(evBare)] = ev
+	}
+	if evUID > 0 {
+		a.livePresenceByUID[evUID] = ev
+	}
 	if a.meta != nil {
 		matched := false
 		for i := range a.meta.Contacts {
@@ -1634,7 +1982,7 @@ func (a *App) handleXMPPDisconnect(err error) {
 }
 
 func (a *App) reconnectLoop() {
-	delays := []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 20 * time.Second, 30 * time.Second}
+	delays := []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 25 * time.Second}
 	for attempt := 0; ; attempt++ {
 		wait := delays[len(delays)-1]
 		if attempt < len(delays) {
@@ -1682,28 +2030,148 @@ func (a *App) TriggerReconnect() {
 	}
 }
 
+func isTransientXMPPErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "wsasend") ||
+		strings.Contains(msg, "wsarecv") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "connection aborted") ||
+		strings.Contains(msg, "closed network connection") ||
+		strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "not connected") ||
+		strings.Contains(msg, "reconnecting to server")
+}
+
+// ensureConnectedClient returns the active XMPPClient, or if the user is authenticated
+// but currently reconnecting after a network blip, triggers reconnect and waits up to maxWait.
+func (a *App) ensureConnectedClient(maxWait time.Duration) (*XMPPClient, error) {
+	a.mu.RLock()
+	client := a.xmpp
+	authed := a.auth.Authenticated
+	hasPass := a.lastPassword != ""
+	a.mu.RUnlock()
+	if client != nil {
+		return client, nil
+	}
+	if !authed || !hasPass {
+		return nil, fmt.Errorf("not signed in")
+	}
+	a.TriggerReconnect()
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		select {
+		case <-a.stopCh:
+			return nil, fmt.Errorf("app shutting down")
+		case <-time.After(200 * time.Millisecond):
+		}
+		a.mu.RLock()
+		client = a.xmpp
+		stillAuthed := a.auth.Authenticated
+		a.mu.RUnlock()
+		if client != nil {
+			return client, nil
+		}
+		if !stillAuthed {
+			return nil, fmt.Errorf("not signed in")
+		}
+	}
+	return nil, fmt.Errorf("reconnecting to server — please try again in a moment")
+}
+
+// withXMPPRetry executes an XMPP write/send action with tenacity: waits through an active
+// reconnect window, and if a half-open socket fails mid-send, triggers reconnect and retries once.
+func (a *App) withXMPPRetry(maxWait time.Duration, fn func(*XMPPClient) error) error {
+	client, err := a.ensureConnectedClient(maxWait)
+	if err != nil {
+		return err
+	}
+	err = fn(client)
+	if err == nil || !isTransientXMPPErr(err) {
+		return err
+	}
+	a.TriggerReconnect()
+	retryClient, waitErr := a.ensureConnectedClient(10 * time.Second)
+	if waitErr != nil {
+		return err
+	}
+	return fn(retryClient)
+}
+
 func (a *App) resolveTargetJID(targetName, targetKey string, isRoom bool) string {
 	k := strings.TrimSpace(targetKey)
-	if isRoom {
-		return k
-	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.meta != nil && targetName != "" {
-		if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok {
-			if c.ServerUserID > 0 {
-				return fmt.Sprintf("%d@a", c.ServerUserID)
+
+	domain := jidDomain(a.auth.MyJID)
+	if domain == "" {
+		domain = "a"
+	}
+
+	if isRoom {
+		k = strings.TrimPrefix(k, "room:")
+		if k != "" {
+			return k
+		}
+		if a.meta != nil && targetName != "" {
+			want := strings.ToLower(strings.TrimSpace(targetName))
+			for _, r := range a.meta.Chatrooms {
+				if strings.EqualFold(strings.TrimSpace(r.Name), want) ||
+					strings.EqualFold(strings.TrimSpace(r.Key), want) ||
+					strings.EqualFold(strings.TrimSpace(r.NewKey), want) {
+					if rk := strings.TrimSpace(r.Key); rk != "" {
+						return rk
+					}
+					if rk := strings.TrimSpace(r.NewKey); rk != "" {
+						return rk
+					}
+				}
 			}
-			if strings.TrimSpace(c.UserKey) != "" {
-				return strings.TrimSpace(c.UserKey)
+		}
+		return ""
+	}
+
+	k = strings.TrimPrefix(k, "dm:")
+	if a.meta != nil {
+		if targetName != "" {
+			if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok {
+				if uk := bareJID(strings.TrimSpace(c.UserKey)); uk != "" && strings.Contains(uk, "@") {
+					return uk
+				}
+				if c.ServerUserID > 0 {
+					return fmt.Sprintf("%d@%s", c.ServerUserID, domain)
+				}
 			}
+			if uid := parseNumericPeerID(targetName); uid > 0 {
+				if c, ok := a.meta.UsersByServerID[uid]; ok {
+					if uk := bareJID(strings.TrimSpace(c.UserKey)); uk != "" && strings.Contains(uk, "@") {
+						return uk
+					}
+				}
+				return fmt.Sprintf("%d@%s", uid, domain)
+			}
+		}
+		if uid := parseNumericPeerID(k); uid > 0 {
+			if c, ok := a.meta.UsersByServerID[uid]; ok {
+				if uk := bareJID(strings.TrimSpace(c.UserKey)); uk != "" && strings.Contains(uk, "@") {
+					return uk
+				}
+			}
+			return fmt.Sprintf("%d@%s", uid, domain)
 		}
 	}
 	if k != "" {
 		if !strings.Contains(k, "@") {
-			return k + "@a"
+			return k + "@" + domain
 		}
-		return k
+		return bareJID(k)
+	}
+	if uid := parseNumericPeerID(targetName); uid > 0 {
+		return fmt.Sprintf("%d@%s", uid, domain)
 	}
 	return ""
 }
@@ -1854,18 +2322,24 @@ func (a *App) ToggleStar(table string, logID int64) ([]string, error) {
 }
 
 func (a *App) SendMessage(req SendRequest) (SendResult, error) {
-	a.mu.RLock()
-	client := a.xmpp
-	selfName := a.status.SelfName
-	a.mu.RUnlock()
-
-	if client == nil {
-		return SendResult{OK: false, Detail: "Not signed in to Output Messenger server"}, fmt.Errorf("not signed in")
-	}
-
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
 		mode = "chat"
+	}
+
+	a.mu.RLock()
+	selfName := a.status.SelfName
+	authed := a.auth.Authenticated
+	hasPass := a.lastPassword != ""
+	username := a.auth.Username
+	a.mu.RUnlock()
+
+	if mode != "chat" {
+		if _, err := a.ensureConnectedClient(12 * time.Second); err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+	} else if !authed {
+		return SendResult{OK: false, Detail: "Not signed in to Output Messenger server"}, fmt.Errorf("not signed in")
 	}
 
 	if mode == "status" {
@@ -1873,7 +2347,9 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		a.mu.RLock()
 		personalMsg := strings.TrimSpace(a.status.PersonalMessage)
 		a.mu.RUnlock()
-		if err := client.SendPresence(presType, show, personalMsg); err != nil {
+		if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+			return client.SendPresence(presType, show, personalMsg)
+		}); err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
 		a.mu.Lock()
@@ -1927,7 +2403,12 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		if isRoom {
 			return SendResult{OK: false, Detail: "Buzz is only supported in Direct Messages"}, fmt.Errorf("buzz is DM-only")
 		}
-		msgID, err := client.SendBuzz(toJID)
+		var msgID string
+		err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+			var sendErr error
+			msgID, sendErr = client.SendBuzz(toJID)
+			return sendErr
+		})
 		if err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
@@ -1947,7 +2428,12 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			if len(body) > 32000 {
 				body = body[:32000] + "\n\n...(truncated)"
 			}
-			msgID, err := client.SendChat(toJID, body, req.ReplyToID, isRoom, req.NeedAck)
+			var msgID string
+			err = a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+				var sendErr error
+				msgID, sendErr = client.SendChat(toJID, body, req.ReplyToID, isRoom, req.NeedAck)
+				return sendErr
+			})
 			if err != nil {
 				return SendResult{OK: false, Detail: err.Error()}, err
 			}
@@ -1959,7 +2445,12 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			return SendResult{OK: false, Detail: "File not found: " + statErr.Error()}, statErr
 		}
 		caption := strings.TrimSpace(req.Message)
-		msgID, err := client.SendFile(toJID, clean, caption, isRoom, req.NeedAck)
+		var msgID string
+		err := a.withXMPPRetry(12*time.Second, func(client *XMPPClient) error {
+			var sendErr error
+			msgID, sendErr = client.SendFile(toJID, clean, caption, isRoom, req.NeedAck)
+			return sendErr
+		})
 		if err != nil {
 			a.recordOutgoingFile(toJID, req.TargetName, clean, info.Size(), "", isRoom, selfName, "failed", caption, req.NeedAck)
 			return SendResult{OK: false, Detail: err.Error()}, err
@@ -1968,8 +2459,28 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		return SendResult{OK: true, Detail: "Sent " + filepath.Base(clean), Method: "xmpp-bytestreams"}, nil
 	}
 
-	msgID, err := client.SendChat(toJID, req.Message, req.ReplyToID, isRoom, req.NeedAck)
+	msgID := generateMessageID()
+	err := a.withXMPPRetry(4*time.Second, func(client *XMPPClient) error {
+		_, sendErr := client.SendChatWithID(msgID, toJID, req.Message, req.ReplyToID, isRoom, req.NeedAck)
+		return sendErr
+	})
 	if err != nil {
+		if authed && hasPass && isTransientXMPPErr(err) {
+			a.enqueueOutboxMessage(QueuedMessage{
+				Username:   username,
+				MessageID:  msgID,
+				ToJID:      toJID,
+				TargetName: req.TargetName,
+				Body:       req.Message,
+				ReplyToID:  req.ReplyToID,
+				IsRoom:     isRoom,
+				NeedAck:    req.NeedAck,
+				CreatedAt:  time.Now().Unix(),
+			})
+			a.recordOutgoingWithState(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck, false)
+			a.TriggerReconnect()
+			return SendResult{OK: true, Detail: "Queued — will send automatically on reconnect", Method: "queued"}, nil
+		}
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
 	a.recordOutgoing(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck)
@@ -2003,14 +2514,12 @@ func (a *App) SetPersonalMessage(message string) (SendResult, error) {
 		msg = string([]rune(msg)[:140])
 	}
 	a.mu.RLock()
-	client := a.xmpp
 	curStatus := a.status.MyStatus
 	a.mu.RUnlock()
-	if client == nil {
-		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
-	}
 	presType, show := presenceArgsForStatus(curStatus)
-	if err := client.SendPresence(presType, show, msg); err != nil {
+	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+		return client.SendPresence(presType, show, msg)
+	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
 	a.mu.Lock()
@@ -2051,10 +2560,14 @@ func (a *App) SetPersonalMessage(message string) (SendResult, error) {
 }
 
 func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, isRoom bool, selfName string, needAck bool) {
+	a.recordOutgoingWithState(toJID, targetName, body, msgID, replyToID, isRoom, selfName, needAck, true)
+}
+
+func (a *App) recordOutgoingWithState(toJID, targetName, body, msgID, replyToID string, isRoom bool, selfName string, needAck bool, serverDelivered bool) {
 	now := time.Now()
 	msg := Message{
 		Table:             "M" + now.Format("200601"),
-		LogID:             now.UnixNano(),
+		LogID:             nextLiveLogID(),
 		Date:              now.Format("2006-01-02"),
 		Time:              now.Format("15:04:05"),
 		Type:              "S",
@@ -2069,7 +2582,7 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 		Message:           body,
 		IsBuzz:            strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
 		IsAcknowledgement: needAck,
-		IsServerDelivered: true,
+		IsServerDelivered: serverDelivered,
 	}
 	if isRoom {
 		msg.Room = targetName
@@ -2110,7 +2623,7 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 	failed := strings.EqualFold(strings.TrimSpace(fileMode), "failed")
 	msg := Message{
 		Table:             "M" + now.Format("200601"),
-		LogID:             now.UnixNano(),
+		LogID:             nextLiveLogID(),
 		Date:              now.Format("2006-01-02"),
 		Time:              now.Format("15:04:05"),
 		Type:              "S",
@@ -2161,12 +2674,6 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 }
 
 func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
-	a.mu.RLock()
-	client := a.xmpp
-	a.mu.RUnlock()
-	if client == nil {
-		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
-	}
 	toJID := strings.TrimSpace(req.ChatKey)
 	if toJID == "" {
 		return SendResult{OK: false, Detail: "Missing recipient chat key"}, fmt.Errorf("missing chat key")
@@ -2174,7 +2681,9 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 	if !req.IsRoom && !strings.Contains(toJID, "@") {
 		toJID += "@a"
 	}
-	if err := client.SendReaction(toJID, req.MessageID, req.Emoji, req.Table, req.IsRoom); err != nil {
+	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+		return client.SendReaction(toJID, req.MessageID, req.Emoji, req.Table, req.IsRoom)
+	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
 	// Persist own reaction in memory & OMLog.db3 and broadcast om:reaction so UI & restarts stay in sync
@@ -2504,7 +3013,7 @@ func (a *App) SavePastedFile(fileName, dataBase64 string) (string, error) {
 	if safe == "" || safe == "." || safe == string(filepath.Separator) {
 		safe = "clipboard.png"
 	}
-	outPath := filepath.Join(dir, fmt.Sprintf("%d_%s", time.Now().UnixMilli(), safe))
+	outPath := filepath.Join(dir, fmt.Sprintf("%d_%s_%s", time.Now().UnixNano(), generateHexID(2), safe))
 	if err := os.WriteFile(outPath, raw, 0o644); err != nil {
 		return "", err
 	}

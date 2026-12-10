@@ -227,9 +227,15 @@
         <button class="icon-btn" id="closeBuzzBannerBtn" title="Dismiss">✕</button>
       </div>
 
-      <div class="pin-banner hidden" id="pinBanner">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
-        <span id="pinBannerText"></span>
+      <div class="pin-banner hidden" id="pinBanner" role="button" tabindex="0" title="Click to jump to pinned message">
+        <span class="pin-banner-icon" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
+        </span>
+        <div class="pin-banner-body">
+          <span class="pin-banner-meta" id="pinBannerMeta">Pinned</span>
+          <span class="pin-banner-text" id="pinBannerText"></span>
+        </div>
+        <button type="button" class="pin-unpin-btn" id="unpinBannerBtn" title="Unpin message" aria-label="Unpin message">✕</button>
       </div>
 
       <div class="error-banner hidden" id="errorBanner"></div>
@@ -557,7 +563,8 @@
                 </div>
                 <div class="inline-actions">
                   <button class="btn-ghost" id="pickWallpaperBtn">Choose Image…</button>
-                  <button class="btn-ghost" id="extractWallpaperColorsBtn" title="Extract background &amp; accent colors from current wallpaper">Match Colors</button>
+                  <button class="btn-ghost" id="extractWallpaperDarkBtn" title="Match dark background &amp; accent colors from current wallpaper">Match Dark</button>
+                  <button class="btn-ghost" id="extractWallpaperLightBtn" title="Match light background &amp; accent colors from current wallpaper">Match Light</button>
                   <button class="btn-ghost" id="clearWallpaperBtn">Clear</button>
                 </div>
               </div>
@@ -1094,6 +1101,32 @@
       <div class="modal-foot">
         <button class="btn-ghost" id="confirmCancelBtn">Cancel</button>
         <button class="btn-primary" id="confirmOkBtn">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Jump to Date Modal (Ctrl+G) -->
+  <div class="modal-backdrop hidden" id="jumpDateBackdrop">
+    <div class="modal-card jump-date-modal">
+      <div class="modal-head">
+        <div>
+          <h2>Jump to Date</h2>
+          <p id="jumpDateHint">Pick a date to jump directly in this conversation (Ctrl+G)</p>
+        </div>
+        <button class="icon-btn" id="closeJumpDateBtn">✕</button>
+      </div>
+      <div class="modal-body jump-date-body">
+        <input type="date" id="jumpDateInput" class="jump-date-input" />
+        <div class="jump-date-presets" id="jumpDatePresets">
+          <button type="button" class="jump-date-chip" data-jump-offset="0">Today</button>
+          <button type="button" class="jump-date-chip" data-jump-offset="1">Yesterday</button>
+          <button type="button" class="jump-date-chip" data-jump-offset="7">7 days ago</button>
+          <button type="button" class="jump-date-chip" data-jump-offset="30">30 days ago</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="cancelJumpDateBtn">Cancel</button>
+        <button class="btn-primary" id="confirmJumpDateBtn">Jump</button>
       </div>
     </div>
   </div>

@@ -1902,7 +1902,8 @@
   }
 
   // Extract Opera GX-style matching dark/light background & vibrant accent from a wallpaper image
-  function extractThemeColorsFromDataURL(dataUrl) {
+  // mode: "auto" (detect from wallpaper brightness), "dark", or "light"
+  function extractThemeColorsFromDataURL(dataUrl, mode = "auto") {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
@@ -1935,13 +1936,13 @@
           }
           if (!bgCount) return reject(new Error("Empty image"));
 
-          // Build a deep ambient background tint from the image's average hue
+          // Build an ambient background tint from the image's average hue
           const avgR = bgR / bgCount, avgG = bgG / bgCount, avgB = bgB / bgCount;
+          const avgLum = (0.2126 * avgR + 0.7152 * avgG + 0.0722 * avgB) / 255;
           const toHex = (r, g, b) =>
             "#" + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
 
-          const curTheme = String(state.draftConfig?.theme || state.config.theme || "obsidian").toLowerCase();
-          const isLight = ["light", "latte", "solarized", "sakura"].includes(curTheme);
+          const isLight = mode === "light" ? true : mode === "dark" ? false : avgLum >= 0.56;
           const bgHex = isLight
             ? toHex(226 + (avgR - 128) * 0.14, 226 + (avgG - 128) * 0.14, 226 + (avgB - 128) * 0.14)
             : toHex(12 + avgR * 0.14, 13 + avgG * 0.14, 18 + avgB * 0.16);
@@ -1964,7 +1965,7 @@
             const scale = 0.45 / accLum;
             accR *= scale; accG *= scale; accB *= scale;
           }
-          resolve({ bgColor: bgHex, accent: toHex(accR, accG, accB) });
+          resolve({ bgColor: bgHex, accent: toHex(accR, accG, accB), isLight });
         } catch (e) {
           reject(e);
         }
@@ -1974,17 +1975,24 @@
     });
   }
 
-  async function applyAutoThemeFromWallpaper(wallpaperPath, silent = false) {
+  async function applyAutoThemeFromWallpaper(wallpaperPath, silent = false, mode = "auto") {
     if (!wallpaperPath || !state.draftConfig) return;
     try {
       const dataUrl = await api().GetImageDataURL(wallpaperPath);
       if (!dataUrl) return;
-      const { bgColor, accent } = await extractThemeColorsFromDataURL(dataUrl);
+      const { bgColor, accent, isLight } = await extractThemeColorsFromDataURL(dataUrl, mode);
+      const curTheme = String(state.draftConfig.theme || "obsidian").toLowerCase();
+      const curIsLight = ["light", "latte", "solarized", "sakura"].includes(curTheme);
+      if (isLight && !curIsLight) {
+        state.draftConfig.theme = "light";
+      } else if (!isLight && curIsLight) {
+        state.draftConfig.theme = "obsidian";
+      }
       state.draftConfig.bgColor = bgColor;
       state.draftConfig.accent = accent;
       syncSettingsUI(state.draftConfig);
       applyAppearance(state.draftConfig);
-      if (!silent) showToast(`Matched colors: ${bgColor} / ${accent}`, "success", 2200);
+      if (!silent) showToast(`Matched ${isLight ? "light" : "dark"} colors: ${bgColor} / ${accent}`, "success", 2200);
     } catch (err) {
       if (!silent) showToast("Could not extract colors from wallpaper", "error", 2400);
     }
@@ -2193,8 +2201,17 @@
   function buildConversations() {
     const map = new Map();
     const contactByName = new Map();
+    const contactByServerId = new Map();
+    const contactByBare = new Map();
     for (const c of state.contacts) {
       if (c.displayName) contactByName.set(c.displayName.toLowerCase(), c);
+      if (c.serverUserId) contactByServerId.set(String(c.serverUserId), c);
+      if (c.userKey) {
+        const bare = String(c.userKey).toLowerCase().split("/")[0];
+        if (bare) contactByBare.set(bare, c);
+        const local = bare.split("@")[0];
+        if (/^\d+$/.test(local) && !contactByServerId.has(local)) contactByServerId.set(local, c);
+      }
     }
     const roomByKey = new Map();
     for (const r of state.chatrooms) {
@@ -2205,12 +2222,33 @@
 
     for (let i = 0; i < state.messages.length; i++) {
       const m = state.messages[i];
-      const key = messageConvoKey(m);
+      let key = messageConvoKey(m);
       const isRoom = key.startsWith("room:");
-      const title = messageConvoTitle(m);
+      let title = messageConvoTitle(m);
+      let contact = null;
+      if (!isRoom) {
+        contact = contactByName.get(title.toLowerCase()) || null;
+        if (!contact && /^\d+$/.test(title.trim())) {
+          contact = contactByServerId.get(title.trim()) || null;
+        }
+        if (!contact && m.chatKey) {
+          const bare = String(m.chatKey).toLowerCase().split("/")[0];
+          contact = contactByBare.get(bare) || contactByServerId.get(bare.split("@")[0]) || null;
+        }
+        if (!contact && m.userId) {
+          contact = contactByServerId.get(String(m.userId)) || null;
+        }
+        if (contact && contact.displayName && (/^\d+$/.test(title.trim()) || /^dm:\d+$/.test(key))) {
+          title = contact.displayName;
+          key = "dm:" + contact.displayName.trim().toLowerCase();
+          m.convoKey = key;
+          m.peerName = contact.displayName;
+          if (!m.isOutgoing && /^\d+$/.test(String(m.from || "").trim())) m.from = contact.displayName;
+          if (m.isOutgoing && /^\d+$/.test(String(m.to || "").trim())) m.to = contact.displayName;
+        }
+      }
       let entry = map.get(key);
       if (!entry) {
-        const contact = !isRoom ? contactByName.get(title.toLowerCase()) : null;
         const room = isRoom ? roomByKey.get(key) : null;
         entry = {
           key,
@@ -2700,6 +2738,158 @@
     renderRecentTabs(convos);
   }
 
+  function parsePinMessage(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return null;
+    if (s.startsWith("{")) {
+      try {
+        const obj = JSON.parse(s);
+        if (obj && typeof obj === "object") {
+          const text = String(obj.Message || obj.message || "").trim();
+          const sender = String(obj.DisplayName || obj.displayName || "").trim();
+          const msgId = String(obj.MessageID || obj.messageId || "").trim();
+          const date = String(obj.Date || obj.date || "").trim();
+          if (text || msgId) {
+            return { text: text || "Pinned message", sender, msgId, date, userId: Number(obj.UserID || 0) };
+          }
+        }
+      } catch (_) {}
+    }
+    return { text: s, sender: "", msgId: "", date: "", userId: 0 };
+  }
+
+  async function jumpToPinnedMessage(pin) {
+    if (!pin) return;
+    if (pin.msgId) {
+      const findInDom = () => document.querySelector(`.msg-group[data-msg-id="${CSS.escape(pin.msgId)}"]`);
+      if (findInDom()) {
+        jumpToMessage(pin.msgId, "");
+        return;
+      }
+      // If pinned message is from an older unloaded month, load older months until found
+      let guard = 0;
+      while (!findInDom() && state.loadedMonths.length < state.availableMonths.length && guard < 18) {
+        guard++;
+        try {
+          const data = await api().LoadOlderMonth();
+          if (data) hydrate(data, false);
+          else break;
+        } catch (_) {
+          break;
+        }
+        if (findInDom()) {
+          jumpToMessage(pin.msgId, "");
+          return;
+        }
+      }
+      if (pin.date && /^\d{4}-\d{2}-\d{2}/.test(pin.date)) {
+        await jumpToDate(pin.date.slice(0, 10));
+        return;
+      }
+      showToast("Pinned message is not in loaded history", "info", 2200);
+      return;
+    }
+    if (pin.date && /^\d{4}-\d{2}-\d{2}/.test(pin.date)) {
+      await jumpToDate(pin.date.slice(0, 10));
+    }
+  }
+
+  async function pinOrUnpinMessage(m, unpin = false) {
+    const cur = getActiveConversationObj();
+    if (!cur) return;
+    try {
+      const payload = {
+        targetName: cur.title || "",
+        targetKey: cur.chatKey || (cur.isRoom ? String(cur.key || "").replace(/^room:/, "") : ""),
+        isRoom: Boolean(cur.isRoom),
+        unpin: Boolean(unpin),
+      };
+      if (!unpin && m) {
+        const body = cleanBody(m) || (m.fileName ? `${m.fileName}${m.fileDescription ? `, ${m.fileDescription}` : ""}` : "");
+        const sender = m.isOutgoing ? (state.status.selfName || state.auth.displayName || "You") : (m.from || m.peerName || "");
+        payload.messageId = m.messageId || "";
+        payload.message = body;
+        payload.displayName = sender;
+        payload.userId = Number(m.userId || 0);
+        if (m.date && m.time) payload.date = `${m.date} ${m.time}`;
+      }
+      await api().PinMessage(payload);
+      showToast(unpin ? "Message unpinned" : "Message pinned", "success", 1600);
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+    }
+  }
+
+  function openJumpDateModal(initialDate = "") {
+    if (!state.auth.authenticated || !state.activeConvo) {
+      showToast("Open a conversation first", "info", 1800);
+      return;
+    }
+    const inp = $("jumpDateInput");
+    if (!inp) return;
+    const today = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    inp.max = todayStr;
+    inp.value = /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : todayStr;
+    const hint = $("jumpDateHint");
+    if (hint) {
+      const avail = state.availableMonths.length;
+      hint.textContent = avail > 1
+        ? `Pick any date (${avail} months available · Ctrl+G)`
+        : "Pick a date to jump in this conversation (Ctrl+G)";
+    }
+    $("jumpDateBackdrop").classList.remove("hidden");
+    inp.focus();
+  }
+
+  function closeJumpDateModal() {
+    $("jumpDateBackdrop")?.classList.add("hidden");
+  }
+
+  async function jumpToDate(isoDate) {
+    const target = String(isoDate || "").trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(target) || !state.activeConvo) return;
+    const targetTable = "M" + target.slice(0, 4) + target.slice(5, 7);
+    const hasMonthOnDisk = state.availableMonths.includes(targetTable);
+    let guard = 0;
+    while (
+      state.loadedMonths.length < state.availableMonths.length &&
+      guard < 24 &&
+      ((hasMonthOnDisk && !state.loadedMonths.includes(targetTable)) ||
+        (!hasMonthOnDisk && state.loadedMonths.length > 0 && state.loadedMonths[0] > targetTable))
+    ) {
+      guard++;
+      try {
+        const data = await api().LoadOlderMonth();
+        if (data) hydrate(data, false);
+        else break;
+      } catch (_) {
+        break;
+      }
+    }
+    const visible = getVisibleMessages();
+    if (!visible.length) {
+      showToast("No messages in this conversation", "info", 2000);
+      return;
+    }
+    // Find first message on or after target date; if none, fall back to closest earlier message
+    let hit = visible.find((m) => (m.date || "") >= target);
+    if (!hit) {
+      for (let i = visible.length - 1; i >= 0; i--) {
+        if ((visible[i].date || "") <= target) {
+          hit = visible[i];
+          break;
+        }
+      }
+    }
+    if (!hit) hit = visible[0];
+    closeJumpDateModal();
+    setTimeout(() => {
+      jumpToMessage(hit.messageId || "", `${hit.table}:${hit.logId}`);
+    }, 30);
+  }
+
   function renderHeader() {
     const cur = getActiveConversationObj();
     const presence = $("headerPresence");
@@ -2757,10 +2947,18 @@
 
     $("buzzBtn").classList.toggle("hidden", cur.isRoom);
 
-    if (cur.pinMessage) {
-      $("pinBannerText").textContent = cur.pinMessage;
+    const parsedPin = parsePinMessage(cur.pinMessage);
+    if (parsedPin) {
+      const metaParts = ["Pinned"];
+      if (parsedPin.sender) metaParts.push(`by ${parsedPin.sender}`);
+      if (parsedPin.date) metaParts.push(parsedPin.date.slice(0, 10));
+      const metaEl = $("pinBannerMeta");
+      if (metaEl) metaEl.textContent = metaParts.join(" · ");
+      $("pinBannerText").textContent = parsedPin.text;
+      pinBanner._pinData = parsedPin;
       pinBanner.classList.remove("hidden");
     } else {
+      pinBanner._pinData = null;
       pinBanner.classList.add("hidden");
     }
 
@@ -3902,13 +4100,58 @@
       .join("");
   }
 
+  const RECENT_TABS_MAX = 8;
+  const RECENT_TAB_IDLE_MS = 45 * 60 * 1000;
+  const recentTabLastUsed = new Map();
+
+  function pruneIdleRecentTabs() {
+    const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
+    if (!prev.length) return;
+    const now = Date.now();
+    const next = prev.filter((k) => {
+      if (k === state.activeConvo) return true;
+      if ((state.unreadByConvo.get(k) || 0) > 0) return true;
+      const last = recentTabLastUsed.get(k);
+      if (!last) {
+        recentTabLastUsed.set(k, now);
+        return true;
+      }
+      return now - last < RECENT_TAB_IDLE_MS;
+    });
+    if (next.length !== prev.length) {
+      state.config.recentConvos = next;
+      api()?.SaveConfig?.(state.config).catch(() => {});
+      renderRecentTabs();
+    }
+  }
+  setInterval(pruneIdleRecentTabs, 5 * 60 * 1000);
+
   function touchRecentConvo(key, bringToFrontIfNew = true) {
     if (!key) return;
+    recentTabLastUsed.set(key, Date.now());
     const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
     // If already open in the strip, keep its position so tabs don't jump under the cursor
     if (prev.includes(key)) return;
     if (!bringToFrontIfNew) return;
-    const next = [key, ...prev].slice(0, 12);
+    let next = [key, ...prev];
+    if (next.length > RECENT_TABS_MAX) {
+      // Evict the least-recently-used inactive tab (never the newly opened or active one)
+      while (next.length > RECENT_TABS_MAX) {
+        let evictIdx = -1;
+        let oldestTs = Infinity;
+        for (let i = 1; i < next.length; i++) {
+          const k = next[i];
+          if (k === state.activeConvo) continue;
+          const ts = recentTabLastUsed.get(k) || 0;
+          if (ts < oldestTs) {
+            oldestTs = ts;
+            evictIdx = i;
+          }
+        }
+        if (evictIdx === -1) evictIdx = next.length - 1;
+        next.splice(evictIdx, 1);
+      }
+    }
     state.config.recentConvos = next;
     api()?.SaveConfig?.(state.config).catch(() => {});
   }
@@ -4288,7 +4531,7 @@
     try {
       const res = await api().SendMessage({
         targetName: cur ? cur.title : "",
-        targetKey: cur ? (cur.chatKey || "") : "",
+        targetKey: cur ? (cur.chatKey || (cur.isRoom ? String(cur.key || "").replace(/^room:/, "") : "")) : "",
         targetType: cur && cur.isRoom ? "room" : "dm",
         message: text,
         replyToId,
@@ -4768,9 +5011,9 @@
     if ($("autoThemeWallpaperToggle")) {
       $("autoThemeWallpaperToggle").checked = Boolean(cfg.autoThemeFromWallpaper);
     }
-    if ($("extractWallpaperColorsBtn")) {
-      $("extractWallpaperColorsBtn").disabled = !(cfg.chatWallpaper || "").trim();
-    }
+    const hasWp = Boolean((cfg.chatWallpaper || "").trim());
+    if ($("extractWallpaperDarkBtn")) $("extractWallpaperDarkBtn").disabled = !hasWp;
+    if ($("extractWallpaperLightBtn")) $("extractWallpaperLightBtn").disabled = !hasWp;
     document.querySelectorAll("#accentSwatches button").forEach((b) =>
       b.classList.toggle("active", b.dataset.color.toLowerCase() === (cfg.accent || "").toLowerCase())
     );
@@ -5601,6 +5844,45 @@
       if (e.target === $("confirmBackdrop")) resolveConfirmDialog(false);
     };
 
+    // Pinned banner click (jump to message) & Unpin button
+    $("pinBanner").onclick = (e) => {
+      if (e.target.closest("#unpinBannerBtn")) return;
+      if ($("pinBanner")._pinData) jumpToPinnedMessage($("pinBanner")._pinData);
+    };
+    $("unpinBannerBtn").onclick = (e) => {
+      e.stopPropagation();
+      pinOrUnpinMessage(null, true);
+    };
+
+    // Jump to Date modal wiring (Ctrl+G or clicking any day divider)
+    $("closeJumpDateBtn").onclick = closeJumpDateModal;
+    $("cancelJumpDateBtn").onclick = closeJumpDateModal;
+    $("jumpDateBackdrop").onclick = (e) => {
+      if (e.target === $("jumpDateBackdrop")) closeJumpDateModal();
+    };
+    $("confirmJumpDateBtn").onclick = () => jumpToDate($("jumpDateInput").value);
+    $("jumpDateInput").onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        jumpToDate($("jumpDateInput").value);
+      }
+    };
+    $("jumpDatePresets").onclick = (e) => {
+      const btn = e.target.closest("[data-jump-offset]");
+      if (!btn) return;
+      const days = Number(btn.dataset.jumpOffset || 0);
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      const pad = (n) => String(n).padStart(2, "0");
+      const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      $("jumpDateInput").value = iso;
+      jumpToDate(iso);
+    };
+    $("timeline").addEventListener("click", (e) => {
+      const divider = e.target.closest(".day-divider span");
+      if (divider && state.activeConvo) openJumpDateModal();
+    });
+
     $("openReleaseBtn").onclick = () => {
       const url = (state.update && state.update.releaseUrl) || state.status.repoUrl;
       api()?.OpenExternalURL(url);
@@ -6402,7 +6684,9 @@
       if (msgEl) {
         e.preventDefault();
         const key = msgEl.dataset.msgKey;
-        const m = state.messages.find((x) => `${x.table}:${x.logId}` === key);
+        const msgId = msgEl.dataset.msgId || "";
+        const m = (msgId ? state.messages.find((x) => x.messageId === msgId) : null) ||
+          state.messages.find((x) => `${x.table}:${x.logId}` === key);
         if (!m) return;
         if (isDeletedMessage(m)) {
           const items = [
@@ -6413,11 +6697,17 @@
           return;
         }
         const text = cleanBody(m);
+        const curConvo = getActiveConversationObj();
+        const activePin = curConvo ? parsePinMessage(curConvo.pinMessage) : null;
+        const isCurrentlyPinned = Boolean(activePin && m.messageId && activePin.msgId === m.messageId);
         const items = [
           ...(m.messageId ? [{ label: "Add Custom Emote…", action: () => openEmojiPanel("react", msgEl, key) }] : []),
           ...(!m.isOutgoing && !m.isAcknowledged && m.messageId ? [{ label: "Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
           { label: "Quote Reply", action: () => setReplyTarget(m) },
           { label: "Forward Message…", action: () => openForwardModal(m) },
+          ...(m.messageId
+            ? [{ label: isCurrentlyPinned ? "Unpin Message" : "Pin Message", action: () => pinOrUnpinMessage(m, isCurrentlyPinned) }]
+            : []),
           { label: "Copy Text", action: () => { navigator.clipboard?.writeText(text || m.fileName || ""); showToast("Copied", "success", 1200); } },
           { label: m.isStarred ? "Unstar Message" : "Star Message", action: async () => {
             const keys = await api().ToggleStar(m.table, m.logId);
@@ -6612,6 +6902,12 @@
           e.preventDefault();
           openChatSearch();
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
+        if (state.auth.authenticated && state.activeConvo) {
+          e.preventDefault();
+          if ($("jumpDateBackdrop").classList.contains("hidden")) openJumpDateModal();
+          else closeJumpDateModal();
+        }
       } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
         if (!state.auth.authenticated) return;
         const convos = buildConversations();
@@ -6635,6 +6931,7 @@
         if (!$("settingsBackdrop").classList.contains("hidden")) closeSettings(true);
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
         if (!$("forwardBackdrop").classList.contains("hidden")) closeForwardModal();
+        if (!$("jumpDateBackdrop").classList.contains("hidden")) closeJumpDateModal();
         if (!$("confirmBackdrop").classList.contains("hidden")) resolveConfirmDialog(false);
         if (!$("profileCardPopover").classList.contains("hidden")) closeProfileCard();
       }
@@ -6703,10 +7000,16 @@
       };
     }
 
-    if ($("extractWallpaperColorsBtn")) {
-      $("extractWallpaperColorsBtn").onclick = async () => {
+    if ($("extractWallpaperDarkBtn")) {
+      $("extractWallpaperDarkBtn").onclick = async () => {
         if (!state.draftConfig || !state.draftConfig.chatWallpaper) return;
-        await applyAutoThemeFromWallpaper(state.draftConfig.chatWallpaper, false);
+        await applyAutoThemeFromWallpaper(state.draftConfig.chatWallpaper, false, "dark");
+      };
+    }
+    if ($("extractWallpaperLightBtn")) {
+      $("extractWallpaperLightBtn").onclick = async () => {
+        if (!state.draftConfig || !state.draftConfig.chatWallpaper) return;
+        await applyAutoThemeFromWallpaper(state.draftConfig.chatWallpaper, false, "light");
       };
     }
 
@@ -7114,12 +7417,15 @@
           const cur = state.messages[existingIdx];
           let changed = false;
           for (const f of ["isFile", "fileName", "filePath", "fileSize", "fileMode", "fileDescription", "isAcknowledgement"]) {
-            if (msg[f] && !cur[f]) {
+            const upgradePending = (f === "filePath" || f === "fileMode") && String(cur.fileMode || "").toLowerCase() === "pending";
+            if (msg[f] && (!cur[f] || upgradePending)) {
               cur[f] = msg[f];
               changed = true;
             }
           }
           if (changed) {
+            if (cur.filePath) state.imageCache.delete(cur.filePath);
+            if (cur.fileName) state.imageCache.delete(cur.fileName);
             renderSidebar();
             if (state.activeConvo === messageConvoKey(cur)) renderTimeline(false);
           }
