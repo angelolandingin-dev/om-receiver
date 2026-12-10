@@ -1,7 +1,8 @@
-## What's fixed
+> **Pre-release build** — only offered to users who enabled **Settings → System → Include pre-release builds**. Stable remains `v0.13.5`.
 
-- Pinned messages now stay in sync with official Output. Pinning or unpinning in either app updates the other, and the pin survives restarts.
-- Starred messages now sync too. Starring in Outpost shows in official Output's starred list, and stars made in official Output appear in Outpost after sync.
-- Fixed the pin request sent to the server, which used the wrong field name and could fail to pin.
+### Pinned Messages & Stars Sync with Official Output
+- **Pinned messages (`pin_message`)**: Pin/unpin events from official Output now write through to `OM.db3` (`om_user_master.pin_message` / `om_chatroom.pin_message`) instead of only updating Outpost memory, so pins made in either app show in both and survive restarts. Room writes use the matched directory keys (`chatroom_key` / `chatroom_new_key`) rather than the conference JID. Login merge now takes the on-disk pin unconditionally instead of only filling blanks, so an unpin in official Output is not resurrected from stale local state.
+- **Pin request field name (`MessageDate`)**: `PinMessage` sent the pin date as `Date`; official Output's pin message handling expects `MessageDate`. Renamed the payload field so pin requests parse correctly server-side.
+- **Starred messages (`type='star'`)**: Added full star sync matching `StarredMessagesHelper`. Starring now sends Output Messenger's `<message type='star'>` stanza (with `mtype` / `dt` / `fi`, and `chatroom='1'` for rooms) and writes the `om_starred_messages` row in `OMLog.db3`; unstarring sends the empty-body form and deletes the row. Incoming star/unstar broadcasts are applied to local state, unknown message IDs build a stub row, and backlog sync requests missed stars via `mt='15'` / `mtype='star'`. DM dedup group keys stay empty, mirroring official.
 
 **Full Changelog**: https://github.com/angelolandingin-dev/outpost/compare/v0.13.6-beta.6...v0.13.6-beta.7
