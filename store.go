@@ -991,6 +991,8 @@ func buildSelectMessageCols(db *sql.DB, tableName string) string {
 		txtCol("file_description", ""),
 		txtCol("filesattached", ""),
 		txtCol("files_attached_path", ""),
+		intCol("img_width"),
+		intCol("img_height"),
 	}, ",\n\t")
 }
 
@@ -1035,7 +1037,9 @@ const selectMessageCols = `
 	CAST(COALESCE(file_mode, '') AS TEXT),
 	CAST(COALESCE(file_description, '') AS TEXT),
 	CAST(COALESCE(filesattached, '') AS TEXT),
-	CAST(COALESCE(files_attached_path, '') AS TEXT)
+	CAST(COALESCE(files_attached_path, '') AS TEXT),
+	COALESCE(img_width, 0),
+	COALESCE(img_height, 0)
 `
 
 func inferSelfNameFromMessages(msgs []Message, fallback string) string {
