@@ -2417,7 +2417,7 @@ func (a *App) DeleteGroupChat(roomKey string) (SendResult, error) {
 	if len(a.messages) > 0 {
 		kept := a.messages[:0]
 		for _, m := range a.messages {
-			if m.IsRoom && strings.EqualFold(bareJID(m.ChatKey), rk) {
+			if m.IsChatroom && strings.EqualFold(bareJID(m.ChatKey), rk) {
 				continue
 			}
 			kept = append(kept, m)
