@@ -407,7 +407,7 @@ func deleteOMLogStarred(profileDir, username, msgID string) {
 	_, _ = db.Exec(`DELETE FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE`, msgID)
 }
 
-func updateOMLogReceipt(profileDir, username, table, msgID string, delivered, serverDelivered bool, seenDate string) {
+func updateOMLogReceipt(profileDir, username, table, msgID string, delivered, serverDelivered bool, seenDate, readUsers string) {
 	msgID = strings.TrimSpace(msgID)
 	if msgID == "" {
 		return
@@ -441,6 +441,12 @@ func updateOMLogReceipt(profileDir, username, table, msgID string, delivered, se
 			sets = append(sets, `"message_read_date" = ?`)
 			vals = append(vals, seen)
 		}
+	}
+	// Seen-by list: Output Messenger leaves this column empty and never reads it,
+	// so it is ours to keep; it survives a restart of Outpost's own room view.
+	if ru := strings.TrimSpace(readUsers); ru != "" && avail["readusers"] {
+		sets = append(sets, `"readusers" = ?`)
+		vals = append(vals, ru)
 	}
 	if len(sets) == 0 {
 		return

@@ -8217,6 +8217,25 @@
       }
     });
 
+    function renderTypingBar(key, typers) {
+      const bar = $("typingBar");
+      const label = $("typingText");
+      if (!bar || !label) return;
+      const active = getActiveConversationObj();
+      const activeKey = active ? String(active.chatKey || active.title || "").toLowerCase() : "";
+      const names = Array.from(typers.keys()).filter(Boolean);
+      if (!names.length || key !== activeKey) {
+        bar.classList.add("hidden");
+        return;
+      }
+      let text;
+      if (names.length === 1) text = `${names[0]} is typing…`;
+      else if (names.length === 2) text = `${names[0]} and ${names[1]} are typing…`;
+      else text = `${names[0]}, ${names[1]} and ${names.length - 2} more are typing…`;
+      label.textContent = text;
+      bar.classList.remove("hidden");
+    }
+
     window.runtime.EventsOn("om:typing", (ev) => {
       if (!ev) return;
       const cur = getActiveConversationObj();
@@ -8236,15 +8255,22 @@
         }
       }
       if (!matches) return;
-      if (ev.typing) {
-        const who = cur.isRoom ? (String(ev.senderName || "").trim() || "Someone") : cur.title;
-        $("typingText").textContent = `${who} is typing…`;
-        $("typingBar").classList.remove("hidden");
-        clearTimeout(state.typingTimer);
-        state.typingTimer = setTimeout(() => $("typingBar").classList.add("hidden"), 5000);
-      } else {
-        $("typingBar").classList.add("hidden");
-      }
+      const typingKey = String(cur.chatKey || cur.title || "").toLowerCase();
+      state.typers = state.typers || {};
+      const typers = state.typers[typingKey] || new Map();
+      const who = cur.isRoom ? (String(ev.senderName || "").trim() || "Someone") : cur.title;
+      if (ev.typing) typers.set(who, Date.now());
+      else typers.delete(who);
+      state.typers[typingKey] = typers;
+      renderTypingBar(typingKey, typers);
+      clearTimeout(state.typingTimer);
+      state.typingTimer = setTimeout(() => {
+        const live = new Map();
+        const cut = Date.now() - 5000;
+        typers.forEach((ts, name) => { if (ts > cut) live.set(name, ts); });
+        state.typers[typingKey] = live;
+        renderTypingBar(typingKey, live);
+      }, 5200);
     });
 
     window.runtime.EventsOn("om:status", (status) => {

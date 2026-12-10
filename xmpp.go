@@ -278,6 +278,27 @@ func roomSenderName(rm rawMessage, isRoom bool) string {
 	return strings.TrimSpace(rm.UserIDAttr)
 }
 
+// roomActorLabel names the person behind a room action (receipt, reaction).
+// MUC traffic carries the person in the resource (room@conference.../Nick), but
+// the server relays receipts and acks as from='<uid>@domain/resource' where the
+// resource is the protocol token ("om"), not a person. In that form return the
+// whole JID so resolveRoomSender can map the uid to a display name.
+func roomActorLabel(from, fu string) string {
+	f := strings.TrimSpace(from)
+	if idx := strings.IndexByte(f, '/'); idx != -1 && idx+1 < len(f) {
+		bare := strings.ToLower(f[:idx])
+		if strings.Contains(bare, "@conference.") || strings.Contains(bare, "@muc.") {
+			if res := strings.TrimSpace(f[idx+1:]); res != "" {
+				return res
+			}
+		}
+	}
+	if v := strings.TrimSpace(fu); v != "" {
+		return v
+	}
+	return f
+}
+
 var groupWireLogMu sync.Mutex
 
 func logGroupWireAttrs(dir, tag string, attrs []xml.Attr) {
@@ -1238,9 +1259,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 			if c.cb.OnReaction != nil {
 				reactorName := ""
 				if isRoom {
-					if fu := strings.TrimSpace(rm.FU); fu != "" {
-						reactorName = fu
-					}
+					reactorName = roomActorLabel(rm.From, rm.FU)
 				}
 				c.cb.OnReaction(XMPPReactionEvent{
 					FromJID:     rm.From,
@@ -1272,11 +1291,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 			if c.cb.OnReceipt != nil {
 				readerNick := ""
 				if isRoom {
-					if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
-						readerNick = strings.TrimSpace(rm.From[idx+1:])
-					} else if fu := strings.TrimSpace(rm.FU); fu != "" {
-						readerNick = fu
-					}
+					readerNick = roomActorLabel(rm.From, rm.FU)
 				}
 				// Output Messenger's SendDisplayedReport batches multiple IDs comma-separated in <id>
 				for _, rawID := range strings.Split(xe.ID, ",") {

@@ -2878,7 +2878,8 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 			username := a.auth.Username
 			tbl := a.messages[i].Table
 			seen := a.messages[i].SeenDate
-			go updateOMLogReceipt(profDir, username, tbl, a.messages[i].MessageID, ev.Delivered, ev.ServerDelivered, seen)
+			readers := a.messages[i].ReadUsers
+			go updateOMLogReceipt(profDir, username, tbl, a.messages[i].MessageID, ev.Delivered, ev.ServerDelivered, seen, readers)
 			break
 		}
 	}
