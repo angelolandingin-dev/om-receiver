@@ -605,7 +605,7 @@ func (a *App) autoLoginLoop(host string, port int, username, password string) {
 		// Keep AutoLoggingIn = true during transient network retries so UI doesn't flash a dead login prompt
 		a.mu.Lock()
 		a.auth.AutoLoggingIn = true
-		a.auth.Error = fmt.Sprintf("Connecting to %s… (retry %d/%d)", host, i+2, len(delays))
+		a.auth.Error = fmt.Sprintf("Connecting to %sÃ¢â‚¬Â¦ (retry %d/%d)", host, i+2, len(delays))
 		authCopy := a.auth
 		a.mu.Unlock()
 		if a.ctx != nil {
@@ -920,7 +920,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 			}
 			a.meta = diskMeta
 		} else {
-			// Live XMPP roster already arrived during DialAndLoginXMPP — merge disk metadata
+			// Live XMPP roster already arrived during DialAndLoginXMPP Ã¢â‚¬â€ merge disk metadata
 			// without ever wiping live contacts/UsersByName/UsersByServerID.
 			if len(a.meta.Presets) == 0 && len(diskMeta.Presets) > 0 {
 				a.meta.Presets = diskMeta.Presets
@@ -1272,6 +1272,7 @@ func resolveRoomSender(meta *MetadataCache, raw string) (int64, string) {
 	if s == "" || meta == nil {
 		return 0, s
 	}
+	meta.ensureIndexes()
 	if c, ok := meta.UsersByName[strings.ToLower(s)]; ok && c.DisplayName != "" {
 		return c.ServerUserID, c.DisplayName
 	}
@@ -1425,7 +1426,43 @@ func (a *App) handleXMPPMessage(msg Message) {
 func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
 	a.mu.Lock()
 	reactor := jidLocalPart(ev.FromJID)
-	if a.meta != nil {
+	// Official ProcessNewMessage: room/groupchat actor is the resource after '/'
+	// (room@conference.a/Displayname); DM actor is the sender contact. Using the
+	// localpart for rooms yielded the room name, which never matched runs appended
+	// by ReactToMessage (own Displayname), duplicating self-reactions.
+	if ev.IsRoom {
+		if idx := strings.IndexByte(ev.FromJID, '/'); idx != -1 && idx+1 < len(ev.FromJID) {
+			if res := strings.TrimSpace(ev.FromJID[idx+1:]); res != "" {
+				reactor = res
+			}
+		}
+		if res := strings.TrimSpace(ev.ReactorName); res != "" {
+			// fu carries the sender ServerUserID; the resource carries the
+			// Displayname. Prefer the resource, keep fu only as a fallback
+			// when it resolves through the contact indexes.
+			if _, resolved := resolveRoomSender(a.meta, res); resolved != "" && resolved != res {
+				reactor = resolved
+			}
+		}
+		// Normalize own echo to the exact name ReactToMessage writes locally so
+		// the dedup below replaces instead of duplicating (official invariant:
+		// local write and echo both use ExClient.Displayname).
+		selfName := strings.TrimSpace(a.auth.DisplayName)
+		if selfName == "" {
+			selfName = strings.TrimSpace(a.status.SelfName)
+		}
+		if selfName == "" {
+			selfName = strings.TrimSpace(a.auth.Username)
+		}
+		resLower := strings.ToLower(reactor)
+		if strings.EqualFold(reactor, selfName) || resLower == strings.ToLower(strings.TrimSpace(a.status.SelfName)) ||
+			resLower == strings.ToLower(strings.TrimSpace(a.auth.DisplayName)) ||
+			resLower == strings.ToLower(strings.TrimSpace(a.auth.Username)) {
+			if selfName != "" {
+				reactor = selfName
+			}
+		}
+	} else if a.meta != nil {
 		for _, c := range a.meta.Contacts {
 			if strings.EqualFold(c.UserKey, bareJID(ev.FromJID)) || fmt.Sprintf("%d", c.ServerUserID) == reactor {
 				reactor = c.DisplayName
@@ -2965,7 +3002,7 @@ func (a *App) ensureConnectedClient(maxWait time.Duration) (*XMPPClient, error) 
 			return nil, fmt.Errorf("not signed in")
 		}
 	}
-	return nil, fmt.Errorf("reconnecting to server — please try again in a moment")
+	return nil, fmt.Errorf("reconnecting to server Ã¢â‚¬â€ please try again in a moment")
 }
 
 // withXMPPRetry executes an XMPP write/send action with tenacity: waits through an active
@@ -3393,7 +3430,7 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			})
 			a.recordOutgoingWithState(toJID, req.TargetName, wireBody, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck, false)
 			a.TriggerReconnect()
-			return SendResult{OK: true, Detail: "Queued — will send automatically on reconnect", Method: "queued"}, nil
+			return SendResult{OK: true, Detail: "Queued Ã¢â‚¬â€ will send automatically on reconnect", Method: "queued"}, nil
 		}
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
@@ -4113,6 +4150,7 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 	}
 	sent := 0
 	var toSend []string
+	tablesByID := make(map[string]string)
 	a.mu.RLock()
 	for _, id := range msgIDs {
 		id = strings.TrimSpace(id)
@@ -4121,11 +4159,16 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 		}
 		toSend = append(toSend, id)
 	}
+	for _, m := range a.messages {
+		if _, ok := tablesByID[m.MessageID]; !ok {
+			tablesByID[m.MessageID] = strings.TrimSpace(m.Table)
+		}
+	}
 	a.mu.RUnlock()
 
 	acked := make(map[string]bool, len(toSend))
 	for _, id := range toSend {
-		if err := client.SendReadReceipt(toJID, id, isRoom); err == nil {
+		if err := client.SendReadReceipt(toJID, id, tablesByID[id], isRoom); err == nil {
 			acked[id] = true
 			sent++
 		}

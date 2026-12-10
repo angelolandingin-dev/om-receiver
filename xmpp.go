@@ -53,11 +53,12 @@ type XMPPCredentials struct {
 }
 
 type XMPPReactionEvent struct {
-	FromJID   string
-	ChatKey   string
-	MessageID string
-	Emoji     string
-	IsRoom    bool
+	FromJID     string
+	ChatKey     string
+	MessageID   string
+	Emoji       string
+	IsRoom      bool
+	ReactorName string
 }
 
 type XMPPPresenceEvent struct {
@@ -240,6 +241,30 @@ func jidLocalPart(jid string) string {
 		return b[:idx]
 	}
 	return b
+}
+
+// roomSenderName resolves the sender for a room stanza the same way normal
+// message parsing does: resource after '/', then fu, fromname, sender, userid.
+// Bare typing stanzas arrive without a resource, so fu is the only carrier.
+func roomSenderName(rm rawMessage, isRoom bool) string {
+	if !isRoom {
+		return ""
+	}
+	if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
+		if res := strings.TrimSpace(rm.From[idx+1:]); res != "" {
+			return res
+		}
+	}
+	if fu := strings.TrimSpace(rm.FU); fu != "" {
+		return fu
+	}
+	if fn := strings.TrimSpace(rm.FromName); fn != "" {
+		return fn
+	}
+	if sn := strings.TrimSpace(rm.Sender); sn != "" {
+		return sn
+	}
+	return strings.TrimSpace(rm.UserIDAttr)
 }
 
 var groupWireLogMu sync.Mutex
@@ -1180,12 +1205,19 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 		if xe.Reacted != nil && xe.ID != "" {
 			if c.cb.OnReaction != nil {
+			 reactorName := ""
+				if isRoom {
+					if fu := strings.TrimSpace(rm.FU); fu != "" {
+						reactorName = fu
+					}
+				}
 				c.cb.OnReaction(XMPPReactionEvent{
-					FromJID:   rm.From,
-					ChatKey:   bareFrom,
-					MessageID: xe.ID,
-					Emoji:     rm.RM,
-					IsRoom:    isRoom,
+					FromJID:     rm.From,
+					ChatKey:     bareFrom,
+					MessageID:   xe.ID,
+					Emoji:       rm.RM,
+					IsRoom:      isRoom,
+					ReactorName: reactorName,
 				})
 			}
 			if rm.Body == "" {
@@ -1253,12 +1285,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 
 	if rm.Composing != nil && rm.Body == "" {
 		if c.cb.OnTyping != nil {
-			senderNick := ""
-			if isRoom {
-				if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
-					senderNick = strings.TrimSpace(rm.From[idx+1:])
-				}
-			}
+			senderNick := roomSenderName(rm, isRoom)
 			if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
 				c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
 			}
@@ -1267,12 +1294,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 	if (rm.Paused != nil || rm.Active != nil || rm.Inactive != nil || rm.Gone != nil) && rm.Body == "" {
 		if c.cb.OnTyping != nil {
-			senderNick := ""
-			if isRoom {
-				if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
-					senderNick = strings.TrimSpace(rm.From[idx+1:])
-				}
-			}
+			senderNick := roomSenderName(rm, isRoom)
 			c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: false})
 		}
 		return
@@ -1312,14 +1334,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 			(rm.MT == "" || (isRoom && rm.MT == "5")) && rm.Cmd == "" && rm.FileAttr == "" &&
 			bareFrom != "" && !strings.EqualFold(bareFrom, bareJID(c.myJID)) {
 			if c.cb.OnTyping != nil {
-				senderNick := ""
-				if isRoom {
-					if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
-						senderNick = strings.TrimSpace(rm.From[idx+1:])
-					} else if fu := strings.TrimSpace(rm.FU); fu != "" {
-						senderNick = fu
-					}
-				}
+				senderNick := roomSenderName(rm, isRoom)
 				isSelfEcho := false
 				if isRoom {
 					myUID := jidLocalPart(c.myJID)
@@ -1873,7 +1888,7 @@ func (c *XMPPClient) SendAck(toJID, origMsgID, tableName string, isRoom bool) er
 	return c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendReadReceipt(toJID, origMsgID string, isRoom bool) error {
+func (c *XMPPClient) SendReadReceipt(toJID, origMsgID, tableName string, isRoom bool) error {
 	if toJID == "" || origMsgID == "" {
 		return nil
 	}
@@ -1884,12 +1899,13 @@ func (c *XMPPClient) SendReadReceipt(toJID, origMsgID string, isRoom bool) error
 		msgType = "groupchat"
 		extra = ` chatroom='1'`
 	}
-	now := time.Now()
-	dt := now.UTC().Format("2006-01-02 15:04:05")
-	mtable := "M" + now.Format("200601")
+	// Official SendDisplayedReport: mtable is the message's own table, no dt attr.
+	if tableName != "" {
+		extra += fmt.Sprintf(` mtable='%s'`, xmlEscape(tableName))
+	}
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s mtable='%s' dt='%s'><x xmlns='jabber:x:event'><displayed/><id>%s</id></x></message>`,
-		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(mtable), xmlEscape(dt), xmlEscape(origMsgID),
+		`<message to='%s' from='%s' type='%s'%s><x xmlns='jabber:x:event'><displayed/><id>%s</id></x></message>`,
+		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
 }

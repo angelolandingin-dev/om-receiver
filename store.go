@@ -127,6 +127,45 @@ type MetadataCache struct {
 	PhotoKeysByServerID map[int64]string
 }
 
+func (m *MetadataCache) ensureIndexes() {
+	if m == nil {
+		return
+	}
+	if m.UsersByName == nil {
+		m.UsersByName = make(map[string]Contact)
+	}
+	if m.UsersByServerID == nil {
+		m.UsersByServerID = make(map[int64]Contact)
+	}
+	if m.UsersByLocalID == nil {
+		m.UsersByLocalID = make(map[int64]Contact)
+	}
+	if m.RoomsByKey == nil {
+		m.RoomsByKey = make(map[string]Chatroom)
+	}
+	if m.RoomCanonicalKey == nil {
+		m.RoomCanonicalKey = make(map[string]string)
+	}
+	if m.StarredMsgIDs == nil {
+		m.StarredMsgIDs = make(map[string]bool)
+	}
+	if m.PhotoKeysByServerID == nil {
+		m.PhotoKeysByServerID = make(map[int64]string)
+	}
+	for _, c := range m.Contacts {
+		if c.ServerUserID > 0 {
+			if _, ok := m.UsersByServerID[c.ServerUserID]; !ok {
+				m.UsersByServerID[c.ServerUserID] = c
+			}
+		}
+		if dn := strings.TrimSpace(c.DisplayName); dn != "" {
+			if _, ok := m.UsersByName[strings.ToLower(dn)]; !ok {
+				m.UsersByName[strings.ToLower(dn)] = c
+			}
+		}
+	}
+}
+
 func newMetadataCache() *MetadataCache {
 	return &MetadataCache{
 		Contacts:            []Contact{},
