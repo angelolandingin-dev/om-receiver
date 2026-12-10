@@ -1383,6 +1383,14 @@ func (a *App) handleXMPPMessage(msg Message) {
 					cur.FileDescription = msg.FileDescription
 					updated = true
 				}
+				if msg.ImgWidth > 0 && cur.ImgWidth == 0 {
+					cur.ImgWidth = msg.ImgWidth
+					updated = true
+				}
+				if msg.ImgHeight > 0 && cur.ImgHeight == 0 {
+					cur.ImgHeight = msg.ImgHeight
+					updated = true
+				}
 				if msg.IsAcknowledgement && !cur.IsAcknowledgement {
 					cur.IsAcknowledgement = true
 					updated = true
@@ -3892,6 +3900,7 @@ func formatByteSize(n int64) string {
 func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64, msgID string, isRoom bool, selfName string, fileMode string, caption string, needAck bool) {
 	now := time.Now()
 	failed := strings.EqualFold(strings.TrimSpace(fileMode), "failed")
+	imgW, imgH := decodeImageDims(filePath)
 	msg := Message{
 		Table:             "M" + now.Format("200601"),
 		LogID:             nextLiveLogID(),
@@ -3912,6 +3921,8 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 		FileDescription:   strings.TrimSpace(caption),
 		IsAcknowledgement: needAck,
 		MessageID:         msgID,
+		ImgWidth:          imgW,
+		ImgHeight:         imgH,
 		IsServerDelivered: !failed,
 	}
 	if isRoom {
@@ -3923,7 +3934,13 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 	}
 
 	a.mu.Lock()
-	if !isRoom && a.meta != nil {
+	if isRoom {
+		if a.meta != nil && selfName != "" {
+			if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(selfName))]; ok && c.ServerUserID > 0 {
+				msg.UserID = c.ServerUserID
+			}
+		}
+	} else if a.meta != nil {
 		if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok && c.ServerUserID > 0 {
 			msg.UserID = c.ServerUserID
 		} else if id, err := strconv.ParseInt(jidLocalPart(bareJID(toJID)), 10, 64); err == nil && id > 0 {

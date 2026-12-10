@@ -2746,6 +2746,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		toName = jidLocalPart(peerJID)
 	}
 	baseName := filepath.Base(outPath)
+	imgW, imgH := decodeImageDims(outPath)
 	msg := Message{
 		Table:             "M" + now.Format("200601"),
 		LogID:             nextLiveLogID(),
@@ -2768,6 +2769,8 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		FileDescription:   pending.FileDescription,
 		IsAcknowledgement: pending.NeedAck,
 		MessageID:         msgID,
+		ImgWidth:          imgW,
+		ImgHeight:         imgH,
 		ReplyMessageID:    pending.ReplyMessageID,
 	}
 	if pending.IsRoom {
@@ -2778,6 +2781,9 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		msg.ChatKey = rk
 		msg.GroupChatKey = rk
 		msg.ConvoKey = "room:" + rk
+		// Room JID localpart is not a user id; leave UserID 0 here and let
+		// app-side identity resolution fill the sender's server id.
+		msg.UserID = 0
 	}
 	if c.cb.OnMessage != nil {
 		c.cb.OnMessage(msg)

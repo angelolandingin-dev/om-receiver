@@ -336,6 +336,8 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 		{"is_acknowledged", boolToInt(msg.IsAcknowledged)},
 		{"acknowledged_users", msg.AcknowledgedUsers},
 		{"file_description", msg.FileDescription},
+		{"img_width", msg.ImgWidth},
+		{"img_height", msg.ImgHeight},
 		{"is_html", boolToInt(msg.IsHTML)},
 		{"remoteserver_id", 0},
 		{"reacted_users", msg.ReactedUsers},
@@ -506,16 +508,27 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 		if avail["updated_date"] {
 			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "updated_date" = NULL WHERE CAST("updated_date" AS TEXT) != '' AND TRIM(CAST("updated_date" AS TEXT)) = ''`, tbl))
 		}
-		// Backfill user_id = 0 on outgoing (to_name) and incoming (from_name) DM rows -> server_user_id
+		// Backfill user_id for rows left at 0/NULL. DM rows key off the peer
+		// name; chatroom rows key off the actor (incoming: from_name, outgoing
+		// type S: self in from_name). A room row keyed by a room JID localpart
+		// never matches UsersByName, so it stays 0 rather than going wrong.
 		if avail["user_id"] && avail["to_name"] && avail["from_name"] && avail["type"] && len(usersByName) > 0 {
+			isZero := `(user_id IS NULL OR user_id = 0)`
 			for _, pair := range []struct {
 				rowType string
 				nameCol string
+				room    bool
 			}{
-				{"S", "to_name"},
-				{"R", "from_name"},
+				{"S", "to_name", false},
+				{"R", "from_name", false},
+				{"S", "from_name", true},
+				{"R", "from_name", true},
 			} {
-				rows, qErr := db.Query(fmt.Sprintf(`SELECT DISTINCT "%s" FROM "%s" WHERE (user_id IS NULL OR user_id = 0) AND type = ? AND COALESCE(is_chatroom, 0) = 0 AND COALESCE(is_groupchat, 0) = 0 AND "%s" != ''`, pair.nameCol, tbl, pair.nameCol), pair.rowType)
+				roomFilter := `COALESCE(is_chatroom, 0) = 0 AND COALESCE(is_groupchat, 0) = 0`
+				if pair.room {
+					roomFilter = `(COALESCE(is_chatroom, 0) = 1 OR COALESCE(is_groupchat, 0) = 1)`
+				}
+				rows, qErr := db.Query(fmt.Sprintf(`SELECT DISTINCT "%s" FROM "%s" WHERE %s AND type = ? AND %s AND "%s" != ''`, pair.nameCol, tbl, isZero, roomFilter, pair.nameCol), pair.rowType)
 				if qErr == nil {
 					var names []string
 					for rows.Next() {
@@ -527,8 +540,36 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 					_ = rows.Close()
 					for _, n := range names {
 						if uid, ok := usersByName[strings.ToLower(strings.TrimSpace(n))]; ok && uid > 0 {
-							_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET user_id = ? WHERE (user_id IS NULL OR user_id = 0) AND type = ? AND COALESCE(is_chatroom, 0) = 0 AND COALESCE(is_groupchat, 0) = 0 AND "%s" = ?`, tbl, pair.nameCol), uid, pair.rowType, n)
+							_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET user_id = ? WHERE %s AND type = ? AND %s AND "%s" = ?`, tbl, isZero, roomFilter, pair.nameCol), uid, pair.rowType, n)
 						}
+					}
+				}
+			}
+		}
+		// Official Output writes 0,0 img dims when it cannot size an image;
+		// NULL dims make it decode the file itself, which throws on formats
+		// GDI+ cannot read (e.g. AVIF bytes in a .jpg file). Backfill every
+		// NULL row to 0,0, then fill real pixels where the local file decodes.
+		if avail["img_width"] && avail["img_height"] && avail["file_path"] {
+			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET img_width = 0, img_height = 0 WHERE img_width IS NULL OR img_height IS NULL`, tbl))
+			rows, qErr := db.Query(fmt.Sprintf(`SELECT message_id, file_path FROM "%s" WHERE (COALESCE(img_width, 0) = 0 OR COALESCE(img_height, 0) = 0) AND COALESCE(file_path, '') != ''`, tbl))
+			if qErr == nil {
+				type dimRow struct {
+					id   string
+					path string
+				}
+				var pending []dimRow
+				for rows.Next() {
+					var r dimRow
+					if rows.Scan(&r.id, &r.path) == nil {
+						pending = append(pending, r)
+					}
+				}
+				_ = rows.Close()
+				for _, r := range pending {
+					w, h := decodeImageDims(r.path)
+					if w > 0 && h > 0 {
+						_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET img_width = ?, img_height = ? WHERE message_id = ?`, tbl), w, h, r.id)
 					}
 				}
 			}

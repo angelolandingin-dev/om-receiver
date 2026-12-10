@@ -1,16 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/jpeg"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 
+	xdraw "golang.org/x/image/draw"
+	_ "image/gif"
+	_ "image/png"
 	_ "modernc.org/sqlite"
 )
 
@@ -110,6 +118,8 @@ type Message struct {
 	FileDescription   string `json:"fileDescription"`
 	FilesAttached     string `json:"filesAttached"`
 	FilesAttachedPath string `json:"filesAttachedPath"`
+	ImgWidth          int64  `json:"imgWidth"`
+	ImgHeight         int64  `json:"imgHeight"`
 	IsStarred         bool   `json:"isStarred"`
 }
 
@@ -245,8 +255,7 @@ func writeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string,
 	if key == "" || len(data) == 0 {
 		return
 	}
-	// Write directly to Output Messenger's ProgramData\Output Messenger\Profile layout
-	// (Big\<key>.jpg, <key>, Small\<key>), falling back to local Profile dir only if ProgramData is read-only.
+	midJPEG, smallJPEG := resizeProfileVariants(data)
 	for _, base := range omProfileBaseDirs() {
 		smallDir := filepath.Join(base, "Small")
 		bigDir := filepath.Join(base, "Big")
@@ -259,12 +268,133 @@ func writeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string,
 		if err := os.WriteFile(filepath.Join(bigDir, key+".jpg"), data, 0o644); err != nil {
 			continue
 		}
-		_ = os.WriteFile(filepath.Join(base, key), data, 0o644)
-		_ = os.WriteFile(filepath.Join(smallDir, key), data, 0o644)
+		mid := midJPEG
+		if mid == nil {
+			mid = data
+		}
+		_ = os.WriteFile(filepath.Join(base, key), mid, 0o644)
+		small := smallJPEG
+		if small == nil {
+			small = mid
+		}
+		_ = os.WriteFile(filepath.Join(smallDir, key), small, 0o644)
 		break
 	}
 	if serverUserID > 0 && strings.TrimSpace(profileDir) != "" {
 		upsertOMDBUserPhoto(profileDir, serverUserID, key)
+	}
+}
+
+// resizeProfileVariants mirrors official ImageHelper.Resize: fit-inside
+// 200x200 for Profile\<key> and fit-inside 38x38 for Small\<key>, JPEG q90.
+func resizeProfileVariants(data []byte) (mid, small []byte) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil || img == nil {
+		return nil, nil
+	}
+	mid = fitJPEG(img, 200, 200)
+	var src image.Image = img
+	if decoded, _, derr := image.Decode(bytes.NewReader(mid)); derr == nil && decoded != nil {
+		src = decoded
+	}
+	small = fitJPEG(src, 38, 38)
+	return mid, small
+}
+
+func fitSize(w, h, maxW, maxH int) (int, int) {
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	if w <= maxW && h <= maxH {
+		return w, h
+	}
+	scale := math.Min(float64(maxW)/float64(w), float64(maxH)/float64(h))
+	nw := int(math.Round(float64(w) * scale))
+	nh := int(math.Round(float64(h) * scale))
+	if nw < 1 {
+		nw = 1
+	}
+	if nh < 1 {
+		nh = 1
+	}
+	return nw, nh
+}
+
+func fitJPEG(img image.Image, maxW, maxH int) []byte {
+	b := img.Bounds()
+	w, h := fitSize(b.Dx(), b.Dy(), maxW, maxH)
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(dst, dst.Bounds(), image.Black, image.Point{}, draw.Src)
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 90}); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+// decodeImageDims returns pixel size for formats Go can decode (jpeg/png/gif).
+// AVIF and other undecodable image files return 0,0; callers write 0,0 so
+// official Output never tries to decode the file itself.
+func decodeImageDims(path string) (int64, int64) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0
+	}
+	return int64(cfg.Width), int64(cfg.Height)
+}
+
+func decodeImageDimsBytes(data []byte) (int64, int64) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0
+	}
+	return int64(cfg.Width), int64(cfg.Height)
+}
+
+// repairProfileSmallThumbs rewrites Small\<key> files that Outpost previously
+// wrote at full size. Official Output renders Small at intrinsic size with
+// no width/height attributes, so an oversized Small file shows as a giant
+// avatar circle. Regenerates 38px thumbs from Profile\<key> (or Big).
+func repairProfileSmallThumbs() {
+	for _, base := range omProfileBaseDirs() {
+		smallDir := filepath.Join(base, "Small")
+		entries, err := os.ReadDir(smallDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			key := e.Name()
+			smallPath := filepath.Join(smallDir, key)
+			sw, sh := decodeImageDims(smallPath)
+			if sw > 0 && sw <= 38 && sh > 0 && sh <= 38 {
+				continue
+			}
+			srcPath := filepath.Join(base, key)
+			data, err := os.ReadFile(srcPath)
+			if err != nil || len(data) == 0 {
+				data, err = os.ReadFile(filepath.Join(base, "Big", key+".jpg"))
+				if err != nil || len(data) == 0 {
+					continue
+				}
+			}
+			_, small := resizeProfileVariants(data)
+			if len(small) == 0 {
+				continue
+			}
+			_ = os.WriteFile(smallPath, small, 0o644)
+		}
 	}
 }
 
@@ -981,6 +1111,24 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 			m.ConvoKey = "room:" + gk
 			m.ChatKey = gk
 		}
+		// Official OMLog user_id is the sender's server_user_id. Resolve the
+		// actor name (from_name for incoming, self for outgoing type S).
+		if meta != nil && m.UserID <= 0 {
+			actor := m.From
+			if m.IsOutgoing || strings.EqualFold(m.Type, "S") {
+				actor = selfName
+				if actor == "" {
+					actor = m.From
+				}
+			}
+			if actor != "" {
+				if c, ok := meta.UsersByName[strings.ToLower(strings.TrimSpace(actor))]; ok && c.ServerUserID > 0 {
+					m.UserID = c.ServerUserID
+				} else if uid := parseNumericPeerID(actor); uid > 0 {
+					m.UserID = uid
+				}
+			}
+		}
 		if m.From == "" && meta != nil {
 			if c, ok := meta.UsersByServerID[m.UserID]; ok && c.DisplayName != "" {
 				m.From = c.DisplayName
@@ -1164,6 +1312,8 @@ func scanMessagesRaw(rows *sql.Rows, tableName string, starredIDs map[string]boo
 			&m.FileDescription,
 			&m.FilesAttached,
 			&m.FilesAttachedPath,
+			&m.ImgWidth,
+			&m.ImgHeight,
 		)
 		if err != nil {
 			return nil, err
