@@ -1035,6 +1035,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 			}
 		}
 		a.mu.RUnlock()
+		repairProfileSmallThumbs()
 		repairOMLogCompatibility(prof, user, nameMap)
 		// Backlog sync can reinsert rows; repair again after it lands.
 		_ = a.SyncBacklog(3)
