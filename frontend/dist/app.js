@@ -3233,7 +3233,10 @@
             (m) => `
           <div class="member-row">
             <span>${esc(m.displayName || "User #" + m.serverUserId)}</span>
-            <span class="value-tag">${esc(m.role === "O" ? "Owner" : m.role === "M" ? "Member" : (m.role || "Member"))}</span>
+            <span class="member-row-right">
+              <span class="value-tag">${esc(m.role === "O" ? "Owner" : m.role === "M" ? "Member" : (m.role || "Member"))}</span>
+              ${m.role !== "O" ? `<button type="button" class="member-kick-btn" data-kick-uid="${Number(m.serverUserId || 0)}" data-kick-name="${esc(m.displayName || "")}" title="Remove member">✕</button>` : ""}
+            </span>
           </div>`
           )
           .join("");
@@ -3434,7 +3437,8 @@
             <button class="insp-act-btn ${muted ? "active" : ""}" data-insp-act="mute" title="${muted ? "Unmute" : "Mute notifications"}">${muted ? "Muted" : "Mute"}</button>
             <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
             ${cur.isRoom
-              ? `<button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">+ Add</button>
+              ? `<button class="insp-act-btn" data-insp-act="rename-room" title="Rename this group">Rename</button>
+                 <button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">+ Add</button>
                  <button class="insp-act-btn danger" data-insp-act="leave-room" title="Leave group chat">Leave</button>`
               : `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>`}
           </div>
@@ -4563,6 +4567,164 @@
     } catch (err) {
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
     }
+  }
+
+  // ================= RENAME GROUP & @MENTION AUTOCOMPLETE =================
+  let renameGroupRoomKey = "";
+
+  function openRenameGroupModal(cur) {
+    if (!cur || !cur.isRoom) return;
+    renameGroupRoomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
+    const inp = $("renameGroupInput");
+    if (inp) inp.value = cur.title || "";
+    $("renameGroupBackdrop")?.classList.remove("hidden");
+    setTimeout(() => { inp?.focus(); inp?.select(); }, 20);
+  }
+
+  function closeRenameGroupModal() {
+    $("renameGroupBackdrop")?.classList.add("hidden");
+    renameGroupRoomKey = "";
+  }
+
+  async function submitRenameGroup() {
+    const newName = ($("renameGroupInput")?.value || "").trim();
+    if (!renameGroupRoomKey || !newName) return;
+    try {
+      const res = await api().RenameGroupChat(renameGroupRoomKey, newName);
+      closeRenameGroupModal();
+      showToast(res.detail || "Group renamed", "success", 1800);
+      renderHeader();
+      renderSidebar();
+      renderInspector();
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+    }
+  }
+
+  let mentionState = { open: false, items: [], activeIdx: 0, startPos: -1 };
+
+  function closeMentionPopover() {
+    mentionState.open = false;
+    mentionState.items = [];
+    mentionState.activeIdx = 0;
+    mentionState.startPos = -1;
+    $("mentionPopover")?.classList.add("hidden");
+  }
+
+  function getMentionCandidates(query) {
+    const cur = getActiveConversationObj();
+    if (!cur || !cur.isRoom) return [];
+    const q = (query || "").toLowerCase();
+    const myBare = (state.auth?.myJid || "").toLowerCase().split("/")[0];
+    const selfName = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
+    const byName = new Map();
+    for (const c of state.contacts || []) {
+      if (c.displayName) byName.set(c.displayName.toLowerCase(), c);
+    }
+    const list = [];
+    if (!q || "all".includes(q) || "everyone".includes(q)) {
+      list.push({ name: "All", sub: "Notify everyone in this group", isAll: true, avatarUrl: "", status: "" });
+    }
+    const source = (cur.members && cur.members.length)
+      ? cur.members.map((m) => {
+          const c = byName.get((m.displayName || "").toLowerCase()) ||
+            (state.contacts || []).find((x) => x.serverUserId && x.serverUserId === m.serverUserId);
+          return {
+            name: m.displayName || (c && c.displayName) || "",
+            sub: (c && c.groupName) || (m.role === "O" ? "Owner" : "Member"),
+            avatarUrl: (c && c.avatarUrl) || "",
+            status: (c && c.status) || "",
+            userKey: (c && c.userKey) || "",
+          };
+        })
+      : (state.contacts || []).filter((c) => !c.isHidden && c.displayName).map((c) => ({
+          name: c.displayName,
+          sub: c.groupName || normalizeStatusLabel(c.status) || "",
+          avatarUrl: c.avatarUrl || "",
+          status: c.status || "",
+          userKey: c.userKey || "",
+        }));
+    const seen = new Set();
+    for (const it of source) {
+      if (!it.name) continue;
+      const low = it.name.toLowerCase();
+      if (seen.has(low) || (selfName && low === selfName)) continue;
+      if (myBare && it.userKey && it.userKey.toLowerCase().split("/")[0] === myBare) continue;
+      seen.add(low);
+      if (!q || low.includes(q)) list.push(it);
+    }
+    return list.slice(0, 10);
+  }
+
+  function renderMentionPopover() {
+    const pop = $("mentionPopover");
+    if (!pop) return;
+    if (!mentionState.open || !mentionState.items.length) {
+      pop.classList.add("hidden");
+      return;
+    }
+    pop.innerHTML = mentionState.items.map((it, idx) => {
+      const [fg, bg] = hashColor(it.name);
+      const stCls = it.isAll ? "" : statusClass(it.status);
+      return `
+        <button type="button" class="mention-item ${idx === mentionState.activeIdx ? "active" : ""}" data-mention-idx="${idx}">
+          <div class="avatar-wrap small">
+            <div class="avatar" style="color:${fg};background:${bg};">${it.isAll ? "@" : avatarInner(it.name, false, it.avatarUrl)}</div>
+            ${stCls ? `<span class="avatar-presence ${stCls}"></span>` : ""}
+          </div>
+          <div class="mention-item-info">
+            <span class="mention-item-name">@${esc(it.name)}</span>
+            ${it.sub ? `<span class="mention-item-sub">${esc(it.sub)}</span>` : ""}
+          </div>
+        </button>`;
+    }).join("");
+    pop.classList.remove("hidden");
+  }
+
+  function updateMentionFromComposer() {
+    const inp = $("composerInput");
+    const cur = getActiveConversationObj();
+    if (!inp || !cur || !cur.isRoom) {
+      closeMentionPopover();
+      return;
+    }
+    const pos = inp.selectionStart ?? inp.value.length;
+    const before = inp.value.slice(0, pos);
+    const match = before.match(/(?:^|\s)@([^\s@]{0,28})$/);
+    if (!match) {
+      closeMentionPopover();
+      return;
+    }
+    const query = match[1];
+    const items = getMentionCandidates(query);
+    if (!items.length) {
+      closeMentionPopover();
+      return;
+    }
+    mentionState.open = true;
+    mentionState.items = items;
+    mentionState.activeIdx = Math.min(mentionState.activeIdx, items.length - 1);
+    mentionState.startPos = pos - query.length - 1;
+    renderMentionPopover();
+  }
+
+  function applyMentionSelection(idx) {
+    const inp = $("composerInput");
+    const it = mentionState.items[idx];
+    if (!inp || !it || mentionState.startPos < 0) {
+      closeMentionPopover();
+      return;
+    }
+    const pos = inp.selectionStart ?? inp.value.length;
+    const before = inp.value.slice(0, mentionState.startPos);
+    const after = inp.value.slice(pos);
+    const insert = `@${it.name} `;
+    inp.value = before + insert + after;
+    const newPos = before.length + insert.length;
+    inp.setSelectionRange(newPos, newPos);
+    resizeComposerInput(inp);
+    closeMentionPopover();
+    inp.focus();
   }
 
   function openForwardModal(m) {
@@ -5859,6 +6021,8 @@
           $("chatSearchInput").focus();
         } else if (act === "buzz") {
           executeSend("buzz");
+        } else if (act === "rename-room" && cur.isRoom) {
+          openRenameGroupModal(cur);
         } else if (act === "add-member" && cur.isRoom) {
           const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
           const existingIds = (cur.members || []).map((m) => Number(m.serverUserId || m.userId || 0)).filter((x) => x > 0);
@@ -5866,6 +6030,30 @@
         } else if (act === "leave-room" && cur.isRoom) {
           leaveActiveGroupChat(cur);
         }
+        return;
+      }
+      const kickBtn = e.target.closest("[data-kick-uid]");
+      if (kickBtn) {
+        const cur = getActiveConversationObj();
+        if (!cur || !cur.isRoom) return;
+        const uid = Number(kickBtn.dataset.kickUid || 0);
+        const name = kickBtn.dataset.kickName || "";
+        const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
+        openConfirmDialog({
+          title: "Remove Member?",
+          desc: `Remove ${name || "this user"} from "${cur.title}"?`,
+          confirmLabel: "Remove",
+          danger: true,
+        }).then(async (ok) => {
+          if (!ok) return;
+          try {
+            const res = await api().RemoveGroupChatMember(roomKey, uid, name);
+            showToast(res.detail || "Member removed", "success", 1800);
+            renderInspector();
+          } catch (err) {
+            showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+          }
+        });
         return;
       }
       const imgTile = e.target.closest("[data-insp-img]");
@@ -5944,6 +6132,30 @@
       };
     }
     if ($("confirmGroupModalBtn")) $("confirmGroupModalBtn").onclick = submitGroupChatModal;
+    if ($("closeRenameGroupBtn")) $("closeRenameGroupBtn").onclick = closeRenameGroupModal;
+    if ($("cancelRenameGroupBtn")) $("cancelRenameGroupBtn").onclick = closeRenameGroupModal;
+    if ($("renameGroupBackdrop")) {
+      $("renameGroupBackdrop").onclick = (e) => {
+        if (e.target === $("renameGroupBackdrop")) closeRenameGroupModal();
+      };
+    }
+    if ($("confirmRenameGroupBtn")) $("confirmRenameGroupBtn").onclick = submitRenameGroup;
+    if ($("renameGroupInput")) {
+      $("renameGroupInput").onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitRenameGroup();
+        }
+      };
+    }
+    if ($("mentionPopover")) {
+      $("mentionPopover").onmousedown = (e) => {
+        const item = e.target.closest("[data-mention-idx]");
+        if (!item) return;
+        e.preventDefault();
+        applyMentionSelection(Number(item.dataset.mentionIdx));
+      };
+    }
 
     $("onlineOnlyBtn").onclick = () => {
       state.onlineOnly = !state.onlineOnly;
@@ -6659,6 +6871,7 @@
     $("composerInput").addEventListener("input", () => {
       const el = $("composerInput");
       resizeComposerInput(el);
+      updateMentionFromComposer();
       if (el.value.trim()) {
         sendTypingState(true);
         clearTimeout(state.typingSentTimer);
@@ -6674,6 +6887,30 @@
     });
 
     $("composerInput").addEventListener("keydown", (e) => {
+      if (mentionState.open && mentionState.items.length) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          mentionState.activeIdx = (mentionState.activeIdx + 1) % mentionState.items.length;
+          renderMentionPopover();
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          mentionState.activeIdx = (mentionState.activeIdx - 1 + mentionState.items.length) % mentionState.items.length;
+          renderMentionPopover();
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          applyMentionSelection(mentionState.activeIdx);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeMentionPopover();
+          return;
+        }
+      }
       const enterSends = state.config.enterToSend !== false;
       if (e.key === "ArrowUp" && !$("composerInput").value && !state.editTarget && state.activeConvo) {
         const lastMine = [...state.messages].reverse().find((m) =>
@@ -7170,6 +7407,8 @@
         if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
         if (!$("forwardBackdrop").classList.contains("hidden")) closeForwardModal();
         if (!$("groupChatBackdrop").classList.contains("hidden")) closeGroupChatModal();
+        if (!$("renameGroupBackdrop").classList.contains("hidden")) closeRenameGroupModal();
+        closeMentionPopover();
         if (!$("jumpDateBackdrop").classList.contains("hidden")) closeJumpDateModal();
         if (!$("confirmBackdrop").classList.contains("hidden")) resolveConfirmDialog(false);
         if (!$("profileCardPopover").classList.contains("hidden")) closeProfileCard();

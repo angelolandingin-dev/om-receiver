@@ -280,6 +280,7 @@
         </div>
 
         <div class="popover hidden" id="presetPopover"></div>
+        <div class="popover mention-popover hidden" id="mentionPopover"></div>
 
         <div class="composer-box" id="composerBox">
           <div class="composer-tools">
@@ -1172,6 +1173,26 @@
           <button class="btn-ghost" id="cancelGroupModalBtn">Cancel</button>
           <button class="btn-primary" id="confirmGroupModalBtn" disabled>Create Group</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename Group Chat Modal -->
+  <div class="modal-backdrop hidden" id="renameGroupBackdrop">
+    <div class="modal jump-date-modal">
+      <div class="modal-head">
+        <div>
+          <h2>Rename Group</h2>
+          <p>Update the display name for this group chat</p>
+        </div>
+        <button class="icon-btn" id="closeRenameGroupBtn">✕</button>
+      </div>
+      <div class="modal-body jump-date-body">
+        <input type="text" id="renameGroupInput" class="jump-date-input" placeholder="Enter group name…" maxlength="80" autocomplete="off" />
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="cancelRenameGroupBtn">Cancel</button>
+        <button class="btn-primary" id="confirmRenameGroupBtn">Save Name</button>
       </div>
     </div>
   </div>

@@ -149,13 +149,17 @@ func (a *App) joinKnownRooms(client *XMPPClient) {
 	if domain == "" {
 		domain = "a"
 	}
+	confHost := strings.TrimSpace(a.auth.Host)
+	if confHost == "" {
+		confHost = domain
+	}
 	addRoom := func(raw string) {
 		rk := bareJID(strings.TrimPrefix(strings.TrimSpace(raw), "room:"))
 		if rk == "" {
 			return
 		}
 		if !strings.Contains(rk, "@") {
-			rk = rk + "@conference." + domain
+			rk = rk + "@conference." + confHost
 		}
 		low := strings.ToLower(rk)
 		if !seen[low] {
@@ -1882,7 +1886,15 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 		return CreateGroupResult{OK: false, Detail: "Select at least one other person"}, fmt.Errorf("no other members selected")
 	}
 
-	roomKey := fmt.Sprintf("%s_%s@conference.%s", myUIDStr, time.Now().Format("20060102150405"), domain)
+	// Match Output Messenger's Modcommon.CreateRoomKey: "{serverDomain}_{yyyyMMddHHmmss}@conference.{serverHost}"
+	// Verified from OM_ChatRoom: e.g. "a_20260916082107@conference.100.110.197.61"
+	a.mu.RLock()
+	confHost := strings.TrimSpace(a.auth.Host)
+	a.mu.RUnlock()
+	if confHost == "" {
+		confHost = domain
+	}
+	roomKey := fmt.Sprintf("%s_%s@conference.%s", domain, time.Now().Format("20060102150405"), confHost)
 	roomName := strings.TrimSpace(req.Name)
 	if roomName == "" {
 		if len(nameParts) <= 3 {
@@ -1893,7 +1905,7 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 	}
 
 	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-		return client.CreateGroupChat(roomKey, myUIDStr, memberIDStrs, targets)
+		return client.CreateGroupChat(roomKey, roomName, myUIDStr, memberIDStrs, targets)
 	}); err != nil {
 		return CreateGroupResult{OK: false, Detail: err.Error()}, err
 	}
@@ -1991,6 +2003,8 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 	a.mu.Lock()
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	var roomNameForForm string
+	var ownersForm, adminsForm, membersForm []string
 	if a.meta != nil {
 		for i := range a.meta.Chatrooms {
 			r := &a.meta.Chatrooms[i]
@@ -2003,6 +2017,21 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 					if !existing[am.ServerUserID] {
 						r.Members = append(r.Members, am)
 						existing[am.ServerUserID] = true
+					}
+				}
+				roomNameForForm = r.Name
+				for _, m := range r.Members {
+					jid := fmt.Sprintf("%d@%s", m.ServerUserID, domain)
+					if c, ok := a.meta.UsersByServerID[m.ServerUserID]; ok && bareJID(c.UserKey) != "" {
+						jid = bareJID(c.UserKey)
+					}
+					switch strings.ToUpper(m.Role) {
+					case "O":
+						ownersForm = append(ownersForm, jid)
+					case "A":
+						adminsForm = append(adminsForm, jid)
+					default:
+						membersForm = append(membersForm, jid)
 					}
 				}
 				if r.Key != "" {
@@ -2019,6 +2048,12 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 	}
 	a.mu.Unlock()
 
+	if len(ownersForm) > 0 || len(membersForm) > 0 {
+		_ = a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
+			return client.SendChatRoomForm(rk, roomNameForForm, ownersForm, adminsForm, membersForm)
+		})
+	}
+
 	if a.ctx != nil && len(roomsCopy) > 0 {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
@@ -2026,6 +2061,141 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 		})
 	}
 	return SendResult{OK: true, Detail: fmt.Sprintf("Invited %d member(s)", len(targets)), Method: "xmpp"}, nil
+}
+
+func (a *App) RenameGroupChat(roomKey, newName string) (SendResult, error) {
+	rk := a.resolveTargetJID("", roomKey, true)
+	cleanName := strings.TrimSpace(newName)
+	if rk == "" {
+		return SendResult{OK: false, Detail: "Invalid group chat key"}, fmt.Errorf("invalid room key")
+	}
+	if cleanName == "" {
+		return SendResult{OK: false, Detail: "Group name cannot be empty"}, fmt.Errorf("empty group name")
+	}
+	a.mu.Lock()
+	domain := jidDomain(a.auth.MyJID)
+	if domain == "" {
+		domain = "a"
+	}
+	myBare := bareJID(a.auth.MyJID)
+	var owners, admins, members []string
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	found := false
+	if a.meta != nil {
+		for i := range a.meta.Chatrooms {
+			r := &a.meta.Chatrooms[i]
+			if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+				r.Name = cleanName
+				found = true
+				for _, m := range r.Members {
+					jid := fmt.Sprintf("%d@%s", m.ServerUserID, domain)
+					if c, ok := a.meta.UsersByServerID[m.ServerUserID]; ok && bareJID(c.UserKey) != "" {
+						jid = bareJID(c.UserKey)
+					}
+					switch strings.ToUpper(m.Role) {
+					case "O":
+						owners = append(owners, jid)
+					case "A":
+						admins = append(admins, jid)
+					default:
+						members = append(members, jid)
+					}
+				}
+				if r.Key != "" {
+					a.meta.RoomsByKey[r.Key] = *r
+				}
+				if r.NewKey != "" {
+					a.meta.RoomsByKey[r.NewKey] = *r
+				}
+				break
+			}
+		}
+		if !found {
+			nr := Chatroom{Key: rk, NewKey: rk, Name: cleanName, IsActive: true}
+			a.meta.Chatrooms = append(a.meta.Chatrooms, nr)
+			a.meta.RoomsByKey[rk] = nr
+			a.meta.RoomCanonicalKey[rk] = rk
+		}
+		contactsCopy = append([]Contact{}, a.meta.Contacts...)
+		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+	}
+	a.mu.Unlock()
+	if len(owners) == 0 && myBare != "" {
+		owners = []string{myBare}
+	}
+	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+		return client.SendChatRoomForm(rk, cleanName, owners, admins, members)
+	}); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	if a.ctx != nil && len(roomsCopy) > 0 {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+	return SendResult{OK: true, Detail: "Group renamed to " + cleanName, Method: "xmpp"}, nil
+}
+
+func (a *App) RemoveGroupChatMember(roomKey string, serverUserID int64, displayName string) (SendResult, error) {
+	rk := a.resolveTargetJID("", roomKey, true)
+	if rk == "" {
+		return SendResult{OK: false, Detail: "Invalid group chat key"}, fmt.Errorf("invalid room key")
+	}
+	nick := strings.TrimSpace(displayName)
+	if nick == "" && serverUserID > 0 {
+		a.mu.RLock()
+		if a.meta != nil {
+			if c, ok := a.meta.UsersByServerID[serverUserID]; ok {
+				nick = c.DisplayName
+			}
+		}
+		a.mu.RUnlock()
+	}
+	if nick == "" {
+		return SendResult{OK: false, Detail: "Missing member name"}, fmt.Errorf("missing member name")
+	}
+	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+		return client.RemoveGroupChatMember(rk, nick)
+	}); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	a.mu.Lock()
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if a.meta != nil {
+		for i := range a.meta.Chatrooms {
+			r := &a.meta.Chatrooms[i]
+			if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+				filtered := r.Members[:0]
+				for _, m := range r.Members {
+					if (serverUserID > 0 && m.ServerUserID == serverUserID) || strings.EqualFold(m.DisplayName, nick) {
+						continue
+					}
+					filtered = append(filtered, m)
+				}
+				r.Members = filtered
+				if r.Key != "" {
+					a.meta.RoomsByKey[r.Key] = *r
+				}
+				if r.NewKey != "" {
+					a.meta.RoomsByKey[r.NewKey] = *r
+				}
+				break
+			}
+		}
+		contactsCopy = append([]Contact{}, a.meta.Contacts...)
+		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+	}
+	a.mu.Unlock()
+	if a.ctx != nil && len(roomsCopy) > 0 {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+	return SendResult{OK: true, Detail: "Removed " + nick, Method: "xmpp"}, nil
 }
 
 func (a *App) LeaveGroupChat(roomKey string) (SendResult, error) {
@@ -2479,12 +2649,16 @@ func (a *App) resolveTargetJID(targetName, targetKey string, isRoom bool) string
 	if domain == "" {
 		domain = "a"
 	}
+	confHost := strings.TrimSpace(a.auth.Host)
+	if confHost == "" {
+		confHost = domain
+	}
 
 	if isRoom {
 		k = strings.TrimPrefix(k, "room:")
 		if k != "" {
 			if !strings.Contains(k, "@") {
-				return k + "@conference." + domain
+				return k + "@conference." + confHost
 			}
 			return bareJID(k)
 		}
@@ -2496,13 +2670,13 @@ func (a *App) resolveTargetJID(targetName, targetKey string, isRoom bool) string
 					strings.EqualFold(strings.TrimSpace(r.NewKey), want) {
 					if rk := strings.TrimSpace(r.Key); rk != "" {
 						if !strings.Contains(rk, "@") {
-							return rk + "@conference." + domain
+							return rk + "@conference." + confHost
 						}
 						return bareJID(rk)
 					}
 					if rk := strings.TrimSpace(r.NewKey); rk != "" {
 						if !strings.Contains(rk, "@") {
-							return rk + "@conference." + domain
+							return rk + "@conference." + confHost
 						}
 						return bareJID(rk)
 					}
@@ -2837,8 +3011,12 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 
 	msgID := generateMessageID()
+	atNotifyIDs := ""
+	if isRoom && strings.Contains(req.Message, "@") {
+		atNotifyIDs = a.extractAtMentionIDs(toJID, req.Message)
+	}
 	err := a.withXMPPRetry(4*time.Second, func(client *XMPPClient) error {
-		_, sendErr := client.SendChatWithID(msgID, toJID, req.Message, req.ReplyToID, isRoom, req.NeedAck)
+		_, sendErr := client.SendChatWithMeta(msgID, toJID, req.Message, req.ReplyToID, isRoom, req.NeedAck, req.TargetName, atNotifyIDs)
 		return sendErr
 	})
 	if err != nil {
@@ -2862,6 +3040,45 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 	a.recordOutgoing(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck)
 	return SendResult{OK: true, Detail: "Sent", Method: "xmpp"}, nil
+}
+
+func (a *App) extractAtMentionIDs(roomJID, body string) string {
+	lowBody := strings.ToLower(body)
+	if !strings.Contains(lowBody, "@") {
+		return ""
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.meta == nil {
+		return ""
+	}
+	mentionAll := strings.Contains(lowBody, "@all") || strings.Contains(lowBody, "@everyone")
+	seen := make(map[int64]bool)
+	var ids []string
+	addID := func(uid int64) {
+		if uid > 0 && !seen[uid] {
+			seen[uid] = true
+			ids = append(ids, strconv.FormatInt(uid, 10))
+		}
+	}
+	// Check room members first (for @All or @DisplayName)
+	for _, r := range a.meta.Chatrooms {
+		if strings.EqualFold(bareJID(r.Key), bareJID(roomJID)) || strings.EqualFold(bareJID(r.NewKey), bareJID(roomJID)) {
+			for _, m := range r.Members {
+				if mentionAll || (m.DisplayName != "" && strings.Contains(lowBody, "@"+strings.ToLower(m.DisplayName))) {
+					addID(m.ServerUserID)
+				}
+			}
+			break
+		}
+	}
+	// Also match any contact by @DisplayName
+	for _, c := range a.meta.Contacts {
+		if c.ServerUserID > 0 && c.DisplayName != "" && strings.Contains(lowBody, "@"+strings.ToLower(c.DisplayName)) {
+			addID(c.ServerUserID)
+		}
+	}
+	return strings.Join(ids, ",")
 }
 
 func presenceArgsForStatus(statusText string) (presType, show string) {

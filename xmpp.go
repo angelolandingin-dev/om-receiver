@@ -1343,8 +1343,46 @@ type GroupInviteTarget struct {
 	DisplayName string
 }
 
-// CreateGroupChat mirrors Output Messenger's CreateGroupChatByDragDrop + EnterRoom + SendGroupChatUsersToServer (cmd='80') + InviteUser.
-func (c *XMPPClient) CreateGroupChat(roomJID, ownerID string, memberUserIDs []string, targets []GroupInviteTarget) error {
+// SendChatRoomForm mirrors Output Messenger's ChatRoom.SendChatRoomForm (XEP-0045 muc#owner roomconfig IQ).
+// Used for both creating a named group/chatroom and renaming/updating membership on the server.
+func (c *XMPPClient) SendChatRoomForm(roomJID, roomName string, owners, admins, members []string) error {
+	bare := bareJID(strings.TrimSpace(roomJID))
+	if bare == "" {
+		return errors.New("missing room JID")
+	}
+	id := "rc_" + generateHexID(6)
+	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	buildField := func(varName string, vals []string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "<field var='%s'>", xmlEscape(varName))
+		for _, v := range vals {
+			v = strings.TrimSpace(v)
+			if v != "" {
+				fmt.Fprintf(&b, "<value>%s</value>", xmlEscape(v))
+			}
+		}
+		b.WriteString("</field>")
+		return b.String()
+	}
+	stanza := fmt.Sprintf(
+		`<iq id='%s' from='%s' to='%s' type='set' dt='%s'>`+
+			`<query xmlns='http://jabber.org/protocol/muc#owner'>`+
+			`<x xmlns='jabber:x:data' type='submit'>`+
+			`<field var='FORM_TYPE'><value>http://jabber.org/protocol/muc#roomconfig</value></field>`+
+			`<field var='muc#roomconfig_roomname'><value>%s</value></field>`+
+			`%s%s%s`+
+			`</x></query></iq>`,
+		xmlEscape(id), xmlEscape(c.myJID), xmlEscape(bare), xmlEscape(dt),
+		xmlEscape(strings.TrimSpace(roomName)),
+		buildField("muc#roomconfig_roomowners", owners),
+		buildField("muc#roomconfig_roomadmins", admins),
+		buildField("muc#roomconfig_roommembers", members),
+	)
+	return c.sendRaw(stanza)
+}
+
+// CreateGroupChat mirrors Output Messenger's CreateRoomKey + EnterRoom + SendChatRoomForm + SendGroupChatUsersToServer (cmd='80') + InviteUser.
+func (c *XMPPClient) CreateGroupChat(roomJID, roomName, ownerID string, memberUserIDs []string, targets []GroupInviteTarget) error {
 	bare := bareJID(strings.TrimSpace(roomJID))
 	if bare == "" {
 		return errors.New("missing room JID")
@@ -1370,9 +1408,18 @@ func (c *XMPPClient) CreateGroupChat(roomJID, ownerID string, memberUserIDs []st
 	}
 	c.joinedRooms[strings.ToLower(bare)] = true
 	c.roomsMu.Unlock()
-	time.Sleep(120 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 
-	// 2. Register groupchat member list on server (cmd='80', semicolon-separated server user IDs)
+	// 2. Submit XEP-0045 muc#owner roomconfig form so Output Messenger Server registers the room name & members
+	memberJIDs := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if j := bareJID(strings.TrimSpace(t.JID)); j != "" && !strings.EqualFold(j, bareJID(c.myJID)) {
+			memberJIDs = append(memberJIDs, j)
+		}
+	}
+	_ = c.SendChatRoomForm(bare, roomName, []string{bareJID(c.myJID)}, nil, memberJIDs)
+
+	// 3. Register groupchat member list on server (cmd='80', semicolon-separated server user IDs)
 	if len(memberUserIDs) > 0 {
 		usersBody := strings.Join(memberUserIDs, ";")
 		regStanza := fmt.Sprintf(
@@ -1384,7 +1431,7 @@ func (c *XMPPClient) CreateGroupChat(roomJID, ownerID string, memberUserIDs []st
 		}
 	}
 
-	// 3. Send XEP-0045 MUC <invite> to each member
+	// 4. Send XEP-0045 MUC <invite> to each member
 	for _, t := range targets {
 		toBare := bareJID(strings.TrimSpace(t.JID))
 		if toBare == "" || strings.EqualFold(toBare, bareJID(c.myJID)) {
@@ -1397,6 +1444,24 @@ func (c *XMPPClient) CreateGroupChat(roomJID, ownerID string, memberUserIDs []st
 		_ = c.sendRaw(invStanza)
 	}
 	return nil
+}
+
+// RemoveGroupChatMember mirrors Output Messenger's Actions.RemoveUserChat (XEP-0045 muc#admin role='none' kick).
+func (c *XMPPClient) RemoveGroupChatMember(roomJID, memberNick string) error {
+	bare := bareJID(strings.TrimSpace(roomJID))
+	if bare == "" {
+		return errors.New("missing room JID")
+	}
+	nick := strings.TrimSpace(c.selfName)
+	if nick == "" {
+		nick = jidLocalPart(c.myJID)
+	}
+	id := "rm_" + generateHexID(6)
+	stanza := fmt.Sprintf(
+		`<iq id='%s' type='set' from='%s/%s' to='%s'><query xmlns='http://jabber.org/protocol/muc#admin'><item nick='%s' role='none'><reason>Removed</reason></item></query></iq>`,
+		xmlEscape(id), xmlEscape(bare), xmlEscape(nick), xmlEscape(bare), xmlEscape(strings.TrimSpace(memberNick)),
+	)
+	return c.sendRaw(stanza)
 }
 
 // InviteGroupChatMembers mirrors Output Messenger's SendInviteGroupChatUsersToServer (cmd='113') + ExtendsGroupChat.InviteUser.
@@ -1456,10 +1521,14 @@ func (c *XMPPClient) LeaveGroupChat(roomJID string) error {
 }
 
 func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
-	return c.SendChatWithID(generateMessageID(), toJID, body, replyMsgID, isRoom, needAck)
+	return c.SendChatWithMeta(generateMessageID(), toJID, body, replyMsgID, isRoom, needAck, "", "")
 }
 
 func (c *XMPPClient) SendChatWithID(msgID, toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
+	return c.SendChatWithMeta(msgID, toJID, body, replyMsgID, isRoom, needAck, "", "")
+}
+
+func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isRoom, needAck bool, roomName, atNotifyIDs string) (string, error) {
 	if strings.TrimSpace(msgID) == "" {
 		msgID = generateMessageID()
 	}
@@ -1469,6 +1538,12 @@ func (c *XMPPClient) SendChatWithID(msgID, toJID, body, replyMsgID string, isRoo
 		_ = c.EnsureJoinedRoom(toJID)
 		msgType = "groupchat"
 		extra += ` chatroom='1'`
+		if strings.TrimSpace(roomName) != "" {
+			extra += fmt.Sprintf(` croomname='%s'`, xmlEscape(strings.TrimSpace(roomName)))
+		}
+		if strings.TrimSpace(atNotifyIDs) != "" {
+			extra += fmt.Sprintf(` atnotification='%s'`, xmlEscape(strings.TrimSpace(atNotifyIDs)))
+		}
 	}
 	if replyMsgID != "" {
 		extra += fmt.Sprintf(` reply_message_id='%s'`, xmlEscape(replyMsgID))
