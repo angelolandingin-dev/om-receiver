@@ -1839,9 +1839,10 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 		seen[myUID] = true
 		memberIDStrs = append(memberIDStrs, myUIDStr)
 		members = append(members, ChatroomMember{
-			UserID:      myUID,
-			UserKey:     myBare,
-			DisplayName: selfName,
+			ServerUserID: myUID,
+			DisplayName:  selfName,
+			Role:         "O",
+			IsActive:     true,
 		})
 	}
 	for _, uid := range req.MemberIDs {
@@ -1853,7 +1854,6 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 		memberIDStrs = append(memberIDStrs, uidStr)
 		uKey := fmt.Sprintf("%d@%s", uid, domain)
 		dName := uidStr
-		grp := ""
 		if a.meta != nil {
 			if c, ok := a.meta.UsersByServerID[uid]; ok {
 				if uk := bareJID(strings.TrimSpace(c.UserKey)); uk != "" {
@@ -1862,14 +1862,13 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 				if c.DisplayName != "" {
 					dName = c.DisplayName
 				}
-				grp = c.GroupName
 			}
 		}
 		members = append(members, ChatroomMember{
-			UserID:      uid,
-			UserKey:     uKey,
-			DisplayName: dName,
-			GroupName:   grp,
+			ServerUserID: uid,
+			DisplayName:  dName,
+			Role:         "M",
+			IsActive:     true,
 		})
 		targets = append(targets, GroupInviteTarget{
 			JID:         uKey,
@@ -1961,7 +1960,6 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 		idStrs = append(idStrs, uidStr)
 		uKey := fmt.Sprintf("%d@%s", uid, domain)
 		dName := uidStr
-		grp := ""
 		if a.meta != nil {
 			if c, ok := a.meta.UsersByServerID[uid]; ok {
 				if uk := bareJID(strings.TrimSpace(c.UserKey)); uk != "" {
@@ -1970,15 +1968,14 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 				if c.DisplayName != "" {
 					dName = c.DisplayName
 				}
-				grp = c.GroupName
 			}
 		}
 		targets = append(targets, GroupInviteTarget{JID: uKey, DisplayName: dName})
 		addedMembers = append(addedMembers, ChatroomMember{
-			UserID:      uid,
-			UserKey:     uKey,
-			DisplayName: dName,
-			GroupName:   grp,
+			ServerUserID: uid,
+			DisplayName:  dName,
+			Role:         "M",
+			IsActive:     true,
 		})
 	}
 	a.mu.RUnlock()
@@ -2000,12 +1997,12 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 			if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
 				existing := make(map[int64]bool, len(r.Members))
 				for _, m := range r.Members {
-					existing[m.UserID] = true
+					existing[m.ServerUserID] = true
 				}
 				for _, am := range addedMembers {
-					if !existing[am.UserID] {
+					if !existing[am.ServerUserID] {
 						r.Members = append(r.Members, am)
-						existing[am.UserID] = true
+						existing[am.ServerUserID] = true
 					}
 				}
 				if r.Key != "" {
