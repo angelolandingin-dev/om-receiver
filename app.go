@@ -1180,6 +1180,16 @@ func (a *App) handleXMPPRoster(items []Contact) {
 		if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
 			(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
 			foundSelf = true
+			if dn := strings.TrimSpace(c.DisplayName); dn != "" {
+				selfName = dn
+				if !strings.EqualFold(a.status.SelfName, dn) {
+					a.status.SelfName = dn
+					statusChanged = true
+				}
+				if !strings.EqualFold(a.auth.DisplayName, dn) {
+					a.auth.DisplayName = dn
+				}
+			}
 			if strings.TrimSpace(a.status.PersonalMessage) == "" {
 				if pm := strings.TrimSpace(c.PersonalMessage); pm != "" {
 					a.status.PersonalMessage = pm
@@ -1278,8 +1288,27 @@ func resolveRoomSender(meta *MetadataCache, raw string) (int64, string) {
 	return 0, s
 }
 
+func isLeftRoomKey(leftRooms []string, roomKey string) bool {
+	rk := strings.ToLower(bareJID(strings.TrimSpace(roomKey)))
+	if rk == "" {
+		return false
+	}
+	pref := "room:" + rk
+	for _, lr := range leftRooms {
+		low := strings.ToLower(strings.TrimSpace(lr))
+		if low == rk || low == pref {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) handleXMPPMessage(msg Message) {
 	a.mu.Lock()
+	if msg.IsChatroom && isLeftRoomKey(a.config.LeftRooms, msg.ChatKey) {
+		a.mu.Unlock()
+		return
+	}
 	if a.meta != nil {
 		if !msg.IsChatroom {
 			if c, ok := a.meta.UsersByServerID[msg.UserID]; ok && c.DisplayName != "" {
@@ -1893,6 +1922,24 @@ func (a *App) handleXMPPRoomInvite(ev XMPPRoomInviteEvent) {
 		return
 	}
 	a.mu.Lock()
+	// Re-invited to a previously left room: clear from LeftRooms so it becomes active again
+	leftKey := "room:" + strings.ToLower(rk)
+	if len(a.config.LeftRooms) > 0 {
+		kept := make([]string, 0, len(a.config.LeftRooms))
+		removedLeft := false
+		for _, lr := range a.config.LeftRooms {
+			if strings.EqualFold(lr, leftKey) || strings.EqualFold(lr, rk) {
+				removedLeft = true
+				continue
+			}
+			kept = append(kept, lr)
+		}
+		if removedLeft {
+			a.config.LeftRooms = kept
+			cfgCopy := a.config
+			go func(c AppConfig) { _ = saveConfigFile(c) }(cfgCopy)
+		}
+	}
 	if a.meta == nil {
 		a.meta = newMetadataCache()
 	}
@@ -2674,16 +2721,20 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 
 func (a *App) handleXMPPTyping(ev XMPPTypingEvent) {
 	senderName := strings.TrimSpace(ev.SenderName)
-	if ev.IsRoom && senderName != "" {
+	if ev.IsRoom {
 		a.mu.RLock()
-		if a.meta != nil {
+		if isLeftRoomKey(a.config.LeftRooms, ev.FromJID) {
+			a.mu.RUnlock()
+			return
+		}
+		if senderName != "" && a.meta != nil {
 			if _, resolved := resolveRoomSender(a.meta, senderName); resolved != "" {
 				senderName = resolved
 			}
 		}
 		selfName := strings.TrimSpace(a.status.SelfName)
 		a.mu.RUnlock()
-		if selfName != "" && strings.EqualFold(senderName, selfName) {
+		if senderName != "" && selfName != "" && strings.EqualFold(senderName, selfName) {
 			return
 		}
 	}

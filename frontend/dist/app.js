@@ -4597,7 +4597,8 @@
       if (!Array.isArray(state.config.leftRooms)) state.config.leftRooms = [];
       if (!state.config.leftRooms.includes(cur.key)) state.config.leftRooms.push(cur.key);
       closeRecentTab(cur.key);
-      state.activeConvo = "";
+      const nextConvos = buildConversations();
+      state.activeConvo = nextConvos.length ? nextConvos[0].key : "";
       renderSidebar();
       renderTimeline(false);
       renderInspector();
@@ -4629,7 +4630,8 @@
       if (!Array.isArray(state.config.leftRooms)) state.config.leftRooms = [];
       if (!state.config.leftRooms.includes(cur.key)) state.config.leftRooms.push(cur.key);
       closeRecentTab(cur.key);
-      state.activeConvo = "";
+      const nextConvos = buildConversations();
+      state.activeConvo = nextConvos.length ? nextConvos[0].key : "";
       renderSidebar();
       renderTimeline(false);
       renderInspector();

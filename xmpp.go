@@ -241,7 +241,61 @@ func jidLocalPart(jid string) string {
 	return b
 }
 
+var groupWireLogMu sync.Mutex
+
+func logGroupWireAttrs(dir, tag string, attrs []xml.Attr) {
+	hasConf := false
+	for _, a := range attrs {
+		if strings.Contains(strings.ToLower(a.Value), "@conference.") {
+			hasConf = true
+			break
+		}
+	}
+	if !hasConf {
+		return
+	}
+	var b strings.Builder
+	b.WriteString(dir)
+	b.WriteString(" <")
+	b.WriteString(tag)
+	for _, a := range attrs {
+		b.WriteByte(' ')
+		b.WriteString(a.Name.Local)
+		b.WriteString("='")
+		b.WriteString(a.Value)
+		b.WriteByte('\'')
+	}
+	b.WriteByte('>')
+	logGroupWireLine(b.String())
+}
+
+func logGroupWireLine(line string) {
+	groupWireLogMu.Lock()
+	defer groupWireLogMu.Unlock()
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		return
+	}
+	dir := filepath.Join(base, "om-receiver")
+	_ = os.MkdirAll(dir, 0o755)
+	p := filepath.Join(dir, "group_wire.log")
+	if fi, err := os.Stat(p); err == nil && fi.Size() > 64*1024 {
+		_ = os.Remove(p)
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), line)
+}
+
 func (c *XMPPClient) sendRaw(s string) error {
+	if strings.Contains(strings.ToLower(s), "@conference.") {
+		if end := strings.IndexByte(s, '>'); end > 0 {
+			logGroupWireLine("TX " + s[:end+1])
+		}
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.conn == nil {
@@ -679,11 +733,13 @@ func (c *XMPPClient) readLoop() {
 				c.handleIQ(iq)
 			}
 		case "message":
+			logGroupWireAttrs("RX", se.Name.Local, se.Attr)
 			var m rawMessage
 			if err := dec.DecodeElement(&m, &se); err == nil {
 				c.handleMessage(m)
 			}
 		case "presence":
+			logGroupWireAttrs("RX", se.Name.Local, se.Attr)
 			var p rawPresence
 			if err := dec.DecodeElement(&p, &se); err == nil {
 				c.handlePresence(p)
@@ -1422,8 +1478,8 @@ func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
 	c.roomsMu.Unlock()
 
 	stanza := fmt.Sprintf(
-		`<presence to='%s/%s' from='%s' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
-		xmlEscape(bare), xmlEscape(nick), xmlEscape(c.myJID),
+		`<presence to='%s/%s' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
+		xmlEscape(bare), xmlEscape(nick),
 	)
 	if err := c.sendRaw(stanza); err != nil {
 		c.roomsMu.Lock()
@@ -1492,10 +1548,10 @@ func (c *XMPPClient) CreateGroupChat(roomJID, roomName, ownerID string, memberUs
 	if nick == "" {
 		nick = "User"
 	}
-	// 1. Enter room as owner
+	// 1. Enter room as owner (matching Output Messenger's ExtendsGroupChat.EnterRoom — no from attr)
 	joinStanza := fmt.Sprintf(
-		`<presence to='%s/%s' from='%s' owner='1' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
-		xmlEscape(bare), xmlEscape(nick), xmlEscape(c.myJID),
+		`<presence to='%s/%s' owner='1' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
+		xmlEscape(bare), xmlEscape(nick),
 	)
 	if err := c.sendRaw(joinStanza); err != nil {
 		return err
@@ -1595,22 +1651,15 @@ func (c *XMPPClient) InviteGroupChatMembers(roomJID string, memberUserIDs []stri
 	return nil
 }
 
-// LeaveGroupChat mirrors Output Messenger's ExtendsGroupChat.ExitGroupChat (<presence type='unavailable'/> to room).
+// LeaveGroupChat mirrors Output Messenger's ExtendsGroupChat.ExitGroupChat (<presence to='<roomBare>' type='unavailable'/>).
 func (c *XMPPClient) LeaveGroupChat(roomJID string) error {
 	bare := bareJID(strings.TrimSpace(roomJID))
 	if bare == "" {
 		return errors.New("missing room JID")
 	}
-	nick := strings.TrimSpace(c.selfName)
-	if nick == "" {
-		nick = jidLocalPart(c.myJID)
-	}
-	if nick == "" {
-		nick = "User"
-	}
 	stanza := fmt.Sprintf(
-		`<presence to='%s/%s' from='%s' type='unavailable'/>`,
-		xmlEscape(bare), xmlEscape(nick), xmlEscape(c.myJID),
+		`<presence to='%s' type='unavailable'/>`,
+		xmlEscape(bare),
 	)
 	c.roomsMu.Lock()
 	delete(c.joinedRooms, strings.ToLower(bare))
@@ -1676,9 +1725,14 @@ func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isR
 		ackTag = `<acknowledge/>`
 	}
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	fromAttr := fmt.Sprintf(` from='%s'`, xmlEscape(c.myJID))
+	if isRoom {
+		// Output Messenger's ChatMaster.Send omits 'from' on outgoing groupchat stanzas
+		fromAttr = ""
+	}
 	stanza := fmt.Sprintf(
-		`<message id='%s' messageid='%s' to='%s' from='%s' type='%s' dt='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/>%s</x></message>`,
-		xmlEscape(msgID), xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), msgType, xmlEscape(dt), extra, xmlEscape(body), ackTag,
+		`<message id='%s' messageid='%s' to='%s'%s type='%s' dt='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/>%s</x></message>`,
+		xmlEscape(msgID), xmlEscape(msgID), xmlEscape(toJID), fromAttr, msgType, xmlEscape(dt), extra, xmlEscape(body), ackTag,
 	)
 	return msgID, c.sendRaw(stanza)
 }
