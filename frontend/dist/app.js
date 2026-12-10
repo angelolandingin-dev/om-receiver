@@ -4130,16 +4130,19 @@
   }
   setInterval(pruneIdleRecentTabs, 5 * 60 * 1000);
 
-  function touchRecentConvo(key, bringToFrontIfNew = true) {
+  function touchRecentConvo(key, bringToFrontIfNew = true, moveToFrontOnAction = false) {
     if (!key) return;
     recentTabLastUsed.set(key, Date.now());
     const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
-    // If already open in the strip, keep its position so tabs don't jump under the cursor
-    if (prev.includes(key)) return;
-    if (!bringToFrontIfNew) return;
-    let next = [key, ...prev];
+    const alreadyIn = prev.includes(key);
+    if (alreadyIn && !moveToFrontOnAction) {
+      // Viewing an already-open tab keeps its current position so tabs don't jump under the cursor
+      return;
+    }
+    if (!alreadyIn && !bringToFrontIfNew) return;
+    let next = [key, ...prev.filter((x) => x !== key)];
     if (next.length > RECENT_TABS_MAX) {
-      // Evict the least-recently-used inactive tab (never the newly opened or active one)
+      // Evict the least-recently-used inactive tab (never the newly active/updated one at index 0)
       while (next.length > RECENT_TABS_MAX) {
         let evictIdx = -1;
         let oldestTs = Infinity;
@@ -5156,7 +5159,7 @@
     const hasWp = Boolean((cfg.chatWallpaper || "").trim());
     const wpMatchRow = $("wallpaperMatchRow");
     if (wpMatchRow) wpMatchRow.style.opacity = hasWp ? "1" : "0.45";
-    const activeWpMode = isLightThemeName(cfg.theme) ? "light" : "dark";
+    const activeWpMode = ["light", "latte", "solarized", "sakura"].includes(String(cfg.theme || "").toLowerCase()) ? "light" : "dark";
     document.querySelectorAll("#wallpaperMatchModePicker button").forEach((b) => {
       b.disabled = !hasWp;
       b.classList.toggle("active", hasWp && b.dataset.wpMatch === activeWpMode);
@@ -7686,6 +7689,10 @@
         const parsed = new Date(`${msg.date}T${msg.time}`);
         return !isNaN(parsed.getTime()) && (Date.now() - parsed.getTime() > 90000);
       })();
+
+      if (!isHistorical) {
+        touchRecentConvo(key, true, true);
+      }
 
       if (state.activeConvo !== key && !msg.isOutgoing && !isHistorical) {
         state.unreadByConvo.set(key, (state.unreadByConvo.get(key) || 0) + 1);

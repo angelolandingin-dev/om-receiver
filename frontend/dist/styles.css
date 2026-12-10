@@ -1892,9 +1892,9 @@ body.resizing-panels * {
 }
 
 :root[data-theme="light"] .jump-date-input,
-:root[data-theme="paper"] .jump-date-input,
-:root[data-theme="sakura"] .jump-date-input,
-:root[data-theme="ice"] .jump-date-input {
+:root[data-theme="latte"] .jump-date-input,
+:root[data-theme="solarized"] .jump-date-input,
+:root[data-theme="sakura"] .jump-date-input {
   color-scheme: light;
 }
 
