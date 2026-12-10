@@ -465,6 +465,37 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 		if avail["is_chatroom"] && avail["is_groupchat"] {
 			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET is_groupchat = 1 WHERE is_chatroom = 1 AND COALESCE(is_groupchat, 0) = 0`, tbl))
 		}
+		// Auto-clean broken v0.13.0-v0.13.1 Outpost rooms (<uid>_<ts>@conference.a) which Output Messenger never creates
+		if avail["groupchat_key"] {
+			_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) LIKE '%%@conference.a'`, tbl))
+		}
+		_ = db.Close()
+	}
+}
+
+// deleteOMLogRoomMessages purges all local OMLog.db3 entries for a deleted group chat across recent month tables.
+func deleteOMLogRoomMessages(profileDir, username, roomKey string) {
+	rk := strings.ToLower(bareJID(strings.TrimSpace(roomKey)))
+	if strings.TrimSpace(profileDir) == "" || rk == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	now := time.Now()
+	for i := 0; i < 6; i++ {
+		tbl := "M" + now.AddDate(0, -i, 0).Format("200601")
+		db, avail, _, err := openOMLogWritable(profileDir, username, tbl)
+		if err != nil {
+			continue
+		}
+		if avail["groupchat_key"] {
+			_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) = ?`, tbl), rk)
+		}
+		if i == 0 {
+			_, _ = db.Exec(`DELETE FROM om_groupchat WHERE lower(COALESCE(groupchat_key, '')) = ? OR lower(COALESCE(groupchat_new_key, '')) = ?`, rk, rk)
+			_, _ = db.Exec(`DELETE FROM om_groupchat_user WHERE lower(COALESCE(groupchat_key, '')) = ? OR lower(COALESCE(groupchat_new_key, '')) = ?`, rk, rk)
+		}
 		_ = db.Close()
 	}
 }

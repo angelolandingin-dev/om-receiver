@@ -2194,6 +2194,7 @@
     const t = String(s || "").trim();
     if (!t) return true;
     if (t.includes("@conference.") || t.includes("@groupfile.")) return true;
+    if (/^\d+@[a-z0-9.-]+$/i.test(t) || /^\d+$/.test(t)) return true;
     if (!t.includes(" ") && t.length >= 16 && /^[a-z0-9._-]+$/i.test(t)) return true;
     if (/^(a_|gc_|grp_|room_)[a-z0-9._-]{6,}$/i.test(t)) return true;
     return false;
@@ -2278,6 +2279,23 @@
         map.set(key, entry);
       }
       if (isRoom) {
+        // Resolve raw bare JIDs like "88@a" or numeric IDs on group messages to real contact names
+        if (!m.isOutgoing && m.from) {
+          const rawFrom = String(m.from).trim();
+          const bareFrom = rawFrom.toLowerCase();
+          const numMatch = rawFrom.match(/^(\d+)(?:@|$)/);
+          const resolved = contactByBare.get(bareFrom) || (numMatch ? contactByServerId.get(numMatch[1]) : null);
+          if (resolved && resolved.displayName) {
+            m.from = resolved.displayName;
+          }
+        }
+        // If room has no directory title yet, adopt a clean outgoing room name (m.to) rather than mixing it with participants
+        if (looksLikeRawGroupKey(entry.title) && m.isOutgoing && m.to && !looksLikeRawGroupKey(m.to)) {
+          const cleanTo = String(m.to).trim();
+          if (cleanTo && cleanTo.toLowerCase() !== selfLow && !/,\s*\d+@/.test(cleanTo)) {
+            entry.title = cleanTo;
+          }
+        }
         const addNames = (raw) => {
           if (!raw) return;
           for (const part of String(raw).split(/[,;]+/)) {
@@ -2287,7 +2305,6 @@
           }
         };
         addNames(m.from);
-        addNames(m.to);
         addNames(m.ccName);
       }
       entry.lastMsg = m;
@@ -3449,7 +3466,8 @@
             ${cur.isRoom
               ? `<button class="insp-act-btn" data-insp-act="rename-room" title="Rename this group">Rename</button>
                  <button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">+ Add</button>
-                 <button class="insp-act-btn danger" data-insp-act="leave-room" title="Leave group chat">Leave</button>`
+                 <button class="insp-act-btn danger" data-insp-act="leave-room" title="Leave group chat">Leave</button>
+                 <button class="insp-act-btn danger" data-insp-act="delete-room" title="Delete group chat and clear local history">Delete</button>`
               : `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>`}
           </div>
         </div>
@@ -4563,9 +4581,9 @@
 
   async function leaveActiveGroupChat(cur) {
     if (!cur || !cur.isRoom) return;
-    const ok = await openConfirmDialog({
+    const ok = await showConfirmDialog({
       title: "Leave Group Chat?",
-      desc: `You will stop receiving messages from "${cur.title}".`,
+      message: `You will stop receiving messages from "${cur.title}".`,
       confirmLabel: "Leave Group",
       danger: true,
     });
@@ -4582,7 +4600,40 @@
       state.activeConvo = "";
       renderSidebar();
       renderTimeline(false);
+      renderInspector();
       showToast("Left group chat", "success", 2000);
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
+    }
+  }
+
+  async function deleteActiveGroupChat(cur) {
+    if (!cur || !cur.isRoom) return;
+    const ok = await showConfirmDialog({
+      title: "Delete Group Chat?",
+      message: `Delete "${cur.title}" on the server (if you are the owner) and remove its local chat history from Outpost?`,
+      confirmLabel: "Delete Group",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
+      const normKey = String(roomKey).toLowerCase();
+      await api().DeleteGroupChat(roomKey);
+      state.chatrooms = (state.chatrooms || []).filter(
+        (r) => String(r.key || "").toLowerCase() !== normKey && String(r.newKey || "").toLowerCase() !== normKey
+      );
+      state.messages = (state.messages || []).filter(
+        (m) => !(m.isRoom && String(m.chatKey || "").toLowerCase() === normKey)
+      );
+      if (!Array.isArray(state.config.leftRooms)) state.config.leftRooms = [];
+      if (!state.config.leftRooms.includes(cur.key)) state.config.leftRooms.push(cur.key);
+      closeRecentTab(cur.key);
+      state.activeConvo = "";
+      renderSidebar();
+      renderTimeline(false);
+      renderInspector();
+      showToast("Group chat deleted", "success", 2000);
     } catch (err) {
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
     }
@@ -6059,6 +6110,8 @@
           openGroupChatModal("invite", roomKey, [], existingIds);
         } else if (act === "leave-room" && cur.isRoom) {
           leaveActiveGroupChat(cur);
+        } else if (act === "delete-room" && cur.isRoom) {
+          deleteActiveGroupChat(cur);
         }
         return;
       }
@@ -6069,9 +6122,9 @@
         const uid = Number(kickBtn.dataset.kickUid || 0);
         const name = kickBtn.dataset.kickName || "";
         const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
-        openConfirmDialog({
+        showConfirmDialog({
           title: "Remove Member?",
-          desc: `Remove ${name || "this user"} from "${cur.title}"?`,
+          message: `Remove ${name || "this user"} from "${cur.title}"?`,
           confirmLabel: "Remove",
           danger: true,
         }).then(async (ok) => {
@@ -7413,6 +7466,21 @@
           if ($("jumpDateBackdrop").classList.contains("hidden")) openJumpDateModal();
           else closeJumpDateModal();
         }
+      } else if (e.ctrlKey && !e.altKey && e.key === "Tab") {
+        if (!state.auth.authenticated) return;
+        e.preventDefault();
+        const recentKeys = Array.isArray(state.config.recentConvos) ? state.config.recentConvos.filter(Boolean) : [];
+        if (!recentKeys.length) return;
+        const idx = recentKeys.indexOf(state.activeConvo);
+        let nextIdx = 0;
+        if (idx === -1) {
+          nextIdx = e.shiftKey ? recentKeys.length - 1 : 0;
+        } else {
+          nextIdx = e.shiftKey
+            ? (idx - 1 + recentKeys.length) % recentKeys.length
+            : (idx + 1) % recentKeys.length;
+        }
+        selectConversation(recentKeys[nextIdx]);
       } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
         if (!state.auth.authenticated) return;
         const convos = buildConversations();

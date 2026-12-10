@@ -166,7 +166,7 @@ type XMPPClient struct {
 	peerResMu     sync.RWMutex
 	peerResources map[string]string
 	roomsMu       sync.Mutex
-	joinedRooms   map[string]bool
+	joinedRooms   map[string]string
 }
 
 type pendingIncomingFile struct {
@@ -290,7 +290,7 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 		iqWaiters:     make(map[string]chan rawIQ),
 		incomingFiles: make(map[string]pendingIncomingFile),
 		peerResources: make(map[string]string),
-		joinedRooms:   make(map[string]bool),
+		joinedRooms:   make(map[string]string),
 	}
 
 	if err := c.handshake(user, creds.Password); err != nil {
@@ -1377,12 +1377,26 @@ func (c *XMPPClient) SetSelfName(name string) {
 		return
 	}
 	c.roomsMu.Lock()
+	prev := c.selfName
 	c.selfName = name
+	var rejoin []string
+	if !strings.EqualFold(prev, name) {
+		for rk, joinedNick := range c.joinedRooms {
+			if !strings.EqualFold(joinedNick, name) {
+				rejoin = append(rejoin, rk)
+			}
+		}
+	}
 	c.roomsMu.Unlock()
+	for _, rk := range rejoin {
+		go func(room string) {
+			_ = c.EnsureJoinedRoom(room)
+		}(rk)
+	}
 }
 
 // EnsureJoinedRoom sends Output Messenger's MUC room join <presence> (ExtendsGroupChat.EnterRoom)
-// once per session per room so the server routes outgoing <message type='groupchat'/> stanzas.
+// once per session per room (or again if selfName updated after roster load).
 func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
 	bare := bareJID(strings.TrimSpace(roomJID))
 	if bare == "" {
@@ -1390,26 +1404,26 @@ func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
 	}
 	key := strings.ToLower(bare)
 	c.roomsMu.Lock()
-	if c.joinedRooms != nil && c.joinedRooms[key] {
-		c.roomsMu.Unlock()
-		return nil
-	}
-	if c.joinedRooms == nil {
-		c.joinedRooms = make(map[string]bool)
-	}
-	c.joinedRooms[key] = true
 	nick := strings.TrimSpace(c.selfName)
-	c.roomsMu.Unlock()
-
 	if nick == "" {
 		nick = jidLocalPart(c.myJID)
 	}
 	if nick == "" {
 		nick = "User"
 	}
+	if c.joinedRooms != nil && strings.EqualFold(c.joinedRooms[key], nick) {
+		c.roomsMu.Unlock()
+		return nil
+	}
+	if c.joinedRooms == nil {
+		c.joinedRooms = make(map[string]string)
+	}
+	c.joinedRooms[key] = nick
+	c.roomsMu.Unlock()
+
 	stanza := fmt.Sprintf(
-		`<presence to='%s/%s'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
-		xmlEscape(bare), xmlEscape(nick),
+		`<presence to='%s/%s' from='%s' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
+		xmlEscape(bare), xmlEscape(nick), xmlEscape(c.myJID),
 	)
 	if err := c.sendRaw(stanza); err != nil {
 		c.roomsMu.Lock()
@@ -1488,9 +1502,9 @@ func (c *XMPPClient) CreateGroupChat(roomJID, roomName, ownerID string, memberUs
 	}
 	c.roomsMu.Lock()
 	if c.joinedRooms == nil {
-		c.joinedRooms = make(map[string]bool)
+		c.joinedRooms = make(map[string]string)
 	}
-	c.joinedRooms[strings.ToLower(bare)] = true
+	c.joinedRooms[strings.ToLower(bare)] = nick
 	c.roomsMu.Unlock()
 	time.Sleep(150 * time.Millisecond)
 
@@ -1602,6 +1616,31 @@ func (c *XMPPClient) LeaveGroupChat(roomJID string) error {
 	delete(c.joinedRooms, strings.ToLower(bare))
 	c.roomsMu.Unlock()
 	return c.sendRaw(stanza)
+}
+
+// DeleteGroupChat mirrors Output Messenger's ChatRoom.RequestDeleteChatRoom
+// (<presence to='<room>' type='unavailable' chatroom='1'/>) plus XEP-0045 muc#owner <destroy/>.
+func (c *XMPPClient) DeleteGroupChat(roomJID string) error {
+	bare := bareJID(strings.TrimSpace(roomJID))
+	if bare == "" {
+		return errors.New("missing room JID")
+	}
+	presStanza := fmt.Sprintf(
+		`<presence to='%s' from='%s' type='unavailable' chatroom='1'/>`,
+		xmlEscape(bare), xmlEscape(c.myJID),
+	)
+	destroyIQ := fmt.Sprintf(
+		`<iq id='del_%d' type='set' to='%s' from='%s'><query xmlns='http://jabber.org/protocol/muc#owner'><destroy/></query></iq>`,
+		time.Now().UnixNano(), xmlEscape(bare), xmlEscape(c.myJID),
+	)
+	c.roomsMu.Lock()
+	delete(c.joinedRooms, strings.ToLower(bare))
+	c.roomsMu.Unlock()
+	if err := c.sendRaw(presStanza); err != nil {
+		return err
+	}
+	_ = c.sendRaw(destroyIQ)
+	return nil
 }
 
 func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
@@ -1755,13 +1794,16 @@ func (c *XMPPClient) SendReadReceipt(toJID, origMsgID string, isRoom bool) error
 	msgType := "chat"
 	extra := ""
 	if isRoom {
+		_ = c.EnsureJoinedRoom(toJID)
 		msgType = "groupchat"
 		extra = ` chatroom='1'`
 	}
-	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	now := time.Now()
+	dt := now.UTC().Format("2006-01-02 15:04:05")
+	mtable := "M" + now.Format("200601")
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s dt='%s'><x xmlns='jabber:x:event'><displayed/><id>%s</id></x></message>`,
-		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(dt), xmlEscape(origMsgID),
+		`<message to='%s' from='%s' type='%s'%s mtable='%s' dt='%s'><x xmlns='jabber:x:event'><displayed/><id>%s</id></x></message>`,
+		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(mtable), xmlEscape(dt), xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
 }
@@ -1776,6 +1818,7 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 	msgType := "chat"
 	extra := ""
 	if isRoom {
+		_ = c.EnsureJoinedRoom(toJID)
 		msgType = "groupchat"
 		extra = ` chatroom='1'`
 	}

@@ -1214,6 +1214,9 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			a.meta.UsersByName[strings.ToLower(selfName)] = selfC
 		}
 	}
+	if selfName != "" && a.xmpp != nil {
+		a.xmpp.SetSelfName(selfName)
+	}
 	a.meta.Contacts = merged
 	a.profilesSynced = true
 	// Re-resolve any DM messages that arrived before roster (e.g. numeric "58" -> real display name)
@@ -1251,6 +1254,30 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	}
 }
 
+// resolveRoomSender mirrors Output Messenger's Modcommon.UserID(resource) -> UserCollection.GetUser
+// with fallback to UserCollection.GetUserByName so resources like "88@a", "88", or "Display Name"
+// all resolve to the real contact DisplayName and ServerUserID.
+func resolveRoomSender(meta *MetadataCache, raw string) (int64, string) {
+	s := strings.TrimSpace(raw)
+	if s == "" || meta == nil {
+		return 0, s
+	}
+	if c, ok := meta.UsersByName[strings.ToLower(s)]; ok && c.DisplayName != "" {
+		return c.ServerUserID, c.DisplayName
+	}
+	local := s
+	if idx := strings.IndexByte(local, '@'); idx > 0 {
+		local = local[:idx]
+	}
+	if uid, err := strconv.ParseInt(strings.TrimSpace(local), 10, 64); err == nil && uid > 0 {
+		if c, ok := meta.UsersByServerID[uid]; ok && c.DisplayName != "" {
+			return uid, c.DisplayName
+		}
+		return uid, s
+	}
+	return 0, s
+}
+
 func (a *App) handleXMPPMessage(msg Message) {
 	a.mu.Lock()
 	if a.meta != nil {
@@ -1266,6 +1293,13 @@ func (a *App) handleXMPPMessage(msg Message) {
 				msg.PeerStatus = c.Status
 				if msg.ChatKey == "" {
 					msg.ChatKey = c.UserKey
+				}
+			}
+		} else if !msg.IsOutgoing {
+			if uid, name := resolveRoomSender(a.meta, msg.From); name != "" {
+				msg.From = name
+				if uid > 0 {
+					msg.UserID = uid
 				}
 			}
 		}
@@ -1786,14 +1820,9 @@ func (a *App) handleXMPPRoomPresence(ev XMPPRoomPresenceEvent) {
 		a.mu.Unlock()
 		return
 	}
-	var uid int64
-	if c, ok := a.meta.UsersByName[strings.ToLower(nick)]; ok && c.ServerUserID > 0 {
-		uid = c.ServerUserID
-	} else if parsed, err := strconv.ParseInt(nick, 10, 64); err == nil && parsed > 0 {
-		uid = parsed
-		if c, ok := a.meta.UsersByServerID[uid]; ok && c.DisplayName != "" {
-			nick = c.DisplayName
-		}
+	uid, resolvedNick := resolveRoomSender(a.meta, nick)
+	if resolvedNick != "" {
+		nick = resolvedNick
 	}
 	changed := false
 	for i := range a.meta.Chatrooms {
@@ -2354,6 +2383,88 @@ func (a *App) LeaveGroupChat(roomKey string) (SendResult, error) {
 	return SendResult{OK: true, Detail: "Left group chat", Method: "xmpp"}, nil
 }
 
+func (a *App) DeleteGroupChat(roomKey string) (SendResult, error) {
+	rk := a.resolveTargetJID("", roomKey, true)
+	if rk == "" {
+		rk = bareJID(strings.TrimSpace(roomKey))
+	}
+	if rk == "" {
+		return SendResult{OK: false, Detail: "Invalid group chat key"}, fmt.Errorf("invalid room key")
+	}
+	// Best-effort server delete/destroy (succeeds for owners; non-owners still leave + clear local history)
+	_ = a.withXMPPRetry(8*time.Second, func(client *XMPPClient) error {
+		return client.DeleteGroupChat(rk)
+	})
+
+	a.mu.Lock()
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if a.meta != nil {
+		filtered := a.meta.Chatrooms[:0]
+		for _, r := range a.meta.Chatrooms {
+			if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+				delete(a.meta.RoomsByKey, r.Key)
+				delete(a.meta.RoomsByKey, r.NewKey)
+				continue
+			}
+			filtered = append(filtered, r)
+		}
+		a.meta.Chatrooms = filtered
+		contactsCopy = append([]Contact{}, a.meta.Contacts...)
+		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+	}
+	// Purge in-memory messages for this room
+	if len(a.messages) > 0 {
+		kept := a.messages[:0]
+		for _, m := range a.messages {
+			if m.IsRoom && strings.EqualFold(bareJID(m.ChatKey), rk) {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		a.messages = kept
+	}
+	leftKey := "room:" + strings.ToLower(rk)
+	alreadyLeft := false
+	for _, lr := range a.config.LeftRooms {
+		if strings.EqualFold(lr, leftKey) || strings.EqualFold(lr, rk) {
+			alreadyLeft = true
+			break
+		}
+	}
+	if !alreadyLeft {
+		a.config.LeftRooms = append(a.config.LeftRooms, leftKey)
+	}
+	filterKey := func(list []string) []string {
+		out := make([]string, 0, len(list))
+		for _, k := range list {
+			if strings.EqualFold(k, leftKey) || strings.EqualFold(k, rk) {
+				continue
+			}
+			out = append(out, k)
+		}
+		return out
+	}
+	a.config.RecentConvos = filterKey(a.config.RecentConvos)
+	a.config.PinnedConvos = filterKey(a.config.PinnedConvos)
+	a.config.StarredKeys = filterKey(a.config.StarredKeys)
+	a.config.MutedConvos = filterKey(a.config.MutedConvos)
+	profileDir := a.profileDir
+	username := a.config.Username
+	cfgCopy := a.config
+	a.mu.Unlock()
+
+	deleteOMLogRoomMessages(profileDir, username, rk)
+	_ = saveConfigFile(cfgCopy)
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+	return SendResult{OK: true, Detail: "Group chat deleted", Method: "xmpp"}, nil
+}
+
 func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 	byBare := make(map[string]XMPPPresenceEvent, len(events))
 	byUID := make(map[int64]XMPPPresenceEvent, len(events))
@@ -2562,10 +2673,24 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 }
 
 func (a *App) handleXMPPTyping(ev XMPPTypingEvent) {
+	senderName := strings.TrimSpace(ev.SenderName)
+	if ev.IsRoom && senderName != "" {
+		a.mu.RLock()
+		if a.meta != nil {
+			if _, resolved := resolveRoomSender(a.meta, senderName); resolved != "" {
+				senderName = resolved
+			}
+		}
+		selfName := strings.TrimSpace(a.status.SelfName)
+		a.mu.RUnlock()
+		if selfName != "" && strings.EqualFold(senderName, selfName) {
+			return
+		}
+	}
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:typing", map[string]any{
 			"fromJid":    ev.FromJID,
-			"senderName": ev.SenderName,
+			"senderName": senderName,
 			"isRoom":     ev.IsRoom,
 			"typing":     ev.Typing,
 		})
@@ -2591,6 +2716,14 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 				a.messages[i].SeenDate = time.Now().Format("2006-01-02 15:04:05")
 				if a.messages[i].IsChatroom && strings.TrimSpace(ev.ReaderName) != "" {
 					reader := strings.TrimSpace(ev.ReaderName)
+					if a.meta != nil {
+						if _, resolved := resolveRoomSender(a.meta, reader); resolved != "" {
+							reader = resolved
+						}
+					}
+					if strings.EqualFold(reader, strings.TrimSpace(a.status.SelfName)) {
+						break
+					}
 					existing := strings.Split(a.messages[i].ReadUsers, ",")
 					hasReader := false
 					var clean []string
