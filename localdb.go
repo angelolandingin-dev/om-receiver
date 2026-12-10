@@ -277,12 +277,15 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 	if msg.IsFile && msgText == "" {
 		msgText = msg.FileName
 	}
-	// Output Messenger maps these to DateTime?; an empty string breaks EF
-	// materialization of the whole recents page. Write NULL when unknown.
-	var seenVal, readDateVal any
+	// Output Messenger writes '1900-01-01 00:00:00' for unknown read/seen dates
+	// (UserLog defaults) and its recents query dereferences MessageReadDate
+	// with .Value; NULL or '' there empties the whole Recent tab.
+	const unknownDate = "1900-01-01 00:00:00"
+	seenVal := any(unknownDate)
 	if seen != "" {
 		seenVal = seen
 	}
+	readDateVal := any(unknownDate)
 	if readDate != "" {
 		readDateVal = readDate
 	}
@@ -443,12 +446,17 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 		if len(sets) > 0 {
 			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE is_mail IS NULL OR is_announcement IS NULL OR is_api_notify IS NULL OR is_html IS NULL OR is_edit IS NULL`, tbl, strings.Join(sets, ", ")))
 		}
-		// Empty-string dates cannot materialize into DateTime? in Output Messenger;
-		// they nulled the whole GetRecentUsers page. Convert ''/whitespace to NULL.
-		for _, c := range []string{"message_read_date", "seen_date", "updated_date"} {
+		// Output Messenger writes '1900-01-01 00:00:00' for unknown read/seen
+		// dates and dereferences message_read_date with .Value in its recents
+		// query; NULL or '' there empties the whole Recent tab. updated_date
+		// stays NULL on official writes, so only blank strings convert.
+		for _, c := range []string{"message_read_date", "seen_date"} {
 			if avail[c] {
-				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "%s" = NULL WHERE CAST("%s" AS TEXT) != '' AND TRIM(CAST("%s" AS TEXT)) = ''`, tbl, c, c, c))
+				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "%s" = '1900-01-01 00:00:00' WHERE "%s" IS NULL OR TRIM(CAST("%s" AS TEXT)) = ''`, tbl, c, c, c))
 			}
+		}
+		if avail["updated_date"] {
+			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "updated_date" = NULL WHERE CAST("updated_date" AS TEXT) != '' AND TRIM(CAST("updated_date" AS TEXT)) = ''`, tbl))
 		}
 		// Backfill user_id = 0 on outgoing (to_name) and incoming (from_name) DM rows -> server_user_id
 		if avail["user_id"] && avail["to_name"] && avail["from_name"] && avail["type"] && len(usersByName) > 0 {
