@@ -240,3 +240,11 @@ func TestProbeDumpReadUsers(t *testing.T) {
 		t.Logf("row=%d uid=%d chat=%d readusers=%q ack=%q msg=%q", lid, uid, chat, ru, ack, msg)
 	}
 }
+
+func TestProbeUpdateCheck(t *testing.T) {
+	for _, include := range []bool{false, true} {
+		info := fetchLatestReleaseInfo(include)
+		t.Logf("includePrereleases=%v latest=%q hasUpdate=%v asset=%q url=%q err=%q",
+			include, info.LatestVersion, info.HasUpdate, info.AssetName, info.DownloadURL, info.Error)
+	}
+}
