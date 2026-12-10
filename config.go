@@ -55,6 +55,7 @@ type AppConfig struct {
 	AlertTypes       []string `json:"alertTypes"`
 	StarredKeys      []string `json:"starredKeys"`
 	PinnedConvos     []string `json:"pinnedConvos"`
+	LeftRooms        []string `json:"leftRooms,omitempty"`
 	MutedConvos      []string `json:"mutedConvos"`
 	RecentConvos     []string `json:"recentConvos"`
 	QuickEmojis      []string `json:"quickEmojis"`
@@ -111,6 +112,7 @@ func defaultConfig() AppConfig {
 		AlertTypes:       []string{},
 		StarredKeys:      []string{},
 		PinnedConvos:     []string{},
+		LeftRooms:        []string{},
 		MutedConvos:      []string{},
 		RecentConvos:     []string{},
 		QuickEmojis:      []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"},
@@ -202,6 +204,9 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	if cfg.PinnedConvos == nil {
 		cfg.PinnedConvos = []string{}
+	}
+	if cfg.LeftRooms == nil {
+		cfg.LeftRooms = []string{}
 	}
 	if cfg.MutedConvos == nil {
 		cfg.MutedConvos = []string{}

@@ -2250,7 +2250,8 @@
       let entry = map.get(key);
       if (!entry) {
         const room = isRoom ? roomByKey.get(key) : null;
-        if (isRoom && room && room.isActive === false) continue;
+        const leftRooms = Array.isArray(state.config.leftRooms) ? state.config.leftRooms : [];
+        if (isRoom && ((room && room.isActive === false) || leftRooms.some((lr) => lr.toLowerCase() === key.toLowerCase()))) continue;
         entry = {
           key,
           chatKey: room ? (room.key || room.newKey || "") : contact ? (contact.userKey || "") : (m.chatKey || ""),
@@ -2914,8 +2915,8 @@
     $("headerTitle").textContent = cur.title;
     const hdrInfo = $("chatHeaderInfo");
     if (hdrInfo) {
-      hdrInfo.classList.toggle("clickable", !cur.isRoom);
-      hdrInfo.title = cur.isRoom ? "" : "View contact profile";
+      hdrInfo.classList.add("clickable");
+      hdrInfo.title = cur.isRoom ? "View group members & info" : "View contact profile";
     }
     $("headerAvatar").innerHTML = avatarInner(cur.title, cur.isRoom);
     $("headerAvatar").style.color = fg;
@@ -2923,7 +2924,14 @@
 
     const subParts = [];
     if (cur.isRoom) {
-      subParts.push(cur.members.length ? `${cur.members.length} members` : "Chat room");
+      const activeMembers = (cur.members || []).filter((m) => m.isActive !== false && m.displayName);
+      if (activeMembers.length) {
+        const names = activeMembers.slice(0, 4).map((m) => m.displayName.split(" ")[0]);
+        const extra = activeMembers.length > 4 ? ` +${activeMembers.length - 4}` : "";
+        subParts.push(`${activeMembers.length} members · ${names.join(", ")}${extra}`);
+      } else {
+        subParts.push("Group chat");
+      }
     } else {
       if (cur.group) subParts.push(cur.group);
       if (cur.personalMessage) subParts.push(cur.personalMessage);
@@ -3579,10 +3587,13 @@
 
       // Only show the status subtext on the last message of an outgoing burst
       if (!nextSameOutgoing) {
-        if (seenRaw) {
-          const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
-          const isMidnightPlaceholder = /^00:00(:00)?$/.test(timePart.trim());
-          const seenLabel = isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
+        if (seenRaw || (m.isChatroom && m.readUsers)) {
+          const timePart = seenRaw ? (seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw) : "";
+          const isMidnightPlaceholder = !timePart || /^00:00(:00)?$/.test(timePart.trim());
+          const readers = String(m.readUsers || "").split(",").map((s) => s.trim()).filter(Boolean);
+          const seenLabel = m.isChatroom && readers.length
+            ? `Seen by ${readers.slice(0, 3).map((n) => n.split(" ")[0]).join(", ")}${readers.length > 3 ? ` +${readers.length - 3}` : ""}`
+            : (isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`);
           let peerMiniAv = "";
           if (!m.isChatroom && m.peerName) {
             const [pfg, pbg] = hashColor(m.peerName);
@@ -3590,7 +3601,8 @@
           } else {
             peerMiniAv = `<span class="st-pill-dot"></span>`;
           }
-          statusSubHtml = `<div class="msg-status-sub seen" title="Seen ${esc(seenRaw)}">${peerMiniAv}<span>${esc(seenLabel)}</span></div>`;
+          const seenTip = m.isChatroom && readers.length ? `Seen by ${readers.join(", ")}` : `Seen ${seenRaw}`;
+          statusSubHtml = `<div class="msg-status-sub seen" title="${esc(seenTip)}">${peerMiniAv}<span>${esc(seenLabel)}</span></div>`;
         } else if (m.isDelivered) {
           statusSubHtml = `<div class="msg-status-sub delivered" title="Delivered to recipient"><span>✓✓ Delivered</span></div>`;
         } else if (m.isServerDelivered) {
@@ -3604,7 +3616,7 @@
     const metaHtml = sameSender
       ? ""
       : `<div class="msg-meta">
-          <span class="msg-sender">${esc(m.isOutgoing ? "You" : m.from)}</span>
+          <span class="msg-sender"${!m.isOutgoing && m.isChatroom ? ` style="color:${fg}"` : ""}>${esc(m.isOutgoing ? "You" : m.from)}</span>
           <span>${esc(clock)}</span>
         </div>`;
 
@@ -4563,6 +4575,8 @@
       for (const r of state.chatrooms || []) {
         if (r.key === roomKey || r.newKey === roomKey) r.isActive = false;
       }
+      if (!Array.isArray(state.config.leftRooms)) state.config.leftRooms = [];
+      if (!state.config.leftRooms.includes(cur.key)) state.config.leftRooms.push(cur.key);
       closeRecentTab(cur.key);
       state.activeConvo = "";
       renderSidebar();
@@ -5815,7 +5829,14 @@
       $("chatHeaderInfo").onclick = (e) => {
         e.stopPropagation();
         const cur = getActiveConversationObj();
-        if (!cur || cur.isRoom) return;
+        if (!cur) return;
+        if (cur.isRoom) {
+          state.inspectorTab = "members";
+          state.inspectorOpen = true;
+          $("inspector").classList.remove("hidden");
+          renderInspector();
+          return;
+        }
         openProfileCard($("chatHeaderInfo"), cur.chatKey || "", cur.title || "");
       };
     }
@@ -8059,6 +8080,7 @@
       const nowSeen = new Date().toTimeString().slice(0, 5);
       if (ev.delivered) msg.isDelivered = true;
       if (ev.serverDelivered) msg.isServerDelivered = true;
+      if (ev.readUsers) msg.readUsers = ev.readUsers;
       if (ev.displayed) {
         msg.seenDate = nowSeen;
         // Mark any earlier un-seen outgoing messages in the same DM conversation as Seen too
@@ -8131,7 +8153,8 @@
       }
       if (!matches) return;
       if (ev.typing) {
-        $("typingText").textContent = `${cur.title} is typing…`;
+        const who = cur.isRoom ? (String(ev.senderName || "").trim() || "Someone") : cur.title;
+        $("typingText").textContent = `${who} is typing…`;
         $("typingBar").classList.remove("hidden");
         clearTimeout(state.typingTimer);
         state.typingTimer = setTimeout(() => $("typingBar").classList.add("hidden"), 5000);

@@ -810,6 +810,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnReplace:          a.handleXMPPReplace,
 		OnPinMessage:       a.handleXMPPPinMessage,
 		OnRoomInvite:       a.handleXMPPRoomInvite,
+		OnRoomPresence:     a.handleXMPPRoomPresence,
 		OnPresence:         a.handleXMPPPresence,
 		OnPresenceSnapshot: a.handleXMPPPresenceSnapshot,
 		OnTyping:       a.handleXMPPTyping,
@@ -1774,6 +1775,89 @@ func (a *App) PinMessage(req PinMessageRequest) (SendResult, error) {
 	return SendResult{OK: true, Detail: "Message pinned", Method: "xmpp"}, nil
 }
 
+func (a *App) handleXMPPRoomPresence(ev XMPPRoomPresenceEvent) {
+	rk := bareJID(strings.TrimSpace(ev.RoomJID))
+	nick := strings.TrimSpace(ev.Nick)
+	if rk == "" || nick == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.meta == nil {
+		a.mu.Unlock()
+		return
+	}
+	var uid int64
+	if c, ok := a.meta.UsersByName[strings.ToLower(nick)]; ok && c.ServerUserID > 0 {
+		uid = c.ServerUserID
+	} else if parsed, err := strconv.ParseInt(nick, 10, 64); err == nil && parsed > 0 {
+		uid = parsed
+		if c, ok := a.meta.UsersByServerID[uid]; ok && c.DisplayName != "" {
+			nick = c.DisplayName
+		}
+	}
+	changed := false
+	for i := range a.meta.Chatrooms {
+		r := &a.meta.Chatrooms[i]
+		if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+			if ev.Available {
+				found := false
+				for j := range r.Members {
+					if (uid > 0 && r.Members[j].ServerUserID == uid) || strings.EqualFold(r.Members[j].DisplayName, nick) {
+						r.Members[j].IsActive = true
+						if r.Members[j].DisplayName == "" {
+							r.Members[j].DisplayName = nick
+						}
+						if r.Members[j].ServerUserID == 0 && uid > 0 {
+							r.Members[j].ServerUserID = uid
+						}
+						found = true
+						break
+					}
+				}
+				if !found {
+					r.Members = append(r.Members, ChatroomMember{
+						ServerUserID: uid,
+						DisplayName:  nick,
+						Role:         "M",
+						IsActive:     true,
+					})
+					changed = true
+				}
+			} else {
+				for j := range r.Members {
+					if (uid > 0 && r.Members[j].ServerUserID == uid) || strings.EqualFold(r.Members[j].DisplayName, nick) {
+						r.Members[j].IsActive = false
+						changed = true
+						break
+					}
+				}
+			}
+			if changed {
+				if r.Key != "" {
+					a.meta.RoomsByKey[r.Key] = *r
+				}
+				if r.NewKey != "" {
+					a.meta.RoomsByKey[r.NewKey] = *r
+				}
+			}
+			break
+		}
+	}
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if changed {
+		contactsCopy = append([]Contact{}, a.meta.Contacts...)
+		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+	}
+	a.mu.Unlock()
+	if changed && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+}
+
 func (a *App) handleXMPPRoomInvite(ev XMPPRoomInviteEvent) {
 	rk := bareJID(strings.TrimSpace(ev.RoomJID))
 	if rk == "" {
@@ -2246,7 +2330,21 @@ func (a *App) LeaveGroupChat(roomKey string) (SendResult, error) {
 		contactsCopy = append([]Contact{}, a.meta.Contacts...)
 		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
 	}
+	// Persist left room in config so it stays removed across restarts until re-invited
+	leftKey := "room:" + strings.ToLower(rk)
+	alreadyLeft := false
+	for _, lr := range a.config.LeftRooms {
+		if strings.EqualFold(lr, leftKey) || strings.EqualFold(lr, rk) {
+			alreadyLeft = true
+			break
+		}
+	}
+	if !alreadyLeft {
+		a.config.LeftRooms = append(a.config.LeftRooms, leftKey)
+	}
+	cfgCopy := a.config
 	a.mu.Unlock()
+	_ = saveConfigFile(cfgCopy)
 	if a.ctx != nil && len(roomsCopy) > 0 {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
@@ -2466,9 +2564,10 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 func (a *App) handleXMPPTyping(ev XMPPTypingEvent) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:typing", map[string]any{
-			"fromJid": ev.FromJID,
-			"isRoom":  ev.IsRoom,
-			"typing":  ev.Typing,
+			"fromJid":    ev.FromJID,
+			"senderName": ev.SenderName,
+			"isRoom":     ev.IsRoom,
+			"typing":     ev.Typing,
 		})
 	}
 }
@@ -2478,6 +2577,7 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 	if evID == "" {
 		return
 	}
+	readUsersVal := ""
 	a.mu.Lock()
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		if strings.EqualFold(strings.TrimSpace(a.messages[i].MessageID), evID) {
@@ -2489,6 +2589,27 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 			}
 			if ev.Displayed {
 				a.messages[i].SeenDate = time.Now().Format("2006-01-02 15:04:05")
+				if a.messages[i].IsChatroom && strings.TrimSpace(ev.ReaderName) != "" {
+					reader := strings.TrimSpace(ev.ReaderName)
+					existing := strings.Split(a.messages[i].ReadUsers, ",")
+					hasReader := false
+					var clean []string
+					for _, p := range existing {
+						p = strings.TrimSpace(p)
+						if p == "" {
+							continue
+						}
+						clean = append(clean, p)
+						if strings.EqualFold(p, reader) {
+							hasReader = true
+						}
+					}
+					if !hasReader {
+						clean = append(clean, reader)
+						a.messages[i].ReadUsers = strings.Join(clean, ", ")
+					}
+					readUsersVal = a.messages[i].ReadUsers
+				}
 			}
 			profDir := a.profileDir
 			username := a.auth.Username
@@ -2506,6 +2627,7 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 			"delivered":       ev.Delivered,
 			"serverDelivered": ev.ServerDelivered,
 			"displayed":       ev.Displayed,
+			"readUsers":       readUsersVal,
 		})
 	}
 }

@@ -68,13 +68,16 @@ type XMPPPresenceEvent struct {
 }
 
 type XMPPTypingEvent struct {
-	FromJID string
-	IsRoom  bool
-	Typing  bool
+	FromJID    string
+	SenderName string
+	IsRoom     bool
+	Typing     bool
 }
 
 type XMPPReceiptEvent struct {
 	MessageID       string
+	FromJID         string
+	ReaderName      string
 	Delivered       bool
 	ServerDelivered bool
 	Displayed       bool
@@ -109,6 +112,12 @@ type XMPPRoomInviteEvent struct {
 	Reason     string
 }
 
+type XMPPRoomPresenceEvent struct {
+	RoomJID   string
+	Nick      string
+	Available bool
+}
+
 type XMPPCallbacks struct {
 	OnRoster           func(contacts []Contact)
 	OnMessage          func(msg Message)
@@ -117,6 +126,7 @@ type XMPPCallbacks struct {
 	OnReplace          func(ev XMPPReplaceEvent)
 	OnPinMessage       func(ev XMPPPinEvent)
 	OnRoomInvite       func(ev XMPPRoomInviteEvent)
+	OnRoomPresence     func(ev XMPPRoomPresenceEvent)
 	OnPresence         func(ev XMPPPresenceEvent)
 	OnPresenceSnapshot func(events []XMPPPresenceEvent)
 	OnTyping           func(ev XMPPTypingEvent)
@@ -901,6 +911,23 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 	if p.From == "" {
 		return
 	}
+	// MUC room member presence: <presence from='room@conference.host/DisplayName' [type='unavailable']/>
+	if strings.Contains(p.From, "@conference.") {
+		roomBare := bareJID(strings.TrimSpace(p.From))
+		nick := ""
+		if idx := strings.IndexByte(p.From, '/'); idx != -1 && idx+1 < len(p.From) {
+			nick = strings.TrimSpace(p.From[idx+1:])
+		}
+		if roomBare != "" && nick != "" && c.cb.OnRoomPresence != nil {
+			avail := !strings.EqualFold(strings.TrimSpace(p.Type), "unavailable")
+			c.cb.OnRoomPresence(XMPPRoomPresenceEvent{
+				RoomJID:   roomBare,
+				Nick:      nick,
+				Available: avail,
+			})
+		}
+		return
+	}
 	status := "Online"
 	switch strings.ToLower(strings.TrimSpace(p.Type)) {
 	case "unavailable":
@@ -1119,6 +1146,12 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 		if (xe.Delivered != nil || xe.ServerDelivered != nil || xe.Displayed != nil) && xe.ID != "" {
 			if c.cb.OnReceipt != nil {
+				readerNick := ""
+				if isRoom {
+					if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
+						readerNick = strings.TrimSpace(rm.From[idx+1:])
+					}
+				}
 				// Output Messenger's SendDisplayedReport batches multiple IDs comma-separated in <id>
 				for _, rawID := range strings.Split(xe.ID, ",") {
 					id := strings.TrimSpace(rawID)
@@ -1127,6 +1160,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 					}
 					c.cb.OnReceipt(XMPPReceiptEvent{
 						MessageID:       id,
+						FromJID:         bareFrom,
+						ReaderName:      readerNick,
 						Delivered:       xe.Delivered != nil,
 						ServerDelivered: xe.ServerDelivered != nil,
 						Displayed:       xe.Displayed != nil,
@@ -1139,7 +1174,15 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 		if xe.Composing != nil && rm.Body == "" {
 			if c.cb.OnTyping != nil {
-				c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, IsRoom: isRoom, Typing: true})
+				senderNick := ""
+				if isRoom {
+					if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
+						senderNick = strings.TrimSpace(rm.From[idx+1:])
+					}
+				}
+				if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
+					c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
+				}
 			}
 			return
 		}
@@ -1147,13 +1190,27 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 
 	if rm.Composing != nil && rm.Body == "" {
 		if c.cb.OnTyping != nil {
-			c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, IsRoom: isRoom, Typing: true})
+			senderNick := ""
+			if isRoom {
+				if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
+					senderNick = strings.TrimSpace(rm.From[idx+1:])
+				}
+			}
+			if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
+				c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
+			}
 		}
 		return
 	}
 	if (rm.Paused != nil || rm.Active != nil || rm.Inactive != nil || rm.Gone != nil) && rm.Body == "" {
 		if c.cb.OnTyping != nil {
-			c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, IsRoom: isRoom, Typing: false})
+			senderNick := ""
+			if isRoom {
+				if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
+					senderNick = strings.TrimSpace(rm.From[idx+1:])
+				}
+			}
+			c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: false})
 		}
 		return
 	}
@@ -1191,7 +1248,15 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 			rm.MT == "" && rm.Cmd == "" && rm.FileAttr == "" &&
 			bareFrom != "" && !strings.EqualFold(bareFrom, bareJID(c.myJID)) {
 			if c.cb.OnTyping != nil {
-				c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, IsRoom: isRoom, Typing: true})
+				senderNick := ""
+				if isRoom {
+					if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
+						senderNick = strings.TrimSpace(rm.From[idx+1:])
+					}
+				}
+				if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
+					c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
+				}
 			}
 		}
 		return
