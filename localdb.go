@@ -286,28 +286,49 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 		{"user_id", msg.UserID},
 		{"type", msg.Type},
 		{"from_name", msg.From},
+		{"msg_format", ""},
 		{"to_name", msg.To},
 		{"message_id", msgID},
+		{"is_edit", boolToInt(msg.IsEdit)},
 		{"reply_message_id", msg.ReplyMessageID},
 		{"message", msgText},
-		{"groupchat_key", msg.GroupChatKey},
-		{"is_chatroom", boolToInt(msg.IsChatroom)},
-		{"is_groupchat", boolToInt(msg.IsGroupchat)},
+		{"readusers", msg.ReadUsers},
 		{"is_unread", boolToInt(msg.IsUnread)},
+		{"is_announcement", boolToInt(msg.IsAnnouncement)},
+		{"filesattached", msg.FilesAttached},
 		{"is_file", boolToInt(msg.IsFile)},
 		{"file_name", msg.FileName},
 		{"file_path", msg.FilePath},
+		{"files_attached_path", msg.FilesAttachedPath},
 		{"file_size", msg.FileSize},
 		{"file_mode", fileMode},
-		{"file_description", msg.FileDescription},
+		{"is_groupchat", boolToInt(msg.IsGroupchat || msg.IsChatroom)},
+		{"is_mail", boolToInt(msg.IsMail)},
+		{"subject", msg.Subject},
+		{"ccname", msg.CCName},
+		{"groupchat_key", msg.GroupChatKey},
+		{"is_chatroom", boolToInt(msg.IsChatroom)},
+		{"is_api_notify", 0},
+		{"api_color", ""},
+		{"api_title", ""},
 		{"is_delivered", boolToInt(msg.IsDelivered)},
 		{"is_server_delivered", boolToInt(msg.IsServerDelivered)},
+		{"is_groupchat_subject", 0},
+		{"is_rightside_notify", 0},
 		{"seen_date", seen},
 		{"message_read_date", readDate},
-		{"reacted_users", msg.ReactedUsers},
+		{"is_voicecall", boolToInt(msg.IsVoiceCall)},
+		{"is_plugin_file", 0},
+		{"is_peer", 0},
 		{"is_acknowledgement", boolToInt(msg.IsAcknowledgement)},
 		{"is_acknowledged", boolToInt(msg.IsAcknowledged)},
 		{"acknowledged_users", msg.AcknowledgedUsers},
+		{"file_description", msg.FileDescription},
+		{"is_html", boolToInt(msg.IsHTML)},
+		{"remoteserver_id", 0},
+		{"reacted_users", msg.ReactedUsers},
+		{"is_multiple_ans", boolToInt(msg.IsMultipleAns)},
+		{"voted_users", msg.VotedUsers},
 	}
 	var cols, phs []string
 	var vals []any
@@ -364,6 +385,88 @@ func updateOMLogReceipt(profileDir, username, table, msgID string, delivered, se
 	}
 	vals = append(vals, msgID)
 	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, tbl, strings.Join(sets, ", ")), vals...)
+}
+
+// repairOMLogCompatibility fixes rows previously inserted by older Outpost versions that left
+// Output Messenger's non-null flag/string columns as NULL or wrote user_id = 0 on outgoing DMs,
+// which caused Output Messenger's SQL queries (WHERE user_id = ? AND is_mail = 0 ...) to return blank logs.
+func repairOMLogCompatibility(profileDir, username string, usersByName map[string]int64) {
+	if strings.TrimSpace(profileDir) == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	now := time.Now()
+	tables := []string{
+		"M" + now.Format("200601"),
+		"M" + now.AddDate(0, -1, 0).Format("200601"),
+	}
+	zeroCols := []string{
+		"is_edit", "is_unread", "is_announcement", "is_file", "is_groupchat", "is_mail",
+		"is_chatroom", "is_api_notify", "is_delivered", "is_server_delivered",
+		"is_groupchat_subject", "is_rightside_notify", "is_voicecall", "is_plugin_file",
+		"is_peer", "is_acknowledgement", "is_acknowledged", "is_html", "remoteserver_id",
+		"is_multiple_ans",
+	}
+	emptyCols := []string{
+		"msg_format", "readusers", "filesattached", "file_name", "files_attached_path",
+		"file_mode", "subject", "ccname", "groupchat_key", "api_color", "api_title",
+		"reply_message_id", "acknowledged_users", "file_description", "reacted_users",
+		"voted_users",
+	}
+	for _, tbl := range tables {
+		db, avail, _, err := openOMLogWritable(profileDir, username, tbl)
+		if err != nil {
+			continue
+		}
+		var sets []string
+		for _, c := range zeroCols {
+			if avail[c] {
+				sets = append(sets, fmt.Sprintf(`"%s" = COALESCE("%s", 0)`, c, c))
+			}
+		}
+		for _, c := range emptyCols {
+			if avail[c] {
+				sets = append(sets, fmt.Sprintf(`"%s" = COALESCE("%s", '')`, c, c))
+			}
+		}
+		if len(sets) > 0 {
+			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE is_mail IS NULL OR is_announcement IS NULL OR is_api_notify IS NULL OR is_html IS NULL OR is_edit IS NULL`, tbl, strings.Join(sets, ", ")))
+		}
+		// Backfill user_id = 0 on outgoing (to_name) and incoming (from_name) DM rows -> server_user_id
+		if avail["user_id"] && avail["to_name"] && avail["from_name"] && avail["type"] && len(usersByName) > 0 {
+			for _, pair := range []struct {
+				rowType string
+				nameCol string
+			}{
+				{"S", "to_name"},
+				{"R", "from_name"},
+			} {
+				rows, qErr := db.Query(fmt.Sprintf(`SELECT DISTINCT "%s" FROM "%s" WHERE (user_id IS NULL OR user_id = 0) AND type = ? AND COALESCE(is_chatroom, 0) = 0 AND COALESCE(is_groupchat, 0) = 0 AND "%s" != ''`, pair.nameCol, tbl, pair.nameCol), pair.rowType)
+				if qErr == nil {
+					var names []string
+					for rows.Next() {
+						var n string
+						if rows.Scan(&n) == nil && strings.TrimSpace(n) != "" {
+							names = append(names, n)
+						}
+					}
+					_ = rows.Close()
+					for _, n := range names {
+						if uid, ok := usersByName[strings.ToLower(strings.TrimSpace(n))]; ok && uid > 0 {
+							_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET user_id = ? WHERE (user_id IS NULL OR user_id = 0) AND type = ? AND COALESCE(is_chatroom, 0) = 0 AND COALESCE(is_groupchat, 0) = 0 AND "%s" = ?`, tbl, pair.nameCol), uid, pair.rowType, n)
+						}
+					}
+				}
+			}
+		}
+		// Ensure chatroom rows also have is_groupchat = 1 (matching Output Messenger's M202611 schema)
+		if avail["is_chatroom"] && avail["is_groupchat"] {
+			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET is_groupchat = 1 WHERE is_chatroom = 1 AND COALESCE(is_groupchat, 0) = 0`, tbl))
+		}
+		_ = db.Close()
+	}
 }
 
 func updateOMLogReaction(profileDir, username, table, msgID, reactedUsers string) {

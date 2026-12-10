@@ -1546,7 +1546,7 @@ func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isR
 		}
 	}
 	if replyMsgID != "" {
-		extra += fmt.Sprintf(` reply_message_id='%s'`, xmlEscape(replyMsgID))
+		extra += fmt.Sprintf(` rid='%s'`, xmlEscape(replyMsgID))
 	}
 	ackTag := ""
 	if needAck {

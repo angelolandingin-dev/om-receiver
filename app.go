@@ -1018,6 +1018,22 @@ func (a *App) Login(host string, port int, username, password string, remember b
 
 	go a.flushOutbox()
 	go a.joinKnownRooms(client)
+	go func() {
+		time.Sleep(2 * time.Second)
+		a.mu.RLock()
+		prof := a.profileDir
+		user := a.auth.Username
+		nameMap := make(map[string]int64)
+		if a.meta != nil {
+			for k, c := range a.meta.UsersByName {
+				if c.ServerUserID > 0 {
+					nameMap[k] = c.ServerUserID
+				}
+			}
+		}
+		a.mu.RUnlock()
+		repairOMLogCompatibility(prof, user, nameMap)
+	}()
 
 	// Request missed message backlog from server once roster settles
 	go func() {
@@ -3011,12 +3027,16 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 
 	msgID := generateMessageID()
+	wireBody := req.Message
+	if strings.TrimSpace(req.ReplyToID) != "" {
+		wireBody = a.buildOMReplyEnvelope(req.ReplyToID, req.Message)
+	}
 	atNotifyIDs := ""
 	if isRoom && strings.Contains(req.Message, "@") {
 		atNotifyIDs = a.extractAtMentionIDs(toJID, req.Message)
 	}
 	err := a.withXMPPRetry(4*time.Second, func(client *XMPPClient) error {
-		_, sendErr := client.SendChatWithMeta(msgID, toJID, req.Message, req.ReplyToID, isRoom, req.NeedAck, req.TargetName, atNotifyIDs)
+		_, sendErr := client.SendChatWithMeta(msgID, toJID, wireBody, req.ReplyToID, isRoom, req.NeedAck, req.TargetName, atNotifyIDs)
 		return sendErr
 	})
 	if err != nil {
@@ -3026,20 +3046,116 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 				MessageID:  msgID,
 				ToJID:      toJID,
 				TargetName: req.TargetName,
-				Body:       req.Message,
+				Body:       wireBody,
 				ReplyToID:  req.ReplyToID,
 				IsRoom:     isRoom,
 				NeedAck:    req.NeedAck,
 				CreatedAt:  time.Now().Unix(),
 			})
-			a.recordOutgoingWithState(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck, false)
+			a.recordOutgoingWithState(toJID, req.TargetName, wireBody, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck, false)
 			a.TriggerReconnect()
 			return SendResult{OK: true, Detail: "Queued — will send automatically on reconnect", Method: "queued"}, nil
 		}
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
-	a.recordOutgoing(toJID, req.TargetName, req.Message, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck)
+	a.recordOutgoing(toJID, req.TargetName, wireBody, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck)
 	return SendResult{OK: true, Detail: "Sent", Method: "xmpp"}, nil
+}
+
+// buildOMReplyEnvelope formats a reply using Output Messenger's exact JSON reply envelope
+// so replies sent from Outpost render with the native quote block in Output Messenger.
+func (a *App) buildOMReplyEnvelope(replyToID, replyBody string) string {
+	rid := strings.TrimSpace(replyToID)
+	if rid == "" {
+		return replyBody
+	}
+	a.mu.RLock()
+	var orig *Message
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if strings.EqualFold(strings.TrimSpace(a.messages[i].MessageID), rid) {
+			cp := a.messages[i]
+			orig = &cp
+			break
+		}
+	}
+	selfName := a.status.SelfName
+	if selfName == "" {
+		selfName = a.auth.DisplayName
+	}
+	a.mu.RUnlock()
+	if orig == nil {
+		return replyBody
+	}
+	dispName := orig.From
+	if orig.IsOutgoing && selfName != "" {
+		dispName = selfName
+	}
+	origText := strings.TrimSpace(orig.Message)
+	// If replying to a message that is itself a JSON reply envelope, unwrap its inner Message
+	if strings.HasPrefix(origText, "{") && strings.Contains(origText, `"UsersMessages"`) {
+		var nested struct {
+			Message string `json:"Message"`
+		}
+		if json.Unmarshal([]byte(origText), &nested) == nil && strings.TrimSpace(nested.Message) != "" {
+			origText = strings.TrimSpace(nested.Message)
+		}
+	}
+	if orig.IsFile && origText == "" {
+		origText = orig.FileName
+	}
+	dateISO := ""
+	if orig.Date != "" && orig.Time != "" {
+		dateISO = orig.Date + "T" + orig.Time
+	} else {
+		dateISO = time.Now().Format("2006-01-02T15:04:05")
+	}
+	isFileStr := "0"
+	fileHash := ""
+	if orig.IsFile {
+		isFileStr = "1"
+		fileHash = orig.MessageID
+	}
+	type omReplyItem struct {
+		Displayname   string `json:"Displayname"`
+		Date          string `json:"Date"`
+		Message       string `json:"Message"`
+		IsFile        string `json:"IsFile"`
+		FileHash      string `json:"FileHash"`
+		ParentKey     string `json:"ParentKey"`
+		IsHtml        bool   `json:"IsHtml"`
+		ChildMessage  string `json:"ChildMessage"`
+		IsDriveFile   string `json:"IsDriveFile"`
+		IsQuoteSelect string `json:"IsQuoteSelect"`
+		CreatedName   string `json:"CreatedName"`
+	}
+	env := struct {
+		UsersMessages []omReplyItem `json:"UsersMessages"`
+		Message       string        `json:"Message"`
+		FileID        string        `json:"FileID"`
+		RoomID        string        `json:"RoomID"`
+	}{
+		UsersMessages: []omReplyItem{{
+			Displayname:   dispName,
+			Date:          dateISO,
+			Message:       origText,
+			IsFile:        isFileStr,
+			FileHash:      fileHash,
+			ParentKey:     "",
+			IsHtml:        false,
+			ChildMessage:  "",
+			IsDriveFile:   "0",
+			IsQuoteSelect: "0",
+			CreatedName:   "",
+		}},
+		Message: replyBody,
+		FileID:  "",
+		RoomID:  "",
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return replyBody
+	}
+	return string(raw)
 }
 
 func (a *App) extractAtMentionIDs(roomJID, body string) string {
@@ -3181,12 +3297,25 @@ func (a *App) recordOutgoingWithState(toJID, targetName, body, msgID, replyToID 
 	if isRoom {
 		msg.Room = targetName
 		msg.GroupChatKey = toJID
+		msg.IsGroupchat = true
 		msg.ConvoKey = "room:" + toJID
 	} else {
 		msg.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(targetName))
 	}
 
 	a.mu.Lock()
+	if !isRoom {
+		if a.meta != nil {
+			if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok && c.ServerUserID > 0 {
+				msg.UserID = c.ServerUserID
+			}
+		}
+		if msg.UserID == 0 {
+			if id, err := strconv.ParseInt(jidLocalPart(bareJID(toJID)), 10, 64); err == nil && id > 0 {
+				msg.UserID = id
+			}
+		}
+	}
 	a.messages = append(a.messages, msg)
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = now.Format("15:04:05")
