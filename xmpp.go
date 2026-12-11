@@ -937,6 +937,22 @@ func (c *XMPPClient) readLoop() {
 }
 
 func (c *XMPPClient) handleIQ(iq rawIQ) {
+	if iq.Type == "set" && (iq.SI != nil || (iq.Query != nil && strings.Contains(iq.Query.XMLNS, "bytestreams"))) {
+		siID, fName, fSize := "", "", int64(0)
+		if iq.SI != nil {
+			siID = iq.SI.ID
+			if iq.SI.File != nil {
+				fName = iq.SI.File.Name
+				fSize = iq.SI.File.Size
+			}
+		}
+		bsSid, bsHosts := "", 0
+		if iq.Query != nil {
+			bsSid = iq.Query.SID
+			bsHosts = len(iq.Query.StreamHosts)
+		}
+		logFileRxLine("IQIN id=%s from=%s to=%s si=%s file=%s size=%d hash=%s chatroom=%s offline=%s silent=%q synclog=%q uprof=%q enckeyLen=%d encsize=%d bsSid=%s bsHosts=%d", iq.ID, iq.From, iq.To, siID, fName, fSize, iq.Hash, iq.Chatroom, iq.Offline, iq.Silent, iq.SyncLog, iq.UploadProfile, len(iq.EncKey), iq.EncFileSize, bsSid, bsHosts)
+	}
 	if iq.ID != "" {
 		c.iqMu.Lock()
 		ch, ok := c.iqWaiters[iq.ID]
@@ -959,6 +975,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			iq.UploadRoomProfile == "1" || strings.EqualFold(iq.UploadRoomProfile, "true") ||
 			iq.DownloadRoomProfile == "1" || strings.EqualFold(iq.DownloadRoomProfile, "true")
 		if isInternalSI && !isDownloadProfile {
+			logFileRxLine("SI DROP internal id=%s from=%s silent=%q synclog=%q uprof=%q", iq.ID, iq.From, iq.Silent, iq.SyncLog, iq.UploadProfile)
 			return
 		}
 		sid := strings.TrimSpace(iq.SI.ID)
@@ -2754,11 +2771,32 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		sum := sha1.Sum([]byte(sid + iq.From + targetForHash))
 		dstHash = hex.EncodeToString(sum[:])
 	}
+	newHashTok := ""
 	socksDst := dstHash
 	if pending.IsOffline {
 		if myBare := bareJID(c.myJID); myBare != "" {
 			socksDst = dstHash + "||" + myBare
 		}
+	} else {
+		// Official receiver token (FileTransfer.NextSocksConnection): sender registers
+		// _hash alone; receiver presents hash||to||displayname||from||text||orgname||
+		// newHash||chatroomBit||encKey||messageID and the streamer pairs on field 1.
+		newHashTok = buildFileHash(generateHexID(16), iq.From, c.myJID)
+		text := bareJID(iq.From)
+		if pending.IsRoom {
+			if idx := strings.IndexByte(iq.From, '/'); idx != -1 && idx+1 < len(iq.From) {
+				text = iq.From[idx+1:]
+			}
+		}
+		encField := ""
+		if len(strings.TrimSpace(pending.EncKey)) == aes.BlockSize && iq.Enc != "0" {
+			encField = strings.TrimSpace(pending.EncKey)
+		}
+		cbit := "0"
+		if pending.IsRoom {
+			cbit = "1"
+		}
+		socksDst = strings.Join([]string{dstHash, bareJID(c.myJID), c.selfName, iq.From, text, pending.FileName, newHashTok, cbit, encField, pending.MessageID}, "||")
 	}
 
 	var sock net.Conn
@@ -2787,6 +2825,17 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		}
 		if err != nil {
 			continue
+		}
+		if !useOMSSL && len(socksDst) > 255 {
+			// SOCKS5 domain length is one byte; official NonSSL receivers send the
+			// token raw instead. The streamer pairs on field 1 either way.
+			if _, err := conn.Write([]byte(socksDst)); err != nil {
+				conn.Close()
+				continue
+			}
+			sock = conn
+			usedJID = sh.JID
+			break
 		}
 		if useOMSSL {
 			tlsConn, sslErr := omSSLRelayConnect(conn, socksDst)
@@ -2859,6 +2908,9 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 	if pending.IsRoom {
 		extraAttrs += ` chatroom='1'`
+		if newHashTok != "" {
+			extraAttrs += fmt.Sprintf(` newhash='%s'`, xmlEscape(newHashTok))
+		}
 	}
 	_ = c.sendRaw(fmt.Sprintf(
 		`<iq type='result' id='%s' to='%s' from='%s'%s><query xmlns='http://jabber.org/protocol/bytestreams'><streamhost-used jid='%s'/></query></iq>`,
