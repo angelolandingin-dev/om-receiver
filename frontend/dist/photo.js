@@ -20,17 +20,34 @@
     };
   }
 
+  // Size the image in pixels so a quarter turn can be fitted by swapping its
+  // measured dimensions. Rotating a percentage-sized box leaves the layout box
+  // sideways and the picture spills out of the stage.
+  function sizeImage() {
+    const img = els && els.img;
+    const stage = els && els.stage;
+    if (!img || !stage) return;
+    const sw = stage.clientWidth - 32;
+    const sh = stage.clientHeight - 32;
+    const nw = view.nw || img.naturalWidth;
+    const nh = view.nh || img.naturalHeight;
+    if (sw <= 0 || sh <= 0 || !nw || !nh) return;
+    const quarter = view.rot % 180 !== 0;
+    const fit = Math.min(sw / (quarter ? nh : nw), sh / (quarter ? nw : nh), 1);
+    img.style.maxWidth = "none";
+    img.style.maxHeight = "none";
+    img.style.width = Math.round(nw * fit * view.zoom) + "px";
+    img.style.height = Math.round(nh * fit * view.zoom) + "px";
+  }
+
   function apply() {
     if (!els || !els.img) return;
     const rot = ((view.rot % 360) + 360) % 360;
-    const quarter = rot === 90 || rot === 270;
+    view.rot = rot;
+    sizeImage();
     els.img.style.transform =
       `translate(${view.pan.x}px, ${view.pan.y}px) rotate(${rot}deg) ` +
-      `scale(${view.zoom * (view.flipH ? -1 : 1)}, ${view.zoom * (view.flipV ? -1 : 1)})`;
-    // A quarter-turned image is laid out sideways; swapping the box keeps it
-    // inside the stage instead of overflowing the bar.
-    els.img.style.maxWidth = quarter ? "min(84vh, 100%)" : "100%";
-    els.img.style.maxHeight = quarter ? "min(84vh, 100%)" : "76vh";
+      `scale(${view.flipH ? -1 : 1}, ${view.flipV ? -1 : 1})`;
     els.img.classList.toggle("is-zoomed", view.zoom > 1.001);
     if (els.zoomLabel) els.zoomLabel.textContent = Math.round(view.zoom * 100) + "%";
   }
@@ -41,6 +58,8 @@
     view.flipV = false;
     view.zoom = 1;
     view.pan = { x: 0, y: 0 };
+    view.nw = 0;
+    view.nh = 0;
     apply();
   }
 
@@ -53,6 +72,11 @@
   function open(src, title) {
     if (!els) init();
     if (!els || !els.img) return;
+    els.img.onload = function () {
+      view.nw = els.img.naturalWidth;
+      view.nh = els.img.naturalHeight;
+      apply();
+    };
     els.img.src = String(src || "");
     if (els.title) els.title.textContent = title || "Image Preview";
     reset();
@@ -77,13 +101,16 @@
     els = find();
     if (!els.backdrop || !els.stage || !els.img) return;
 
-    bind("lbRotL", () => { view.rot -= 90; apply(); });
-    bind("lbRotR", () => { view.rot += 90; apply(); });
+    const turn = (delta) => { view.rot += delta; view.pan = { x: 0, y: 0 }; apply(); };
+    bind("lbRotL", () => turn(-90));
+    bind("lbRotR", () => turn(90));
     bind("lbFlipH", () => { view.flipH = !view.flipH; apply(); });
     bind("lbFlipV", () => { view.flipV = !view.flipV; apply(); });
     bind("lbZoomIn", () => zoomTo(view.zoom * 1.25));
     bind("lbZoomOut", () => zoomTo(view.zoom / 1.25));
     bind("lbZoomReset", () => { zoomTo(1); view.pan = { x: 0, y: 0 }; apply(); });
+    bind("lbReset", () => reset());
+    window.addEventListener("resize", () => { if (isOpen()) apply(); });
 
     const stage = els.stage;
     let drag = null;
@@ -123,7 +150,8 @@
       if (!isOpen()) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key.toLowerCase();
-      if (k === "r") { view.rot += e.shiftKey ? -90 : 90; apply(); }
+      if (k === "r") { view.rot += e.shiftKey ? -90 : 90; view.pan = { x: 0, y: 0 }; apply(); }
+      else if (k === "escape") { close(); }
       else if (k === "h") { view.flipH = !view.flipH; apply(); }
       else if (k === "v") { view.flipV = !view.flipV; apply(); }
       else if (k === "+" || k === "=") zoomTo(view.zoom * 1.25);

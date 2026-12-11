@@ -3661,6 +3661,9 @@ html[data-style="thread"] .msg-group:hover {
   overflow: hidden;
   background: var(--bg-rail);
   position: relative;
+  /* Fixed height: a content-sized stage would shrink as the viewer refits a
+     rotated image, and the refit would chase that shrinking box. */
+  height: 76vh;
   min-height: 240px;
   touch-action: none;
 }
