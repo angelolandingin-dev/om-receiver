@@ -12,3 +12,5 @@
 - **Discard uses the app's dialog**: closing the editor asks "Discard edits?" in Outpost's own modal with a preview of the image, not the browser's native confirm.
 - **Attach stops sticking**: after a save the button no longer stays on `Encoding…` the next time the editor opens.
 - **Toolbar fits narrow windows**: the dock wraps onto a second row below roughly 900 px instead of running past the modal edge, and it is centred against the full modal width again.
+
+**Full Changelog**: https://github.com/angelolandingin-dev/outpost/compare/v0.13.7-beta.4...v0.13.7-beta.5
