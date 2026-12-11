@@ -1,4 +1,4 @@
-/* On-site image editor for queued attachments.
+﻿/* On-site image editor for queued attachments.
  *
  * Plain DOM + canvas, no dependencies and no build step, because the whole
  * frontend is served as static files by Wails.
@@ -249,6 +249,38 @@
     ctx.restore();
   }
 
+  /* One place computes the picture's screen box. Rendering, zoom anchoring and
+   * pan clamping all read it, so a wheel tick and the following redraw cannot
+   * disagree about where the picture sits. */
+  function geom() {
+    const stage = ui.stage;
+    const cw = stage.clientWidth || 640;
+    const ch = stage.clientHeight || 420;
+    const bb = bbox();
+    // Keep the picture clear of the floating dock at the bottom.
+    const workH = Math.max(120, ch - 74);
+    const fit = Math.min(Math.max(1, cw - 24) / bb.w, Math.max(1, workH - 24) / bb.h);
+    const scale = fit * s.zoom;
+    return {
+      cw,
+      ch,
+      workH,
+      bb,
+      scale,
+      baseX: (cw - bb.w * scale) / 2,
+      baseY: (workH - bb.h * scale) / 2,
+    };
+  }
+
+  function clampPan(g) {
+    const mx = Math.max(0, (g.bb.w * g.scale - g.cw) / 2);
+    const my = Math.max(0, (g.bb.h * g.scale - g.workH) / 2);
+    s.pan = {
+      x: Math.min(mx, Math.max(-mx, s.pan.x)),
+      y: Math.min(my, Math.max(-my, s.pan.y)),
+    };
+  }
+
   function render() {
     if (!ui || !s) return;
     const stage = ui.stage;
@@ -265,13 +297,10 @@
     ctx.clearRect(0, 0, cw, ch);
 
     const bb = bbox();
-    // Keep the picture clear of the floating dock at the bottom.
-    const reserve = 74;
-    const workH = Math.max(120, ch - reserve);
-    const fit = Math.min(Math.max(1, cw - 24) / bb.w, Math.max(1, workH - 24) / bb.h);
-    s.viewScale = fit * s.zoom;
-    const originX = (cw - bb.w * s.viewScale) / 2 + s.pan.x;
-    const originY = (workH - bb.h * s.viewScale) / 2 + s.pan.y;
+    const g = geom();
+    s.viewScale = g.scale;
+    const originX = g.baseX + s.pan.x;
+    const originY = g.baseY + s.pan.y;
     s.origin = { x: originX, y: originY };
     s.bb = bb;
 
@@ -392,6 +421,7 @@
     if (d.mode === "pan") {
       if (s.zoom <= 1.001) return;
       s.pan = { x: d.pan.x + (p.x - d.startX), y: d.pan.y + (p.y - d.startY) };
+      clampPan(geom());
       render();
       return;
     }
@@ -449,23 +479,30 @@
     return clampCrop({ x, y, w, h }, bb);
   }
 
+  /* Zoom so the point under the pointer stays under the pointer. */
+  function zoomAt(next, px, py) {
+    if (!s) return;
+    const before = geom();
+    const sx = (px - before.baseX - s.pan.x) / before.scale;
+    const sy = (py - before.baseY - s.pan.y) / before.scale;
+    s.zoom = Math.min(MAX_ZOOM, Math.max(1, next));
+    if (s.zoom <= 1.001) {
+      s.zoom = 1;
+      s.pan = { x: 0, y: 0 };
+      render();
+      return;
+    }
+    const after = geom();
+    s.pan = { x: px - sx * after.scale - after.baseX, y: py - sy * after.scale - after.baseY };
+    clampPan(after);
+    render();
+  }
+
   function onWheel(ev) {
     if (!s) return;
     ev.preventDefault();
     const p = stagePoint(ev);
-    const bb = bbox();
-    const fit = Math.min(ui.stage.clientWidth / bb.w, ui.stage.clientHeight / bb.h);
-    const before = (p.x - s.origin.x) / s.viewScale;
-    const beforeY = (p.y - s.origin.y) / s.viewScale;
-    const dir = ev.deltaY < 0 ? 1 : -1;
-    s.zoom = Math.min(MAX_ZOOM, Math.max(1, s.zoom * (dir > 0 ? 1.15 : 1 / 1.15)));
-    const scale = fit * s.zoom;
-    s.pan = {
-      x: p.x - (ui.stage.clientWidth - bb.w * scale) / 2 - before * scale,
-      y: p.y - (ui.stage.clientHeight - bb.h * scale) / 2 - beforeY * scale,
-    };
-    if (s.zoom <= 1.001) s.pan = { x: 0, y: 0 };
-    render();
+    zoomAt(s.zoom * (ev.deltaY < 0 ? 1.15 : 1 / 1.15), p.x, p.y);
   }
 
   function nudge(dx, dy) {
@@ -559,8 +596,8 @@
         </div>
         <span class="ed-vsep"></span>
         <div class="ed-group">
-          <button type="button" class="ed-tool" data-ed="undo" title="Undo (Ctrl+Z)">${icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>')}</button>
-          <button type="button" class="ed-tool" data-ed="redo" title="Redo (Ctrl+Shift+Z)">${icon('<path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/>')}</button>
+          <button type="button" class="ed-tool" data-ed="undo" title="Undo (Ctrl+Z)">${icon('<path d="M9 4 3 10l6 6"/><path d="M3 10h11a5 5 0 0 1 0 10h-5"/>')}</button>
+          <button type="button" class="ed-tool" data-ed="redo" title="Redo (Ctrl+Shift+Z)">${icon('<path d="m15 4 6 6-6 6"/><path d="M21 10H10a5 5 0 0 0 0 10h5"/>')}</button>
           <button type="button" class="ed-tool" data-ed="reset" title="Reset everything">${icon('<path d="M3 12a9 9 0 1 0 9-9"/><path d="M3 3v6h6"/>')}</button>
         </div>
         <span class="ed-vsep"></span>
@@ -670,9 +707,8 @@
 
   function setZoom(z) {
     if (!s) return;
-    s.zoom = Math.min(MAX_ZOOM, Math.max(0.25, z));
-    if (Math.abs(s.zoom - 1) < 0.001) s.pan = { x: 0, y: 0 };
-    render();
+    const g = geom();
+    zoomAt(z, g.cw / 2, g.workH / 2);
   }
 
   function syncControls() {
