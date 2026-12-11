@@ -1281,6 +1281,11 @@ func resolveRoomSender(meta *MetadataCache, raw string) (int64, string) {
 		if c, ok := meta.UsersByServerID[uid]; ok && c.DisplayName != "" {
 			return uid, c.DisplayName
 		}
+		for i := range meta.Contacts {
+			if meta.Contacts[i].ServerUserID == uid && strings.TrimSpace(meta.Contacts[i].DisplayName) != "" {
+				return uid, meta.Contacts[i].DisplayName
+			}
+		}
 		return uid, s
 	}
 	return 0, s
@@ -1441,12 +1446,20 @@ func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
 				reactor = res
 			}
 		}
-		if res := strings.TrimSpace(ev.ReactorName); res != "" {
-			// fu carries the sender ServerUserID; the resource carries the
-			// Displayname. Prefer the resource, keep fu only as a fallback
-			// when it resolves through the contact indexes.
+		// Server fanout rewrites From to the room bare and stamps fu with the
+		// sender ServerUserID. Resolve that to a display name first.
+		if actorID := strings.TrimSpace(ev.ActorID); actorID != "" {
+			if _, resolved := resolveRoomSender(a.meta, actorID); resolved != "" && resolved != actorID {
+				reactor = resolved
+			} else if reactor == jidLocalPart(ev.FromJID) {
+				reactor = actorID
+			}
+		}
+		if res := strings.TrimSpace(ev.ReactorName); res != "" && !strings.Contains(res, "@") {
 			if _, resolved := resolveRoomSender(a.meta, res); resolved != "" && resolved != res {
 				reactor = resolved
+			} else if reactor == jidLocalPart(ev.FromJID) {
+				reactor = res
 			}
 		}
 		// Normalize own echo to the exact name ReactToMessage writes locally so
@@ -2884,6 +2897,9 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 							reader = resolved
 						}
 					}
+					if strings.Contains(reader, "@") {
+						reader = ""
+					}
 					if strings.EqualFold(reader, strings.TrimSpace(a.status.SelfName)) {
 						break
 					}
@@ -2900,7 +2916,7 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 							hasReader = true
 						}
 					}
-					if !hasReader {
+					if !hasReader && reader != "" {
 						clean = append(clean, reader)
 						a.messages[i].ReadUsers = strings.Join(clean, ", ")
 					}

@@ -8303,6 +8303,9 @@
           sub.innerHTML = `<span>✓ Sent</span>`;
         }
       }
+      // Fresh outgoing bubbles may have no status sub yet (group sends). Re-render
+      // so the initial-render path builds it, including the "Seen by ..." label.
+      if (!sub) renderTimeline(false);
     });
 
     function renderTypingBar(key, typers) {

@@ -60,6 +60,7 @@ type XMPPReactionEvent struct {
 	Emoji       string
 	IsRoom      bool
 	ReactorName string
+	ActorID     string
 }
 
 type XMPPPresenceEvent struct {
@@ -1473,6 +1474,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 					Emoji:       rm.RM,
 					IsRoom:      isRoom,
 					ReactorName: reactorName,
+					ActorID:     strings.TrimSpace(rm.FU),
 				})
 			}
 			if rm.Body == "" {
