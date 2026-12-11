@@ -1101,7 +1101,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		_ = c.sendRaw(accept)
 		return
 	}
-	if iq.Type == "set" && iq.Query != nil && iq.Query.XMLNS == "http://jabber.org/protocol/bytestreams" && len(iq.Query.StreamHosts) > 0 && iq.ID != "" {
+	if iq.Type == "set" && iq.Query != nil && iq.Query.XMLNS == "http://jabber.org/protocol/bytestreams" && iq.ID != "" {
 		go c.receiveBytestreamFile(iq)
 		return
 	}
