@@ -2904,10 +2904,13 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 	if evID == "" {
 		return
 	}
+	logFileRxLine("RECEIPT-APP id=%s from=%s reader=%q disp=%v deliv=%v srvdeliv=%v", evID, ev.FromJID, ev.ReaderName, ev.Displayed, ev.Delivered, ev.ServerDelivered)
 	readUsersVal := ""
+	matched := false
 	a.mu.Lock()
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		if strings.EqualFold(strings.TrimSpace(a.messages[i].MessageID), evID) {
+			matched = true
 			if ev.Delivered {
 				a.messages[i].IsDelivered = true
 			}
@@ -2959,6 +2962,9 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 		}
 	}
 	a.mu.Unlock()
+	if !matched {
+		logFileRxLine("RECEIPT-NOMATCH id=%s total=%d", evID, len(a.messages))
+	}
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:receipt", map[string]any{

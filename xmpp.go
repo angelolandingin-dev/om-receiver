@@ -1495,6 +1495,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 			}
 		}
 		if (xe.Delivered != nil || xe.ServerDelivered != nil || xe.Displayed != nil) && xe.ID != "" {
+			logFileRxLine("RECEIPT from=%s fu=%s room=%v deliv=%v srvdeliv=%v disp=%v id=%s", rm.From, rm.FU, isRoom, xe.Delivered != nil, xe.ServerDelivered != nil, xe.Displayed != nil, xe.ID)
 			if c.cb.OnReceipt != nil {
 				readerNick := ""
 				if isRoom {
