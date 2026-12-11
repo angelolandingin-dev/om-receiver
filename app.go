@@ -820,6 +820,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnProfileZip:       a.handleProfileZip,
 	OnRoomProfileZip:   a.handleRoomProfileZip,
 	OnRoomPhotoKey:     a.handleRoomPhotoKey,
+	OnRoomListSync:     a.handleRoomListSync,
 		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {

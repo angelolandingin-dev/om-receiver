@@ -460,6 +460,27 @@ func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
 	_, _ = db.Exec(`UPDATE om_chatroom SET photo_key = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, strings.TrimSpace(photoKey), key, key)
 }
 
+func updateOMDBChatRoomAdminOnly(profileDir, roomKey string, adminOnly bool) {
+	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	v := "0"
+	if adminOnly {
+		v = "1"
+	}
+	key := strings.TrimSpace(roomKey)
+	_, _ = db.Exec(`UPDATE om_chatroom SET admin_only_chat = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
+}
+
 func upsertOMDBUserPhoto(profileDir string, serverUserID int64, photoKey string) {
 	dbPath := filepath.Join(profileDir, "OM.db3")
 	if _, err := os.Stat(dbPath); err != nil {

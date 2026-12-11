@@ -148,6 +148,7 @@ type XMPPCallbacks struct {
 	OnProfileZip       func(zipPath string)
 	OnRoomProfileZip   func(zipPath string)
 	OnRoomPhotoKey     func(roomBare, photoKey string)
+	OnRoomListSync     func(body string)
 	OnDisconnected     func(err error)
 }
 
@@ -596,6 +597,10 @@ func (c *XMPPClient) handshake(user, password string) error {
 	if c.sessionID != "" {
 		pinSync := fmt.Sprintf(`<message id='%s' from='%s' type='custom' mt='5' cmd='151' sessionid='%s' mode='GET' syncdate=''/>`, xmlEscape(generateMessageID()), xmlEscape(c.myJID), xmlEscape(c.sessionID))
 		_ = c.sendRaw(pinSync)
+		// Room list sync (Actions.RequestChatrooms): reply body carries each
+		// room's server photo key, which the local DB may not know yet.
+		roomSync := fmt.Sprintf(`<message id='%s' from='%s' type='custom' mt='5' cmd='44' sessionid='%s'/>`, xmlEscape(generateMessageID()), xmlEscape(c.myJID), xmlEscape(c.sessionID))
+		_ = c.sendRaw(roomSync)
 	}
 
 	return nil
@@ -1366,6 +1371,15 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		return
 	}
 
+	// Room list sync reply (cmd='44'): body is comma-separated
+	// "roomKey|updatedDate|photoKey|lastMsgDate" entries.
+	if rm.Type == "custom" && rm.Cmd == "44" && strings.TrimSpace(rm.Body) != "" {
+		if c.cb.OnRoomListSync != nil {
+			c.cb.OnRoomListSync(rm.Body)
+		}
+		return
+	}
+
 	// DM pin sync reply (mode='GET' response): body is a JSON array of
 	// PinMessageDetails {pin_id,user_id,pin_user_id,Message,modified_date}.
 	// Server never broadcasts DM pins to recipients live; this login sync is
@@ -1851,6 +1865,12 @@ type GroupInviteTarget struct {
 // SendChatRoomForm mirrors Output Messenger's ChatRoom.SendChatRoomForm (XEP-0045 muc#owner roomconfig IQ).
 // Used for both creating a named group/chatroom and renaming/updating membership on the server.
 func (c *XMPPClient) SendChatRoomForm(roomJID, roomName string, owners, admins, members []string) error {
+	return c.SubmitRoomSettingsForm(roomJID, roomName, owners, admins, members, false, true, false, false)
+}
+
+// SubmitRoomSettingsForm mirrors the Edit Chat Room save (frmCustomGroups.SubmitChatRoomForm):
+// same muc#owner IQ plus notify/adminonlychat/leaveroom attrs and optional pkey='' photo removal.
+func (c *XMPPClient) SubmitRoomSettingsForm(roomJID, roomName string, owners, admins, members []string, adminOnly, allowLeave, clearPhoto, withEditAttrs bool) error {
 	bare := bareJID(strings.TrimSpace(roomJID))
 	if bare == "" {
 		return errors.New("missing room JID")
@@ -1876,15 +1896,28 @@ func (c *XMPPClient) SendChatRoomForm(roomJID, roomName string, owners, admins, 
 		b.WriteString("</field>")
 		return b.String()
 	}
+	cbit := func(b bool) string {
+		if b {
+			return "1"
+		}
+		return "0"
+	}
+	editAttrs := ""
+	if withEditAttrs {
+		editAttrs = fmt.Sprintf(" notify='1' adminonlychat='%s' leaveroom='%s'", cbit(adminOnly), cbit(allowLeave))
+		if clearPhoto {
+			editAttrs += " pkey=''"
+		}
+	}
 	stanza := fmt.Sprintf(
-		`<iq id='%s' from='%s' to='%s' type='set' dt='%s'>`+
+		`<iq id='%s' from='%s' to='%s' type='set' dt='%s'%s>`+
 			`<query xmlns='http://jabber.org/protocol/muc#owner'>`+
 			`<x xmlns='jabber:x:data' type='submit'>`+
 			`<field var='FORM_TYPE'><value>http://jabber.org/protocol/muc#roomconfig</value></field>`+
 			`<field var='muc#roomconfig_roomname'><value>%s</value></field>`+
 			`%s%s%s`+
 			`</x></query></iq>`,
-		xmlEscape(id), xmlEscape(c.myJID), xmlEscape(bare), xmlEscape(dt),
+		xmlEscape(id), xmlEscape(c.myJID), xmlEscape(bare), xmlEscape(dt), editAttrs,
 		xmlEscape(strings.TrimSpace(roomName)),
 		buildField("muc#roomconfig_roomowners", owners),
 		buildField("muc#roomconfig_roomadmins", admins),

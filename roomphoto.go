@@ -53,6 +53,79 @@ func writeRoomProfilePhoto(profileDir, fileName string, data []byte) {
 	}
 }
 
+// handleRoomListSync processes the cmd='44' reply (ChatRoom.RequestChatRoomLog):
+// entries are "roomKey|updatedDate|photoKey|lastMsgDate". This is how official
+// learns server photo keys the local DB does not have yet.
+func (a *App) handleRoomListSync(body string) {
+	type pending struct{ roomBare, serverKey string }
+	var updates []pending
+	a.mu.Lock()
+	profDir := a.profileDir
+	if a.meta == nil {
+		a.mu.Unlock()
+		return
+	}
+	entries := strings.Split(strings.TrimSpace(body), ",")
+	for _, e := range entries {
+		f := strings.Split(strings.TrimSpace(e), "|")
+		if len(f) < 3 {
+			continue
+		}
+		roomKey := strings.TrimSpace(f[0])
+		serverKey := strings.TrimSpace(f[2])
+		if roomKey == "" {
+			continue
+		}
+		for i := range a.meta.Chatrooms {
+			rc := &a.meta.Chatrooms[i]
+			if !strings.EqualFold(bareJID(rc.Key), bareJID(roomKey)) && !strings.EqualFold(bareJID(rc.NewKey), bareJID(roomKey)) {
+				continue
+			}
+			if serverKey == "" {
+				if rc.PhotoKey != "" {
+					rc.PhotoKey = ""
+					rc.AvatarURL = ""
+					updates = append(updates, pending{roomBare: roomKey})
+				}
+			} else if !strings.EqualFold(rc.PhotoKey, serverKey) || !roomPhotoFileExists(profDir, serverKey) {
+				rc.PhotoKey = serverKey
+				rc.AvatarURL = loadRoomAvatarDataURL(profDir, serverKey)
+				updates = append(updates, pending{roomBare: roomKey, serverKey: serverKey})
+			}
+			break
+		}
+	}
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if len(updates) > 0 {
+		roomsCopy = append([]Chatroom(nil), a.meta.Chatrooms...)
+		contactsCopy = append([]Contact(nil), a.meta.Contacts...)
+	}
+	client := a.xmpp
+	a.mu.Unlock()
+
+	if len(updates) == 0 {
+		return
+	}
+	logFileRxLine("ROOMLIST sync entries=%d updates=%d", len(entries), len(updates))
+	var downloads []string
+	for _, up := range updates {
+		updateOMDBChatRoomPhotoKey(profDir, up.roomBare, up.serverKey)
+		if up.serverKey != "" {
+			downloads = append(downloads, up.roomBare)
+		}
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+	if client != nil && len(downloads) > 0 {
+		_ = client.RequestDownloadRoomProfiles(downloads)
+	}
+}
+
 // handleRoomProfileZip processes a cmd='115' download ZIP. Entries are named
 // "<roomKey>@D@<photoKey>" per ChatRoomProfileHelper.MakeZipFile server-side.
 func (a *App) handleRoomProfileZip(zipPath string) {
@@ -206,6 +279,197 @@ func (a *App) requestMissingRoomPhotos() {
 		logFileRxLine("ROOMPHOTO sync request=%d", len(keys))
 		_ = client.RequestDownloadRoomProfiles(keys)
 	}
+}
+
+type RoomSettingsRequest struct {
+	ChatKey     string  `json:"chatKey"`
+	Name        string  `json:"name"`
+	MemberIDs   []int64 `json:"memberIds"`
+	AdminOnly   bool    `json:"adminOnly"`
+	AllowLeave  bool    `json:"allowLeave"`
+	RemovePhoto bool    `json:"removePhoto"`
+	PhotoPath   string  `json:"photoPath"`
+}
+
+// UpdateRoomSettings mirrors the official Edit Chat Room save
+// (frmCustomGroups.SubmitChatRoomForm + SendProfileAsFile/pkey="").
+func (a *App) UpdateRoomSettings(req RoomSettingsRequest) (SendResult, error) {
+	a.mu.RLock()
+	client := a.xmpp
+	profDir := a.profileDir
+	selfBare := bareJID(a.auth.MyJID)
+	selfName := strings.TrimSpace(a.status.SelfName)
+	var roomIdx = -1
+	var roomBare string
+	roleByID := map[int64]string{}
+	nameByID := map[int64]string{}
+	keyByID := map[int64]string{}
+	var selfRole string
+	var selfMember *ChatroomMember
+	if a.meta != nil {
+		want := strings.ToLower(strings.TrimSpace(req.ChatKey))
+		for i := range a.meta.Chatrooms {
+			rc := &a.meta.Chatrooms[i]
+			if strings.EqualFold(bareJID(rc.Key), want) || strings.EqualFold(bareJID(rc.NewKey), want) || strings.EqualFold(rc.Key, want) || strings.EqualFold(rc.NewKey, want) {
+				roomIdx = i
+				roomBare = bareJID(rc.Key)
+				if roomBare == "" {
+					roomBare = bareJID(rc.NewKey)
+				}
+				for _, m := range rc.Members {
+					if m.ServerUserID > 0 {
+						roleByID[m.ServerUserID] = strings.ToUpper(strings.TrimSpace(m.Role))
+						nameByID[m.ServerUserID] = m.DisplayName
+					}
+				}
+				break
+			}
+		}
+		for _, c := range a.meta.Contacts {
+			if c.ServerUserID > 0 {
+				keyByID[c.ServerUserID] = bareJID(c.UserKey)
+				if nameByID[c.ServerUserID] == "" {
+					nameByID[c.ServerUserID] = c.DisplayName
+				}
+			}
+		}
+		if roomIdx >= 0 {
+			for j := range a.meta.Chatrooms[roomIdx].Members {
+				m := &a.meta.Chatrooms[roomIdx].Members[j]
+				isSelf := (selfBare != "" && keyByID[m.ServerUserID] != "" && strings.EqualFold(keyByID[m.ServerUserID], selfBare)) ||
+					(selfName != "" && strings.EqualFold(strings.TrimSpace(m.DisplayName), selfName))
+				if isSelf {
+					selfRole = strings.ToUpper(strings.TrimSpace(m.Role))
+					mc := *m
+					selfMember = &mc
+					break
+				}
+			}
+		}
+	}
+	a.mu.RUnlock()
+	if client == nil {
+		return SendResult{OK: false, Detail: "Not signed in"}, fmt.Errorf("not signed in")
+	}
+	if roomIdx < 0 || roomBare == "" {
+		return SendResult{OK: false, Detail: "Unknown room"}, fmt.Errorf("unknown room")
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return SendResult{OK: false, Detail: "Missing group name"}, fmt.Errorf("missing group name")
+	}
+
+	// Photo first, mirroring official Save order.
+	if strings.TrimSpace(req.PhotoPath) != "" {
+		if res, err := a.UploadRoomPhoto(RoomPhotoUploadRequest{ChatKey: roomBare, FilePath: strings.TrimSpace(req.PhotoPath)}); err != nil {
+			return res, err
+		}
+	}
+
+	selected := map[int64]bool{}
+	for _, id := range req.MemberIDs {
+		if id > 0 {
+			selected[id] = true
+		}
+	}
+	var owners, admins, members []string
+	ownerKey := ""
+	for id, role := range roleByID {
+		if role == "O" && keyByID[id] != "" {
+			ownerKey = keyByID[id]
+			break
+		}
+	}
+	if ownerKey == "" {
+		ownerKey = selfBare
+	}
+	if ownerKey != "" {
+		owners = append(owners, ownerKey)
+	}
+	for id := range selected {
+		jid := keyByID[id]
+		if jid == "" || (selfBare != "" && strings.EqualFold(jid, selfBare)) {
+			continue
+		}
+		switch roleByID[id] {
+		case "A":
+			admins = append(admins, jid)
+		default:
+			members = append(members, jid)
+		}
+	}
+	// Official re-adds self when self is admin/member (owner is already in owners).
+	if selfBare != "" && !strings.EqualFold(ownerKey, selfBare) {
+		switch selfRole {
+		case "A":
+			admins = append(admins, selfBare)
+		case "M":
+			members = append(members, selfBare)
+		}
+	}
+	if err := client.SubmitRoomSettingsForm(roomBare, name, owners, admins, members, req.AdminOnly, req.AllowLeave, req.RemovePhoto, true); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+
+	a.mu.Lock()
+	var contactsCopy []Contact
+	var roomsCopy []Chatroom
+	if a.meta != nil {
+		rc := &a.meta.Chatrooms[roomIdx]
+		rc.Name = name
+		rc.AdminOnly = req.AdminOnly
+		if req.RemovePhoto {
+			rc.PhotoKey = ""
+			rc.AvatarURL = ""
+		}
+		// Rebuild member list from the selected set, preserving roles.
+		rebuilt := []ChatroomMember{}
+		if selfMember != nil {
+			rebuilt = append(rebuilt, *selfMember)
+		}
+		for id := range selected {
+			jid := keyByID[id]
+			if selfBare != "" && strings.EqualFold(jid, selfBare) {
+				continue
+			}
+			role := roleByID[id]
+			if role == "" || role == "O" {
+				role = "M"
+			}
+			rebuilt = append(rebuilt, ChatroomMember{ServerUserID: id, DisplayName: nameByID[id], Role: role, IsActive: true})
+		}
+		// Keep an owner entry even when the owner is not in the selection payload.
+		hasOwner := false
+		for _, m := range rebuilt {
+			if strings.EqualFold(strings.TrimSpace(m.Role), "O") {
+				hasOwner = true
+				break
+			}
+		}
+		if !hasOwner {
+			for id, role := range roleByID {
+				if role == "O" {
+					rebuilt = append([]ChatroomMember{{ServerUserID: id, DisplayName: nameByID[id], Role: "O", IsActive: true}}, rebuilt...)
+					break
+				}
+			}
+		}
+		rc.Members = rebuilt
+		contactsCopy = append([]Contact(nil), a.meta.Contacts...)
+		roomsCopy = append([]Chatroom(nil), a.meta.Chatrooms...)
+	}
+	a.mu.Unlock()
+	updateOMDBChatRoomAdminOnly(profDir, roomBare, req.AdminOnly)
+	if req.RemovePhoto {
+		updateOMDBChatRoomPhotoKey(profDir, roomBare, "")
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+	return SendResult{OK: true}, nil
 }
 
 type RoomPhotoUploadRequest struct {

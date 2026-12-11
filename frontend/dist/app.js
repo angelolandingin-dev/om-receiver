@@ -3542,8 +3542,7 @@
             <button class="insp-act-btn ${muted ? "active" : ""}" data-insp-act="mute" title="${muted ? "Unmute" : "Mute notifications"}">${muted ? "Muted" : "Mute"}</button>
             <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
             ${cur.isRoom
-              ? `<button class="insp-act-btn" data-insp-act="rename-room" title="Rename this group">Rename</button>
-                 <button class="insp-act-btn" data-insp-act="room-photo" title="Change group photo">Change photo</button>
+              ? `<button class="insp-act-btn" data-insp-act="edit-room" title="Edit group photo, name, and members">Edit group</button>
                  <button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">Invite</button>`
               : `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>`}
           </div>
@@ -4757,6 +4756,140 @@
       renderInspector();
     } catch (err) {
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+    }
+  }
+
+  // ================= EDIT CHAT ROOM DIALOG =================
+  let editRoom = null;
+
+  function editRoomSelfName() {
+    return (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
+  }
+
+  function editRoomFindRoom(chatKey) {
+    const want = String(chatKey || "").toLowerCase().split("/")[0];
+    return (state.chatrooms || []).find((r) => {
+      const k1 = String(r.key || r.roomKey || "").toLowerCase().split("/")[0];
+      const k2 = String(r.newKey || "").toLowerCase().split("/")[0];
+      return k1 === want || k2 === want;
+    }) || null;
+  }
+
+  function openEditRoomModal(cur) {
+    const chatKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
+    const room = editRoomFindRoom(chatKey);
+    const selfLow = editRoomSelfName();
+    const selected = new Set();
+    const roleById = new Map();
+    for (const m of cur.members || []) {
+      const id = Number(m.serverUserId || 0);
+      if (!id) continue;
+      roleById.set(id, String(m.role || "").toUpperCase());
+      if ((m.displayName || "").trim().toLowerCase() === selfLow) continue;
+      selected.add(id);
+    }
+    editRoom = {
+      chatKey,
+      name: (room && room.name) || cur.title || "",
+      selected,
+      roleById,
+      photoPath: "",
+      removePhoto: false,
+      avatarUrl: (room && room.avatarUrl) || "",
+    };
+    if ($("editRoomNameInput")) $("editRoomNameInput").value = editRoom.name;
+    if ($("editRoomAdminOnly")) $("editRoomAdminOnly").checked = Boolean(room && room.adminOnly);
+    if ($("editRoomAllowLeave")) $("editRoomAllowLeave").checked = true;
+    if ($("editRoomAvailSearch")) $("editRoomAvailSearch").value = "";
+    if ($("editRoomSelSearch")) $("editRoomSelSearch").value = "";
+    updateEditRoomPhotoPreview();
+    renderEditRoomLists();
+    $("editRoomBackdrop")?.classList.remove("hidden");
+  }
+
+  function closeEditRoomModal() {
+    $("editRoomBackdrop")?.classList.add("hidden");
+  }
+
+  function updateEditRoomPhotoPreview() {
+    const wrap = $("editRoomPhotoWrap");
+    const stateEl = $("editRoomPhotoState");
+    if (!wrap || !editRoom) return;
+    const url = editRoom.removePhoto ? "" : editRoom.avatarUrl;
+    wrap.innerHTML = avatarInner(editRoom.name, true, url);
+    if (stateEl) {
+      stateEl.textContent = editRoom.removePhoto ? "Photo will be removed" : editRoom.photoPath ? "New photo selected" : "";
+    }
+  }
+
+  function editRoomPersonRow(person, locked) {
+    const [fg, bg] = hashColor(person.name);
+    const role = person.role === "O" ? "Owner" : person.role === "A" ? "Admin" : "";
+    return `<div class="edit-room-row${locked ? " locked" : ""}" data-edit-uid="${person.id}" title="${locked ? esc(person.name) : "Click to move"}">
+      <span class="avatar" style="color:${fg};background:${bg};">${avatarInner(person.name, false, person.avatarUrl || "")}</span>
+      <span>${esc(person.name)}</span>
+      ${role ? `<span class="edit-room-role">${role}</span>` : ""}
+    </div>`;
+  }
+
+  function renderEditRoomLists() {
+    if (!editRoom) return;
+    const selfLow = editRoomSelfName();
+    const availQ = ($("editRoomAvailSearch")?.value || "").trim().toLowerCase();
+    const selQ = ($("editRoomSelSearch")?.value || "").trim().toLowerCase();
+    const people = new Map();
+    for (const c of state.contacts || []) {
+      const id = Number(c.serverUserId || 0);
+      if (!id || !c.displayName) continue;
+      if (c.displayName.trim().toLowerCase() === selfLow) continue;
+      people.set(id, { id, name: c.displayName, avatarUrl: c.avatarUrl || "", role: editRoom.roleById.get(id) || "" });
+    }
+    for (const [id, role] of editRoom.roleById) {
+      if (!people.has(id)) people.set(id, { id, name: `User ${id}`, avatarUrl: "", role });
+    }
+    const avail = [...people.values()].filter((p) => !editRoom.selected.has(p.id) && (!availQ || p.name.toLowerCase().includes(availQ)));
+    const sel = [...editRoom.selected].map((id) => people.get(id)).filter((p) => p && (!selQ || p.name.toLowerCase().includes(selQ)));
+    avail.sort((a, b) => a.name.localeCompare(b.name));
+    sel.sort((a, b) => a.name.localeCompare(b.name));
+    if ($("editRoomAvailCount")) $("editRoomAvailCount").textContent = String(avail.length);
+    if ($("editRoomSelCount")) $("editRoomSelCount").textContent = String(editRoom.selected.size);
+    if ($("editRoomAvailList")) {
+      $("editRoomAvailList").innerHTML = avail.length ? avail.map((p) => editRoomPersonRow(p, false)).join("") : `<div class="empty-inline">No users</div>`;
+    }
+    if ($("editRoomSelList")) {
+      $("editRoomSelList").innerHTML = sel.length ? sel.map((p) => editRoomPersonRow(p, p.role === "O")).join("") : `<div class="empty-inline">No users selected</div>`;
+    }
+  }
+
+  async function submitEditRoom() {
+    if (!editRoom) return;
+    const name = ($("editRoomNameInput")?.value || "").trim();
+    if (!name) {
+      showToast("Group name is required", "error", 2200);
+      return;
+    }
+    const btn = $("confirmEditRoomBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api().UpdateRoomSettings({
+        chatKey: editRoom.chatKey,
+        name,
+        memberIds: [...editRoom.selected],
+        adminOnly: Boolean($("editRoomAdminOnly")?.checked),
+        allowLeave: Boolean($("editRoomAllowLeave")?.checked),
+        removePhoto: editRoom.removePhoto,
+        photoPath: editRoom.photoPath || "",
+      });
+      if (res && res.ok === false) throw new Error(res.detail || "Save failed");
+      closeEditRoomModal();
+      showToast("Group updated", "success", 1800);
+      renderHeader();
+      renderSidebar();
+      renderInspector();
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -6192,13 +6325,8 @@
           executeSend("buzz");
         } else if (act === "rename-room" && cur.isRoom) {
           openRenameGroupModal(cur);
-        } else if (act === "room-photo" && cur.isRoom) {
-          const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
-          const picked = await api()?.PickProfilePhoto?.();
-          if (picked) {
-            const res = await api().UploadRoomPhoto({ chatKey: roomKey, filePath: picked });
-            if (res && res.ok === false) showToast(res.detail || "Group photo upload failed", "error");
-          }
+        } else if (act === "edit-room" && cur.isRoom) {
+          openEditRoomModal(cur);
         } else if (act === "add-member" && cur.isRoom) {
           const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
           const existingIds = (cur.members || []).map((m) => Number(m.serverUserId || m.userId || 0)).filter((x) => x > 0);
@@ -6318,6 +6446,50 @@
       };
     }
     if ($("confirmRenameGroupBtn")) $("confirmRenameGroupBtn").onclick = submitRenameGroup;
+    if ($("closeEditRoomBtn")) $("closeEditRoomBtn").onclick = closeEditRoomModal;
+    if ($("cancelEditRoomBtn")) $("cancelEditRoomBtn").onclick = closeEditRoomModal;
+    if ($("editRoomBackdrop")) {
+      $("editRoomBackdrop").onclick = (e) => {
+        if (e.target === $("editRoomBackdrop")) closeEditRoomModal();
+      };
+    }
+    if ($("confirmEditRoomBtn")) $("confirmEditRoomBtn").onclick = submitEditRoom;
+    if ($("editRoomPhotoBtn")) {
+      $("editRoomPhotoBtn").onclick = async () => {
+        if (!editRoom) return;
+        const picked = await api()?.PickProfilePhoto?.();
+        if (picked) {
+          editRoom.photoPath = picked;
+          editRoom.removePhoto = false;
+          updateEditRoomPhotoPreview();
+        }
+      };
+    }
+    if ($("editRoomRemovePhotoBtn")) {
+      $("editRoomRemovePhotoBtn").onclick = () => {
+        if (!editRoom) return;
+        editRoom.photoPath = "";
+        editRoom.removePhoto = true;
+        updateEditRoomPhotoPreview();
+      };
+    }
+    if ($("editRoomAvailSearch")) $("editRoomAvailSearch").oninput = renderEditRoomLists;
+    if ($("editRoomSelSearch")) $("editRoomSelSearch").oninput = renderEditRoomLists;
+    for (const listId of ["editRoomAvailList", "editRoomSelList"]) {
+      const el = $(listId);
+      if (el) {
+        el.onclick = (e) => {
+          if (!editRoom) return;
+          const row = e.target.closest("[data-edit-uid]");
+          if (!row || row.classList.contains("locked")) return;
+          const uid = Number(row.dataset.editUid);
+          if (!uid) return;
+          if (editRoom.selected.has(uid)) editRoom.selected.delete(uid);
+          else editRoom.selected.add(uid);
+          renderEditRoomLists();
+        };
+      }
+    }
     if ($("renameGroupInput")) {
       $("renameGroupInput").onkeydown = (e) => {
         if (e.key === "Enter") {

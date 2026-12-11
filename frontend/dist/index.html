@@ -1218,6 +1218,55 @@
     </div>
   </div>
 
+  <!-- Edit Chat Room Modal -->
+  <div class="modal-backdrop hidden" id="editRoomBackdrop">
+    <div class="modal edit-room-modal">
+      <div class="modal-head">
+        <div>
+          <h2>Edit Chat Room</h2>
+          <p>Photo, name, members, and room settings</p>
+        </div>
+        <button class="icon-btn" id="closeEditRoomBtn">✕</button>
+      </div>
+      <div class="modal-body edit-room-body">
+        <div class="edit-room-top">
+          <div class="edit-room-photo-wrap">
+            <div class="avatar edit-room-photo" id="editRoomPhotoWrap"></div>
+            <div class="edit-room-photo-actions">
+              <button type="button" class="icon-btn" id="editRoomPhotoBtn" title="Change group photo">📷</button>
+              <button type="button" class="icon-btn" id="editRoomRemovePhotoBtn" title="Remove group photo">🗑</button>
+            </div>
+            <div class="edit-room-photo-state" id="editRoomPhotoState"></div>
+          </div>
+          <div class="edit-room-name-wrap">
+            <label for="editRoomNameInput">Chat Room</label>
+            <input type="text" id="editRoomNameInput" class="jump-date-input" placeholder="Group name…" maxlength="80" autocomplete="off" />
+          </div>
+        </div>
+        <div class="edit-room-lists">
+          <div class="edit-room-col">
+            <div class="edit-room-col-head"><span>Available users</span><span class="edit-room-count" id="editRoomAvailCount">0</span></div>
+            <input type="text" id="editRoomAvailSearch" class="jump-date-input edit-room-search" placeholder="Search…" autocomplete="off" />
+            <div class="edit-room-list" id="editRoomAvailList"></div>
+          </div>
+          <div class="edit-room-col">
+            <div class="edit-room-col-head"><span>Selected users</span><span class="edit-room-count" id="editRoomSelCount">0</span></div>
+            <input type="text" id="editRoomSelSearch" class="jump-date-input edit-room-search" placeholder="Search…" autocomplete="off" />
+            <div class="edit-room-list" id="editRoomSelList"></div>
+          </div>
+        </div>
+        <div class="edit-room-toggles">
+          <label class="edit-room-toggle"><input type="checkbox" id="editRoomAdminOnly" /> Only Admin can send messages</label>
+          <label class="edit-room-toggle"><input type="checkbox" id="editRoomAllowLeave" checked /> Allow users to leave room</label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="cancelEditRoomBtn">Cancel</button>
+        <button class="btn-primary" id="confirmEditRoomBtn">Save</button>
+      </div>
+    </div>
+  </div>
+
   <!-- User Profile Card Popover -->
   <div class="profile-card-popover hidden" id="profileCardPopover"></div>
 
