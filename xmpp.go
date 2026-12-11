@@ -2733,7 +2733,27 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	// 2. Peer direct streamhosts (fast 2s timeout, no c.host fallback on peer P2P ports)
 	c.streamMu.RLock()
 	knownStreamer := c.streamerJID
+	discJID, discHost, discPort, discSSL := c.streamerJID, c.streamHost, c.streamPort, c.streamSSL
 	c.streamMu.RUnlock()
+	// Official HandleStreamHost always queues the discovered streamer relay, even
+	// when the sender offered only its direct host (or none, in group fanout).
+	if discHost != "" && discPort > 0 {
+		found := false
+		for _, sh := range iq.Query.StreamHosts {
+			if sh.Port == discPort && (strings.EqualFold(strings.TrimSpace(sh.Host), discHost) || strings.EqualFold(strings.TrimSpace(sh.JID), discJID)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			synth := rawStreamHost{JID: discJID, Host: discHost, Port: discPort}
+			if discSSL {
+				synth.SSL = "1"
+			}
+			iq.Query.StreamHosts = append(iq.Query.StreamHosts, synth)
+			logFileRxLine("BS SYNTH relay jid=%s host=%s port=%d ssl=%v", discJID, discHost, discPort, discSSL)
+		}
+	}
 	isRelayHost := func(sh rawStreamHost) bool {
 		j := strings.ToLower(strings.TrimSpace(sh.JID))
 		h := strings.TrimSpace(sh.Host)
@@ -2824,6 +2844,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			conn, err = dialPlain(c.host)
 		}
 		if err != nil {
+			logFileRxLine("BS DIALFAIL jid=%s host=%s port=%d relay=%v err=%v", sh.JID, host, port, relay, err)
 			continue
 		}
 		if !useOMSSL && len(socksDst) > 255 {
@@ -2855,6 +2876,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		}
 		gr := make([]byte, 2)
 		if _, err := io.ReadFull(conn, gr); err != nil || gr[0] != 0x05 || gr[1] != 0x00 {
+			logFileRxLine("BS GREETFAIL jid=%s host=%s port=%d err=%v gr=%v", sh.JID, host, port, err, gr)
 			conn.Close()
 			continue
 		}
