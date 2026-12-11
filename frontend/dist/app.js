@@ -247,9 +247,16 @@
     return (c && c.avatarUrl) ? c.avatarUrl : "";
   }
 
+  function getRoomAvatar(name) {
+    if (!name) return "";
+    const low = String(name).trim().toLowerCase();
+    const r = (state.chatrooms || []).find((x) => (x.name || "").trim().toLowerCase() === low);
+    return (r && r.avatarUrl) ? r.avatarUrl : "";
+  }
+
   function avatarInner(name, isRoom = false, explicitUrl = "") {
-    if (isRoom) return ICONS.hash;
-    const url = explicitUrl || getContactAvatar(name);
+    const url = explicitUrl || (isRoom ? getRoomAvatar(name) : getContactAvatar(name));
+    if (!url && isRoom) return ICONS.hash;
     if (url) {
       const fb = esc(initials(name)).replace(/'/g, "\\'");
       return `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.replaceWith(document.createTextNode('${fb}'))" />`;
@@ -3536,6 +3543,7 @@
             <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
             ${cur.isRoom
               ? `<button class="insp-act-btn" data-insp-act="rename-room" title="Rename this group">Rename</button>
+                 <button class="insp-act-btn" data-insp-act="room-photo" title="Change group photo">Change photo</button>
                  <button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">Invite</button>`
               : `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>`}
           </div>
@@ -4507,7 +4515,7 @@
       const id = `room:${rm.roomKey.toLowerCase()}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, title: rm.name, chatKey: rm.roomKey, isRoom: true, status: "", sub: "Chatroom" });
+      out.push({ id, title: rm.name, chatKey: rm.roomKey, isRoom: true, status: "", sub: "Chatroom", avatarUrl: rm.avatarUrl || "" });
     }
     return out;
   }
@@ -6122,7 +6130,7 @@
         }
       });
     })();
-    $("inspectorBody").onclick = (e) => {
+    $("inspectorBody").onclick = async (e) => {
       if (e.target.closest("#inspSearchClearBtn")) {
         state.inspectorSearch = "";
         state.inspectorLimit = 48;
@@ -6184,6 +6192,13 @@
           executeSend("buzz");
         } else if (act === "rename-room" && cur.isRoom) {
           openRenameGroupModal(cur);
+        } else if (act === "room-photo" && cur.isRoom) {
+          const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
+          const picked = await api()?.PickProfilePhoto?.();
+          if (picked) {
+            const res = await api().UploadRoomPhoto({ chatKey: roomKey, filePath: picked });
+            if (res && res.ok === false) showToast(res.detail || "Group photo upload failed", "error");
+          }
         } else if (act === "add-member" && cur.isRoom) {
           const roomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
           const existingIds = (cur.members || []).map((m) => Number(m.serverUserId || m.userId || 0)).filter((x) => x > 0);

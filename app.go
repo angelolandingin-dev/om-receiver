@@ -817,6 +817,8 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnTyping:           a.handleXMPPTyping,
 		OnReceipt:          a.handleXMPPReceipt,
 		OnProfileZip:       a.handleProfileZip,
+	OnRoomProfileZip:   a.handleRoomProfileZip,
+	OnRoomPhotoKey:     a.handleRoomPhotoKey,
 		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {
@@ -1259,6 +1261,7 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	if len(missingPhotoUIDs) > 0 {
 		a.queueProfilePhotoDownload(missingPhotoUIDs...)
 	}
+	a.requestMissingRoomPhotos()
 }
 
 // resolveRoomSender mirrors Output Messenger's Modcommon.UserID(resource) -> UserCollection.GetUser

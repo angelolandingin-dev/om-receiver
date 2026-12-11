@@ -146,6 +146,8 @@ type XMPPCallbacks struct {
 	OnTyping           func(ev XMPPTypingEvent)
 	OnReceipt          func(ev XMPPReceiptEvent)
 	OnProfileZip       func(zipPath string)
+	OnRoomProfileZip   func(zipPath string)
+	OnRoomPhotoKey     func(roomBare, photoKey string)
 	OnDisconnected     func(err error)
 }
 
@@ -200,6 +202,7 @@ type pendingIncomingFile struct {
 	ChatroomKey       string
 	NeedAck           bool
 	IsDownloadProfile bool
+	IsDownloadRoomProfile bool
 	IsOffline         bool
 	SessionID         string
 	EncKey            string
@@ -982,14 +985,16 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 	}
 	if iq.Type == "set" && iq.SI != nil && iq.SI.File != nil && iq.ID != "" {
 		isDownloadProfile := iq.DownloadProfile == "1" || strings.EqualFold(iq.DownloadProfile, "true")
+		isDownloadRoomProfile := iq.DownloadRoomProfile == "1" || strings.EqualFold(iq.DownloadRoomProfile, "true")
 		// Ignore Output Messenger internal transfers (log sync, profile/room avatar uploads, silent mode)
-		// except downloadprofile='1' which delivers the user profile photo ZIP requested via cmd='102'.
+		// except downloadprofile='1' (user photo ZIP, cmd='102') and
+		// downloadroomprofile='1' (room photo ZIP, cmd='115').
 		isInternalSI := iq.Silent == "1" || strings.EqualFold(iq.Silent, "true") ||
 			iq.SyncLog == "1" || strings.EqualFold(iq.SyncLog, "true") ||
 			iq.UploadProfile == "1" || strings.EqualFold(iq.UploadProfile, "true") ||
 			iq.UploadRoomProfile == "1" || strings.EqualFold(iq.UploadRoomProfile, "true") ||
 			iq.DownloadRoomProfile == "1" || strings.EqualFold(iq.DownloadRoomProfile, "true")
-		if isInternalSI && !isDownloadProfile {
+		if isInternalSI && !isDownloadProfile && !isDownloadRoomProfile {
 			logFileRxLine("SI DROP internal id=%s from=%s silent=%q synclog=%q uprof=%q", iq.ID, iq.From, iq.Silent, iq.SyncLog, iq.UploadProfile)
 			return
 		}
@@ -1071,6 +1076,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			ChatroomKey:       roomKey,
 			NeedAck:           iq.Ack == "1" || iq.SI.Ack == "1",
 			IsDownloadProfile: isDownloadProfile,
+			IsDownloadRoomProfile: isDownloadRoomProfile,
 			IsOffline:         isOffline,
 			SessionID:         sessID,
 			EncKey:            encKey,
@@ -1088,7 +1094,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			roomAttr = ` chatroom='1'`
 		}
 		var accept string
-		if isOffline {
+		if isOffline || isDownloadProfile || isDownloadRoomProfile {
 			sidAttr := ""
 			if sessID != "" {
 				sidAttr = fmt.Sprintf(` sid='%s'`, xmlEscape(sessID))
@@ -1344,6 +1350,17 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				for _, ev := range batch {
 					c.cb.OnPresence(ev)
 				}
+			}
+		}
+		return
+	}
+
+	// Room photo changed broadcast (ChatRoomProfileHelper): custom mt='3' cmd='114',
+	// body is the new photoKey, From is room/uploader.
+	if rm.Type == "custom" && rm.Cmd == "114" {
+		if c.cb.OnRoomPhotoKey != nil {
+			if roomBare := bareJID(strings.TrimSpace(rm.From)); roomBare != "" {
+				c.cb.OnRoomPhotoKey(roomBare, strings.TrimSpace(rm.Body))
 			}
 		}
 		return
@@ -3024,6 +3041,32 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		return
 	}
 
+	// Handle server-pushed room profile photo ZIP (cmd='115' / downloadroomprofile='1')
+	if pending.IsDownloadRoomProfile {
+		tmpZip := filepath.Join(os.TempDir(), fmt.Sprintf("om_roomprofiles_%d_%s", time.Now().UnixNano(), pending.FileName))
+		f, err := os.Create(tmpZip)
+		if err != nil {
+			return
+		}
+		_ = sock.SetDeadline(time.Now().Add(2 * time.Minute))
+		var reader io.Reader = sock
+		if pending.Size > 0 {
+			reader = io.LimitReader(sock, pending.Size)
+		}
+		written, copyErr := io.Copy(f, reader)
+		_ = f.Close()
+		if copyErr != nil || written == 0 || (pending.Size > 0 && written < pending.Size) {
+			logFileRxLine("ROOMPHOTO zip copyfail written=%d size=%d err=%v", written, pending.Size, copyErr)
+			_ = os.Remove(tmpZip)
+			return
+		}
+		if c.cb.OnRoomProfileZip != nil {
+			c.cb.OnRoomProfileZip(tmpZip)
+		}
+		_ = os.Remove(tmpZip)
+		return
+	}
+
 	// Save incoming file directly into Output Messenger's shared Received Files\YYYYMM folder
 	dlRoot := resolveSharedFilesDir(c.profileDir, "Received Files", "Outpost")
 	dlDir := filepath.Join(dlRoot, time.Now().Format("200601"))
@@ -3352,8 +3395,35 @@ func (c *XMPPClient) RequestDownloadProfiles(userIDs []int64) error {
 	return c.sendRaw(stanza)
 }
 
+// RequestDownloadRoomProfiles mirrors RoomProfileHelper.RequestDownloadRoomProfile (cmd='115').
+func (c *XMPPClient) RequestDownloadRoomProfiles(roomKeys []string) error {
+	keys := make([]string, 0, len(roomKeys))
+	for _, k := range roomKeys {
+		if k = strings.TrimSpace(k); k != "" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	stanza := fmt.Sprintf(
+		`<message type='custom' from='%s' mt='5' cmd='115'><body>%s</body></message>`,
+		xmlEscape(c.myJID), xmlEscape(strings.Join(keys, ",")),
+	)
+	return c.sendRaw(stanza)
+}
+
 // UploadProfilePhoto mirrors Output Messenger's SendProfileAsFile SI transfer (uploadprofile='1' silent='true').
 func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
+	return c.uploadProfilePhotoTo(c.myJID, filePath, false)
+}
+
+// UploadRoomProfilePhoto mirrors RoomProfileHelper.SendProfileAsFile (uploadroomprofile='1' silent='true' to the room bare JID).
+func (c *XMPPClient) UploadRoomProfilePhoto(roomBare, filePath string) error {
+	return c.uploadProfilePhotoTo(bareJID(roomBare), filePath, true)
+}
+
+func (c *XMPPClient) uploadProfilePhotoTo(toJID, filePath string, isRoom bool) error {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return err
@@ -3370,22 +3440,27 @@ func (c *XMPPClient) UploadProfilePhoto(filePath string) error {
 	if streamerJID == "" || streamPort == 0 {
 		return errors.New("no streamhost available for profile photo upload")
 	}
-	toJID := c.myJID
+	uploadAttr := `uploadprofile='1'`
+	sidPrefix := "pf_"
+	if isRoom {
+		uploadAttr = `uploadroomprofile='1'`
+		sidPrefix = "rp_"
+	}
 	fileName := filepath.Base(filePath)
-	sid := "pf_" + generateHexID(8)
+	sid := sidPrefix + generateHexID(8)
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	initHashSum := sha1.Sum([]byte(sid + c.myJID + toJID))
 	initHash := hex.EncodeToString(initHashSum[:])
 
 	siID := "si_" + generateHexID(4)
 	siStanza := fmt.Sprintf(
-		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' dt='%s' silent='true' uploadprofile='1'>`+
+		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' dt='%s' silent='true' %s>`+
 			`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer'>`+
 			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'><range/></file>`+
 			`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
 			`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
 			`</x></feature></si></iq>`,
-		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID), xmlEscape(initHash), xmlEscape(dt),
+		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID), xmlEscape(initHash), xmlEscape(dt), uploadAttr,
 		xmlEscape(sid), xmlEscape(fileName), xmlEscape(fileName), info.Size(),
 	)
 	siResp, err := c.sendIQAndWait(siID, siStanza, 15*time.Second)

@@ -55,6 +55,8 @@ type Chatroom struct {
 	NewKey     string           `json:"newKey"`
 	Name       string           `json:"name"`
 	PinMessage string           `json:"pinMessage"`
+	PhotoKey   string           `json:"photoKey,omitempty"`
+	AvatarURL  string           `json:"avatarUrl"`
 	AdminOnly  bool             `json:"adminOnly"`
 	IsActive   bool             `json:"isActive"`
 	Members    []ChatroomMember `json:"members"`
@@ -441,6 +443,23 @@ func updateOMDBPinMessage(profileDir string, serverUserID int64, roomKey string,
 	}
 }
 
+func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
+	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	key := strings.TrimSpace(roomKey)
+	_, _ = db.Exec(`UPDATE om_chatroom SET photo_key = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, strings.TrimSpace(photoKey), key, key)
+}
+
 func upsertOMDBUserPhoto(profileDir string, serverUserID int64, photoKey string) {
 	dbPath := filepath.Join(profileDir, "OM.db3")
 	if _, err := os.Stat(dbPath); err != nil {
@@ -778,17 +797,36 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 				CAST(COALESCE(chatroom_new_name, '') AS TEXT),
 				CAST(COALESCE(pin_message, '') AS TEXT),
 				CAST(COALESCE(admin_only_chat, '0') AS TEXT),
-				CAST(COALESCE(is_active, '1') AS TEXT)
+				CAST(COALESCE(is_active, '1') AS TEXT),
+				CAST(COALESCE(photo_key, '') AS TEXT)
 			FROM om_chatroom
 		`)
+		if err != nil {
+			// Older OM.db3 without om_chatroom.photo_key: load rooms without it.
+			roomRows, err = db.Query(`
+				SELECT
+					COALESCE(chatroom_id, 0),
+					CAST(COALESCE(chatroom_key, '') AS TEXT),
+					CAST(COALESCE(chatroom_new_key, '') AS TEXT),
+					CAST(COALESCE(chatroom_name, '') AS TEXT),
+					CAST(COALESCE(chatroom_new_name, '') AS TEXT),
+					CAST(COALESCE(pin_message, '') AS TEXT),
+					CAST(COALESCE(admin_only_chat, '0') AS TEXT),
+					CAST(COALESCE(is_active, '1') AS TEXT),
+					'' AS photo_key
+				FROM om_chatroom
+			`)
+		}
 		if err == nil {
 			defer roomRows.Close()
 			for roomRows.Next() {
 				var r Chatroom
 				var oldName, newName, adminOnly, isAct string
 				if sErr := roomRows.Scan(
-					&r.ChatroomID, &r.Key, &r.NewKey, &oldName, &newName, &r.PinMessage, &adminOnly, &isAct,
+					&r.ChatroomID, &r.Key, &r.NewKey, &oldName, &newName, &r.PinMessage, &adminOnly, &isAct, &r.PhotoKey,
 				); sErr == nil {
+					r.PhotoKey = strings.TrimSpace(r.PhotoKey)
+					r.AvatarURL = loadRoomAvatarDataURL(profileDir, r.PhotoKey)
 					r.Name = strings.TrimSpace(newName)
 					if r.Name == "" {
 						r.Name = strings.TrimSpace(oldName)
