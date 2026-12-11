@@ -655,6 +655,11 @@
           <div class="attach-chip" data-att-idx="${idx}">
             <div class="attach-chip-thumb">
               ${att.thumbUrl ? `<img src="${att.thumbUrl}" alt="" />` : ICONS.file}
+              ${
+                isImagePath(att.path)
+                  ? `<button type="button" class="attach-chip-edit" data-att-edit="${idx}" title="Edit image"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>`
+                  : ""
+              }
             </div>
             <div class="attach-chip-info">
               <span class="attach-chip-name" title="${esc(att.name)}">${esc(att.name)}</span>
@@ -681,6 +686,68 @@
   function clearPendingAttachments() {
     state.pendingAttaches = [];
     renderAttachQueue();
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const out = String(reader.result || "");
+        resolve(out.slice(out.indexOf(",") + 1));
+      };
+      reader.onerror = () => reject(reader.error || new Error("could not read image data"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function editedFileName(name, type) {
+    const base = String(name || "image").replace(/\.[^.]+$/, "");
+    const ext = type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : "png";
+    return `${base}-edited.${ext}`;
+  }
+
+  async function editAttachment(idx) {
+    const att = state.pendingAttaches[idx];
+    if (!att || !att.path) return;
+    const editor = window.OutpostImageEditor;
+    if (!editor) {
+      showToast("Image editor failed to load", "error");
+      return;
+    }
+    let dataUrl = att.thumbUrl && String(att.thumbUrl).startsWith("data:") ? att.thumbUrl : "";
+    if (!dataUrl) {
+      try {
+        dataUrl = await api().GetImageDataURL(att.path);
+      } catch (err) {
+        showToast("Could not open that image", "error");
+        return;
+      }
+    }
+    let blob = null;
+    try {
+      blob = await editor.open({ dataUrl, name: att.name });
+    } catch (err) {
+      showToast("Could not open the editor: " + String(err).replace(/^Error:\s*/i, ""), "error");
+      return;
+    }
+    if (!blob) return;
+    try {
+      const b64 = await blobToBase64(blob);
+      const name = editedFileName(att.name, blob.type);
+      const path = await api().SavePastedFile(name, b64);
+      const thumbUrl = await api().GetImageDataURL(path);
+      state.pendingAttaches[idx] = {
+        ...att,
+        path,
+        name,
+        thumbUrl,
+        sub: `${Math.max(1, Math.round(blob.size / 1024))} KB`,
+      };
+      renderAttachQueue();
+      showToast(`Edited ${name}`, "success", 1600);
+    } catch (err) {
+      showToast("Could not save the edit: " + String(err).replace(/^Error:\s*/i, ""), "error");
+    }
   }
 
   function parseReactions(raw) {
@@ -4039,9 +4106,13 @@
       return;
     }
     state.lightboxPath = filePath;
-    $("lightboxTitle").textContent = fileName || "Image Preview";
-    $("lightboxImg").src = src;
-    $("lightboxBackdrop").classList.remove("hidden");
+    if (window.OutpostPhotoViewer) {
+      window.OutpostPhotoViewer.open(src, fileName || "Image Preview");
+    } else {
+      $("lightboxTitle").textContent = fileName || "Image Preview";
+      $("lightboxImg").src = src;
+      $("lightboxBackdrop").classList.remove("hidden");
+    }
   }
 
   function renderAll(forceScrollBottom = false) {
@@ -5460,6 +5531,9 @@
       opts.push(`<option value="${esc(p)}" ${sel}>${esc(p)}</option>`);
     }
     $("profileSelect").innerHTML = opts.join("");
+    // Any draft change that reaches the UI must refresh the save bar, including
+    // ones that resolve async (native file dialog, wallpaper colour sampling).
+    updateSettingsDirtyUI();
   }
 
   function closeProfileCard() {
@@ -6273,9 +6347,12 @@
     };
 
     // Lightbox
-    $("closeLightboxBtn").onclick = () => $("lightboxBackdrop").classList.add("hidden");
+    const photo = window.OutpostPhotoViewer;
+    if (photo) photo.init();
+    const lbClose = () => (photo ? photo.close() : $("lightboxBackdrop").classList.add("hidden"));
+    $("closeLightboxBtn").onclick = lbClose;
     $("lightboxBackdrop").onclick = (e) => {
-      if (e.target === $("lightboxBackdrop")) $("lightboxBackdrop").classList.add("hidden");
+      if (e.target === $("lightboxBackdrop")) lbClose();
     };
     if ($("lightboxCopyBtn")) {
       $("lightboxCopyBtn").onclick = () => {
@@ -6830,7 +6907,14 @@
       else setReplyTarget(null);
     };
     $("clearAttachBtn").onclick = () => clearPendingAttachments();
-    $("attachQueue").onclick = (e) => {
+    $("attachQueue").onclick = async (e) => {
+      const edit = e.target.closest("[data-att-edit]");
+      if (edit) {
+        e.preventDefault();
+        const idx = Number(edit.dataset.attEdit);
+        if (!isNaN(idx)) await editAttachment(idx);
+        return;
+      }
       const rm = e.target.closest("[data-att-rm]");
       if (!rm) return;
       const idx = Number(rm.dataset.attRm);

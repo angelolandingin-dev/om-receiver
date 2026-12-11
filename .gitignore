@@ -1,5 +1,5 @@
 # Binaries & build outputs
-dist/
+/dist/
 build/bin/
 *.exe
 *.exe.old
@@ -13,3 +13,6 @@ build/bin/
 Thumbs.db
 .vscode/
 .idea/
+
+# agent QA artifacts
+.dsh-artifacts/
