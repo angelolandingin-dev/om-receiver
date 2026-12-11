@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -171,6 +172,7 @@ type XMPPClient struct {
 	streamHost  string
 	streamPort  int
 	streamSSL   bool
+	sessionID   string
 
 	incomingMu    sync.Mutex
 	incomingFiles map[string]pendingIncomingFile
@@ -551,6 +553,7 @@ func (c *XMPPClient) handshake(user, password string) error {
 					return "", errors.New("server rejected resource bind (account may be active elsewhere)")
 				}
 				if iq.Bind != nil && iq.Bind.JID != "" {
+					c.sessionID = strings.TrimSpace(iq.SessionID)
 					return iq.Bind.JID, nil
 				}
 				return "", nil
@@ -582,6 +585,14 @@ func (c *XMPPClient) handshake(user, password string) error {
 	_ = c.sendRaw(`<iq id='roster_1' type='get' userupdateddate='' groupupdateddate='' refreshdate='' minify='1' syncpersonalmessage='1'><query xmlns='jabber:iq:roster'/></iq>`)
 	// Initial presence with Output Messenger's default priority 5
 	_ = c.sendRaw(`<presence><priority>5</priority></presence>`)
+
+	// DM pin sync (Actions.RequestPinMessage): server persists DM pins and only
+	// echoes them to the sender's own connections. Recipients catch up via this
+	// GET on login. Full sync (syncdate='') every login.
+	if c.sessionID != "" {
+		pinSync := fmt.Sprintf(`<message id='%s' from='%s' type='custom' mt='5' cmd='151' sessionid='%s' mode='GET' syncdate=''/>`, xmlEscape(generateMessageID()), xmlEscape(c.myJID), xmlEscape(c.sessionID))
+		_ = c.sendRaw(pinSync)
+	}
 
 	return nil
 }
@@ -849,6 +860,9 @@ type rawMessage struct {
 	MTable         string             `xml:"mtable,attr"`
 	RM             string             `xml:"rm,attr"`
 	Priority       string             `xml:"priority,attr"`
+	SyncDate       string             `xml:"syncdate,attr"`
+	Mode           string             `xml:"mode,attr"`
+	SessionID      string             `xml:"sessionid,attr"`
 	Body           string             `xml:"body"`
 	Subject        string             `xml:"subject"`
 	XList          []rawXEvent        `xml:"x"`
@@ -1334,12 +1348,56 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		return
 	}
 
+	// DM pin sync reply (mode='GET' response): body is a JSON array of
+	// PinMessageDetails {pin_id,user_id,pin_user_id,Message,modified_date}.
+	// Server never broadcasts DM pins to recipients live; this login sync is
+	// the only path. Apply each item to the other party's conversation.
+	if rm.Type == "custom" && rm.Cmd == "151" && (rm.SyncDate != "" || strings.HasPrefix(strings.TrimSpace(rm.Body), "[")) {
+		if c.cb.OnPinMessage != nil {
+			var items []struct {
+				PinID     int64  `json:"pin_id"`
+				UserID    int64  `json:"user_id"`
+				PinUserID int64  `json:"pin_user_id"`
+				Message   string `json:"Message"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimSpace(rm.Body)), &items); err == nil {
+				myBare := bareJID(c.myJID)
+				myUID, _ := strconv.ParseInt(jidLocalPart(myBare), 10, 64)
+				domain := "a"
+				if idx := strings.IndexByte(myBare, '@'); idx != -1 && idx+1 < len(myBare) {
+					domain = myBare[idx+1:]
+				}
+				for _, it := range items {
+					otherUID := it.UserID
+					if it.UserID == myUID {
+						otherUID = it.PinUserID
+					}
+					if otherUID <= 0 {
+						continue
+					}
+					c.cb.OnPinMessage(XMPPPinEvent{
+						FromJID:    fmt.Sprintf("%d@%s", otherUID, domain),
+						PinMessage: strings.TrimSpace(it.Message),
+						IsRoom:     false,
+					})
+				}
+			}
+		}
+		return
+	}
+
 	// Output Messenger live pin/unpin broadcast: room cmd='142', DM cmd='151' (chatroom='0').
 	if rm.Type == "custom" && (rm.Cmd == "142" || rm.Cmd == "151") {
 		fromBare := bareJID(strings.TrimSpace(rm.From))
-		if fromBare != "" && c.cb.OnPinMessage != nil {
+		evFrom := fromBare
+		// Sender's own echo (mode='Add' to their other connections): From is self,
+		// the conversation party is in To.
+		if strings.EqualFold(fromBare, bareJID(c.myJID)) && strings.TrimSpace(rm.To) != "" {
+			evFrom = bareJID(strings.TrimSpace(rm.To))
+		}
+		if evFrom != "" && c.cb.OnPinMessage != nil {
 			c.cb.OnPinMessage(XMPPPinEvent{
-				FromJID:    fromBare,
+				FromJID:    evFrom,
 				PinMessage: strings.TrimSpace(rm.Body),
 				IsRoom:     rm.Chatroom == "1" || strings.Contains(fromBare, "@conference."),
 			})
