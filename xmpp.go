@@ -1088,14 +1088,18 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 				xmlEscape(iq.ID), xmlEscape(iq.From), roomAttr, sidAttr, xmlEscape(sid),
 			)
 		} else {
+			sidAttr := ""
+			if sessID != "" {
+				sidAttr = fmt.Sprintf(` sid='%s'`, xmlEscape(sessID))
+			}
 			accept = fmt.Sprintf(
-				`<iq type='result' id='%s' to='%s' from='%s' hash='%s'%s>`+
+				`<iq type='result' id='%s' to='%s' from='%s' hash='%s'%s%s>`+
 					`<si xmlns='http://jabber.org/protocol/si' id='%s'>`+
 					`<feature xmlns='http://jabber.org/protocol/feature-neg'>`+
 					`<x xmlns='jabber:x:data' type='submit'>`+
 					`<field var='stream-method'><value>http://jabber.org/protocol/bytestreams</value></field>`+
 					`</x></feature></si></iq>`,
-				xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(siHash), roomAttr, xmlEscape(sid),
+				xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), xmlEscape(siHash), roomAttr, sidAttr, xmlEscape(sid),
 			)
 		}
 		_ = c.sendRaw(accept)
