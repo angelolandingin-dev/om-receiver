@@ -1685,8 +1685,18 @@ func (a *App) DeleteMessage(req DeleteRequest) (SendResult, error) {
 	if tbl == "" {
 		tbl = "M" + time.Now().Format("200601")
 	}
+	// Official SendEditMessage adds admin='1' when deleting another user's message with manager rights.
+	isAdminDelete := false
+	a.mu.RLock()
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if strings.EqualFold(a.messages[i].MessageID, msgID) {
+			isAdminDelete = !a.messages[i].IsOutgoing
+			break
+		}
+	}
+	a.mu.RUnlock()
 	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-		return client.SendDeleteMessage(toJID, msgID, tbl, req.IsRoom, req.IsFile)
+		return client.SendDeleteMessage(toJID, msgID, tbl, req.IsRoom, req.IsFile, isAdminDelete)
 	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
@@ -1873,11 +1883,34 @@ func (a *App) PinMessage(req PinMessageRequest) (SendResult, error) {
 	}
 	payload := ""
 	if !req.Unpin {
+		// Fall back to the stored message for sender id/date when the caller omitted them.
+		var origMsg *Message
+		a.mu.RLock()
+		for i := len(a.messages) - 1; i >= 0; i-- {
+			if strings.EqualFold(a.messages[i].MessageID, strings.TrimSpace(req.MessageID)) {
+				cp := a.messages[i]
+				origMsg = &cp
+				break
+			}
+		}
+		a.mu.RUnlock()
 		uid := req.UserID
+		if uid <= 0 && origMsg != nil {
+			uid = origMsg.UserID
+		}
 		if uid <= 0 {
 			uid, _ = strconv.ParseInt(jidLocalPart(myBare), 10, 64)
 		}
 		dt := strings.TrimSpace(req.Date)
+		if dt == "" && origMsg != nil && origMsg.Date != "" && origMsg.Time != "" {
+			dt = origMsg.Date + " " + origMsg.Time
+		}
+		// Official MessageDate renders in UTC (TaskActions.StandardDateFormat).
+		if parsed, perr := time.ParseInLocation("2006-01-02 15:04:05", dt, time.Local); perr == nil {
+			dt = parsed.UTC().Format("2006-01-02 15:04:05")
+		} else if parsed, perr := time.Parse(time.RFC3339, dt); perr == nil {
+			dt = parsed.UTC().Format("2006-01-02 15:04:05")
+		}
 		if dt == "" {
 			dt = time.Now().UTC().Format("2006-01-02 15:04:05")
 		}
@@ -3584,6 +3617,66 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		return SendResult{OK: true, Detail: "Sent " + filepath.Base(clean), Method: "xmpp-bytestreams"}, nil
 	}
 
+	if mode == "forward" {
+		origID := strings.TrimSpace(req.ReplyToID)
+		if origID == "" {
+			return SendResult{OK: false, Detail: "Missing original message to forward"}, fmt.Errorf("missing forward source")
+		}
+		var orig *Message
+		a.mu.RLock()
+		for i := len(a.messages) - 1; i >= 0; i-- {
+			if strings.EqualFold(strings.TrimSpace(a.messages[i].MessageID), origID) {
+				cp := a.messages[i]
+				orig = &cp
+				break
+			}
+		}
+		a.mu.RUnlock()
+		if orig == nil {
+			return SendResult{OK: false, Detail: "Original message not found"}, fmt.Errorf("forward source not found")
+		}
+		note := strings.TrimSpace(req.Message)
+		if orig.IsFile {
+			fpath := filepath.Clean(strings.TrimSpace(req.FilePath))
+			if fpath == "" || fpath == "." {
+				fpath = filepath.Clean(strings.TrimSpace(orig.FilePath))
+			}
+			if _, statErr := os.Stat(fpath); statErr != nil {
+				if resolved := a.resolveLocalImagePath(req.FilePath); resolved != "" {
+					fpath = resolved
+				} else if resolved := a.resolveLocalImagePath(orig.FilePath); resolved != "" {
+					fpath = resolved
+				}
+			}
+			if info, statErr := os.Stat(fpath); statErr == nil && !info.IsDir() {
+				fileID := generateMessageID()
+				var sentID string
+				err := a.withXMPPRetry(12*time.Second, func(client *XMPPClient) error {
+					var sendErr error
+					sentID, sendErr = client.SendFileForward(toJID, fpath, note, isRoom, req.NeedAck, fileID, orig.MessageID)
+					return sendErr
+				})
+				if err != nil {
+					a.recordOutgoingFile(toJID, req.TargetName, fpath, info.Size(), "", isRoom, selfName, "failed", note, req.NeedAck)
+					return SendResult{OK: false, Detail: err.Error()}, err
+				}
+				a.recordOutgoingFile(toJID, req.TargetName, fpath, info.Size(), sentID, isRoom, selfName, "file sent", note, req.NeedAck)
+				return SendResult{OK: true, Detail: "Forwarded file", Method: "xmpp-bytestreams"}, nil
+			}
+		}
+		wireBody := a.buildOMForwardEnvelope(origID, note, "")
+		fwdMsgID := generateMessageID()
+		err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
+			_, sendErr := client.SendChatWithMeta(fwdMsgID, toJID, wireBody, "1", isRoom, req.NeedAck, req.TargetName, "")
+			return sendErr
+		})
+		if err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+		a.recordOutgoing(toJID, req.TargetName, wireBody, fwdMsgID, "1", isRoom, selfName, req.NeedAck)
+		return SendResult{OK: true, Detail: "Forwarded", Method: "xmpp"}, nil
+	}
+
 	msgID := generateMessageID()
 	wireBody := req.Message
 	if strings.TrimSpace(req.ReplyToID) != "" {
@@ -3623,9 +3716,21 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 // buildOMReplyEnvelope formats a reply using Output Messenger's exact JSON reply envelope
 // so replies sent from Outpost render with the native quote block in Output Messenger.
 func (a *App) buildOMReplyEnvelope(replyToID, replyBody string) string {
+	body, _ := a.buildOMEnvelope(replyToID, replyBody, "", false)
+	return body
+}
+
+// buildOMForwardEnvelope is the forward variant: same JsonMessage envelope, rid='1' is
+// added by the caller on the wire (ForwardMessage.SendFowardMessage), FileID set for files.
+func (a *App) buildOMForwardEnvelope(origID, note, fileID string) string {
+	body, _ := a.buildOMEnvelope(origID, note, fileID, true)
+	return body
+}
+
+func (a *App) buildOMEnvelope(replyToID, outerBody, fileID string, isForward bool) (string, bool) {
 	rid := strings.TrimSpace(replyToID)
 	if rid == "" {
-		return replyBody
+		return outerBody, false
 	}
 	a.mu.RLock()
 	var orig *Message
@@ -3642,7 +3747,7 @@ func (a *App) buildOMReplyEnvelope(replyToID, replyBody string) string {
 	}
 	a.mu.RUnlock()
 	if orig == nil {
-		return replyBody
+		return outerBody, false
 	}
 	dispName := orig.From
 	if orig.IsOutgoing && selfName != "" {
@@ -3663,9 +3768,9 @@ func (a *App) buildOMReplyEnvelope(replyToID, replyBody string) string {
 	}
 	dateISO := ""
 	if orig.Date != "" && orig.Time != "" {
-		dateISO = orig.Date + "T" + orig.Time
+		dateISO = orig.Date + " " + orig.Time
 	} else {
-		dateISO = time.Now().Format("2006-01-02T15:04:05")
+		dateISO = time.Now().Format("2006-01-02 15:04:05")
 	}
 	isFileStr := "0"
 	fileHash := ""
@@ -3705,15 +3810,15 @@ func (a *App) buildOMReplyEnvelope(replyToID, replyBody string) string {
 			IsQuoteSelect: "0",
 			CreatedName:   "",
 		}},
-		Message: replyBody,
-		FileID:  "",
+		Message: outerBody,
+		FileID:  fileID,
 		RoomID:  "",
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
-		return replyBody
+		return outerBody, false
 	}
-	return string(raw)
+	return string(raw), true
 }
 
 func (a *App) extractAtMentionIDs(roomJID, body string) string {
@@ -3760,9 +3865,9 @@ func presenceArgsForStatus(statusText string) (presType, show string) {
 	case "online", "available", "":
 		return "", ""
 	case "idle":
-		return "", "xa"
-	case "away", "stepped out":
 		return "", "away"
+	case "away", "stepped out":
+		return "", "xa"
 	case "lunch":
 		return "", "lunch"
 	case "meeting", "in a meeting":
@@ -4358,10 +4463,23 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 	a.mu.RUnlock()
 
 	acked := make(map[string]bool, len(toSend))
+	// Official MessageAcknowledgement.SendDisplayedReport batches ids comma-joined per table.
+	groups := make(map[string][]string)
+	var groupOrder []string
 	for _, id := range toSend {
-		if err := client.SendReadReceipt(toJID, id, tablesByID[id], isRoom); err == nil {
-			acked[id] = true
-			sent++
+		tbl := tablesByID[id]
+		if _, ok := groups[tbl]; !ok {
+			groupOrder = append(groupOrder, tbl)
+		}
+		groups[tbl] = append(groups[tbl], id)
+	}
+	for _, tbl := range groupOrder {
+		ids := groups[tbl]
+		if err := client.SendReadReceipt(toJID, strings.Join(ids, ","), tbl, isRoom); err == nil {
+			for _, id := range ids {
+				acked[id] = true
+				sent++
+			}
 		}
 	}
 	if len(acked) > 0 {

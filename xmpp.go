@@ -179,6 +179,7 @@ type XMPPClient struct {
 	peerResources      map[string]string
 	roomsMu            sync.Mutex
 	joinedRooms        map[string]string
+	roomNames          map[string]string
 	lastRoomTypingSent map[string]time.Time
 }
 
@@ -348,6 +349,27 @@ func logGroupWireLine(line string) {
 	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), line)
 }
 
+func logFileRxLine(format string, args ...any) {
+	groupWireLogMu.Lock()
+	defer groupWireLogMu.Unlock()
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		return
+	}
+	dir := filepath.Join(base, "om-receiver")
+	_ = os.MkdirAll(dir, 0o755)
+	p := filepath.Join(dir, "file_rx.log")
+	if fi, err := os.Stat(p); err == nil && fi.Size() > 256*1024 {
+		_ = os.Remove(p)
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...))
+}
+
 func (c *XMPPClient) sendRaw(s string) error {
 	if strings.Contains(strings.ToLower(s), "@conference.") {
 		if end := strings.IndexByte(s, '>'); end > 0 {
@@ -435,14 +457,41 @@ func (c *XMPPClient) handshake(user, password string) error {
 	}
 
 	dec := xml.NewDecoder(c.reader)
-	if err := waitForElement(dec, "features"); err != nil {
+	features, err := readStreamFeatures(dec)
+	if err != nil {
 		return fmt.Errorf("server greeting failed: %w", err)
 	}
+	if features["starttls"] && features["register"] {
+		// Output Messenger negotiates STARTTLS before SASL when the server offers
+		// both register and starttls (OM.Client.XMPPClient.SendFeatures).
+		if err := c.sendRaw(`<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>`); err != nil {
+			return fmt.Errorf("starttls send failed: %w", err)
+		}
+		if err := waitForElement(dec, "proceed"); err != nil {
+			return fmt.Errorf("starttls negotiation failed: %w", err)
+		}
+		// OM.Client authenticates as the vendor name against its self-signed server cert with
+		// no custom validation in OM.Client; Go's verifier rejects that chain, so mirror the
+		// official client's effective trust here (same posture as the file relay dials below).
+		tlsConn := tls.Client(c.conn, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+		if err := tlsConn.Handshake(); err != nil {
+			return fmt.Errorf("tls handshake failed: %w", err)
+		}
+		c.conn = tlsConn
+		c.reader = bufio.NewReaderSize(tlsConn, 32*1024)
+		if err := c.openStream(); err != nil {
+			return fmt.Errorf("post-tls stream open failed: %w", err)
+		}
+		dec = xml.NewDecoder(c.reader)
+		if _, err := readStreamFeatures(dec); err != nil {
+			return fmt.Errorf("post-tls features failed: %w", err)
+		}
+	}
 
-	// SASL PLAIN with Output Messenger client attributes (from OM.Client.SaslHandler)
+	// SASL PLAIN (OM.Client.SaslHandler.CustomAuthMessage): the product build puts no os/device attrs on the wire.
 	plain := base64.StdEncoding.EncodeToString([]byte("\x00" + user + "\x00" + password))
 	authStanza := fmt.Sprintf(
-		`<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN' os='win^3.0.16.0' notwowayauth='1'>%s</auth>`,
+		`<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN' notwowayauth='1'>%s</auth>`,
 		plain,
 	)
 	if err := c.sendRaw(authStanza); err != nil {
@@ -522,14 +571,83 @@ func (c *XMPPClient) handshake(user, password string) error {
 		c.myJID = user + "@a/om"
 	}
 
-	// Session IQ
-	_ = c.sendRaw(`<iq type='set' id='sess_1'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>`)
+	// Session IQ: Output Messenger awaits the session result before roster/presence.
+	if err := c.sendRaw(`<iq type='set' id='sess_1'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>`); err != nil {
+		return fmt.Errorf("session send failed: %w", err)
+	}
+	if err := waitForIQResult(dec, "sess_1"); err != nil {
+		return err
+	}
 	// Roster IQ (OM.Client.XMPPClient.RequestRoster: minify & syncpersonalmessage on <iq> trigger pk + cmd='46')
 	_ = c.sendRaw(`<iq id='roster_1' type='get' userupdateddate='' groupupdateddate='' refreshdate='' minify='1' syncpersonalmessage='1'><query xmlns='jabber:iq:roster'/></iq>`)
-	// Initial presence
-	_ = c.sendRaw(`<presence><priority>0</priority></presence>`)
+	// Initial presence with Output Messenger's default priority 5
+	_ = c.sendRaw(`<presence><priority>5</priority></presence>`)
 
 	return nil
+}
+
+// readStreamFeatures consumes one <stream:features> element and returns the
+// local names of its direct children (starttls, register, mechanisms, bind, session).
+func readStreamFeatures(dec *xml.Decoder) (map[string]bool, error) {
+	features := make(map[string]bool)
+	depth := 0
+	seen := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return features, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if !seen {
+				if t.Name.Local != "features" {
+					continue
+				}
+				seen = true
+				depth = 1
+				continue
+			}
+			if depth == 1 {
+				features[t.Name.Local] = true
+			}
+			depth++
+		case xml.EndElement:
+			if seen {
+				depth--
+				if depth == 0 {
+					return features, nil
+				}
+			}
+		}
+	}
+}
+
+func waitForIQResult(dec *xml.Decoder, id string) error {
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("session response failed: %w", err)
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if se.Name.Local != "iq" {
+			_ = dec.Skip()
+			continue
+		}
+		var iq rawIQ
+		if err := dec.DecodeElement(&iq, &se); err != nil {
+			return fmt.Errorf("session decode failed: %w", err)
+		}
+		if iq.ID != id {
+			continue
+		}
+		if iq.Type == "error" {
+			return errors.New("server rejected session establishment")
+		}
+		return nil
+	}
 }
 
 func waitForElement(dec *xml.Decoder, localName string) error {
@@ -762,6 +880,10 @@ type rawXEvent struct {
 	Acknowledge     *struct{}   `xml:"acknowledge"`
 	Acknowledged    *struct{}   `xml:"acknowledged"`
 	Composing       *struct{}   `xml:"composing"`
+	Paused          *struct{}   `xml:"paused"`
+	Active          *struct{}   `xml:"active"`
+	Inactive        *struct{}   `xml:"inactive"`
+	Gone            *struct{}   `xml:"gone"`
 	Invite          *rawXInvite `xml:"invite"`
 }
 
@@ -924,6 +1046,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			CreatedAt:         time.Now(),
 		}
 		c.incomingMu.Unlock()
+		logFileRxLine("SI sid=%s hash=%s from=%s room=%v offline=%v size=%d encKeyLen=%d encSize=%d internal=%v", sid, siHash, iq.From, isRoom, isOffline, iq.SI.File.Size, len(encKey), encSize, isInternalSI)
 
 		// Accept XEP-0096 SI file transfer matching OM.File.dll Acceptfile verbatim:
 		// server-relayed offline/downloadprofile offers require offline='true' and sid='<sessionId>';
@@ -1126,6 +1249,9 @@ func mapOMShowStatus(show string) string {
 }
 
 func (c *XMPPClient) handleMessage(rm rawMessage) {
+	if strings.TrimSpace(rm.CRoomName) != "" {
+		c.rememberRoomName(bareJID(rm.From), rm.CRoomName)
+	}
 	// Output Messenger login presence + PhotoKey batch: <message type='custom' mt='5' cmd='46'><body>jid^show^pmsg^photoKey^...|...</body></message>
 	if rm.Type == "custom" && rm.Cmd == "46" {
 		if strings.TrimSpace(rm.Body) != "" {
@@ -1187,8 +1313,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		return
 	}
 
-	// Output Messenger live pin/unpin broadcast: <message type='custom' mt='5' cmd='142' from='...'><body>JSON_OR_EMPTY</body></message>
-	if rm.Type == "custom" && rm.Cmd == "142" {
+	// Output Messenger live pin/unpin broadcast: room cmd='142', DM cmd='151' (chatroom='0').
+	if rm.Type == "custom" && (rm.Cmd == "142" || rm.Cmd == "151") {
 		fromBare := bareJID(strings.TrimSpace(rm.From))
 		if fromBare != "" && c.cb.OnPinMessage != nil {
 			c.cb.OnPinMessage(XMPPPinEvent{
@@ -1323,6 +1449,16 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				}
 				if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
 					c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
+				}
+			}
+			return
+		}
+		if (xe.Paused != nil || xe.Active != nil || xe.Inactive != nil || xe.Gone != nil) && rm.Body == "" {
+			if c.cb.OnTyping != nil {
+				senderNick := roomSenderName(rm, isRoom)
+				isSelf := isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))
+				if !isSelf {
+					c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: false})
 				}
 			}
 			return
@@ -1546,6 +1682,30 @@ func (c *XMPPClient) SetSelfName(name string) {
 
 // EnsureJoinedRoom sends Output Messenger's MUC room join <presence> (ExtendsGroupChat.EnterRoom)
 // once per session per room (or again if selfName updated after roster load).
+func (c *XMPPClient) rememberRoomName(roomJID, name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	key := strings.ToLower(bareJID(roomJID))
+	if key == "" {
+		return
+	}
+	c.roomsMu.Lock()
+	if c.roomNames == nil {
+		c.roomNames = make(map[string]string)
+	}
+	c.roomNames[key] = name
+	c.roomsMu.Unlock()
+}
+
+func (c *XMPPClient) roomNameFor(roomJID string) string {
+	key := strings.ToLower(bareJID(roomJID))
+	c.roomsMu.Lock()
+	defer c.roomsMu.Unlock()
+	return c.roomNames[key]
+}
+
 func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
 	bare := bareJID(strings.TrimSpace(roomJID))
 	if bare == "" {
@@ -1570,9 +1730,13 @@ func (c *XMPPClient) EnsureJoinedRoom(roomJID string) error {
 	c.joinedRooms[key] = nick
 	c.roomsMu.Unlock()
 
+	extra := ""
+	if name := c.roomNameFor(bare); name != "" {
+		extra = fmt.Sprintf(` chatroom='1' chatroomname='%s'`, xmlEscape(name))
+	}
 	stanza := fmt.Sprintf(
-		`<presence to='%s/%s' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
-		xmlEscape(bare), xmlEscape(nick),
+		`<presence to='%s/%s'%s minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
+		xmlEscape(bare), xmlEscape(nick), extra,
 	)
 	if err := c.sendRaw(stanza); err != nil {
 		c.roomsMu.Lock()
@@ -1597,6 +1761,13 @@ func (c *XMPPClient) SendChatRoomForm(roomJID, roomName string, owners, admins, 
 	if bare == "" {
 		return errors.New("missing room JID")
 	}
+	// Official ChaRoom flow fetches the current muc#owner form before submitting.
+	getID := "rcg_" + generateHexID(6)
+	getStanza := fmt.Sprintf(
+		`<iq id='%s' from='%s' to='%s' type='get'><query xmlns='http://jabber.org/protocol/muc#owner'/></iq>`,
+		xmlEscape(getID), xmlEscape(c.myJID), xmlEscape(bare),
+	)
+	_, _ = c.sendIQAndWait(getID, getStanza, 5*time.Second)
 	id := "rc_" + generateHexID(6)
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	buildField := func(varName string, vals []string) string {
@@ -1643,9 +1814,10 @@ func (c *XMPPClient) CreateGroupChat(roomJID, roomName, ownerID string, memberUs
 	}
 	// 1. Enter room as owner (matching Output Messenger's ExtendsGroupChat.EnterRoom — no from attr)
 	joinStanza := fmt.Sprintf(
-		`<presence to='%s/%s' owner='1' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
-		xmlEscape(bare), xmlEscape(nick),
+		`<presence to='%s/%s' owner='1' chatroom='1' chatroomname='%s' minify='1'><x xmlns='http://jabber.org/protocol/muc'/></presence>`,
+		xmlEscape(bare), xmlEscape(nick), xmlEscape(strings.TrimSpace(roomName)),
 	)
+	c.rememberRoomName(bare, roomName)
 	if err := c.sendRaw(joinStanza); err != nil {
 		return err
 	}
@@ -1839,23 +2011,28 @@ func (c *XMPPClient) SendBuzz(toJID string) (string, error) {
 	return msgID, c.sendRaw(stanza)
 }
 
-// SendPinMessage sends Output Messenger's custom pin/unpin stanza (type='custom' mt='5' cmd='142').
-// Pass payloadJSON="" to unpin the current pinned message in the chat.
+// SendPinMessage mirrors Output Messenger's pin paths: room pins are cmd='142' with no
+// from attr (Actions.SendPinMessage), DM pins are cmd='151' chatroom='0' with from set
+// (Actions.SetPinMessage). Pass payloadJSON="" to unpin.
 func (c *XMPPClient) SendPinMessage(toJID string, isRoom bool, payloadJSON string) error {
 	id := generateMessageID()
-	roomAttr := ""
+	cmd := "151"
+	roomAttr := ` chatroom='0'`
+	fromAttr := fmt.Sprintf(` from='%s'`, xmlEscape(c.myJID))
 	if isRoom {
 		_ = c.EnsureJoinedRoom(toJID)
+		cmd = "142"
 		roomAttr = ` chatroom='1'`
+		fromAttr = ""
 	}
 	stanza := fmt.Sprintf(
-		`<message id='%s' to='%s' from='%s' type='custom' mt='5' cmd='142'%s><body>%s</body></message>`,
-		xmlEscape(id), xmlEscape(toJID), xmlEscape(c.myJID), roomAttr, xmlEscape(payloadJSON),
+		`<message id='%s' to='%s'%s type='custom' mt='5' cmd='%s'%s><body>%s</body></message>`,
+		xmlEscape(id), xmlEscape(toJID), fromAttr, cmd, roomAttr, xmlEscape(payloadJSON),
 	)
 	return c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoom, isFile bool) error {
+func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoom, isFile, isAdmin bool) error {
 	if tableName == "" {
 		tableName = "M" + time.Now().Format("200601")
 	}
@@ -1868,6 +2045,9 @@ func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoo
 	}
 	if isFile {
 		extra += ` file='1'`
+	}
+	if isAdmin {
+		extra += ` admin='1'`
 	}
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	stanza := fmt.Sprintf(
@@ -2072,6 +2252,23 @@ func generateHexID(nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
+func generateGUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// buildFileHash hashes sid+from+to. OM.Client.Func.BuildHash hashes the sid alone for
+// conference/groupfile targets, but this server silently drops SI offers whose hash uses
+// that shortcut (observed live: SI answered with sid+from+to, timed out with sid-only).
+// Server expectation wins over the client library shortcut here.
+func buildFileHash(sid, from, to string) string {
+	sum := sha1.Sum([]byte(sid + from + to))
+	return hex.EncodeToString(sum[:])
+}
+
 func jidDomain(jid string) string {
 	b := bareJID(jid)
 	if idx := strings.IndexByte(b, '@'); idx != -1 && idx+1 < len(b) {
@@ -2186,6 +2383,15 @@ func (c *XMPPClient) discoverStreamHost() {
 }
 
 func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck bool) (string, error) {
+	return c.sendFileInternal(toJID, filePath, caption, isRoom, needAck, "", "", false)
+}
+
+// SendFileForward mirrors OM.File.FileTransfer forward sends: SI iq carries rid='1', fileid, phash, dt.
+func (c *XMPPClient) SendFileForward(toJID, filePath, caption string, isRoom, needAck bool, fileID, parentHash string) (string, error) {
+	return c.sendFileInternal(toJID, filePath, caption, isRoom, needAck, fileID, parentHash, true)
+}
+
+func (c *XMPPClient) sendFileInternal(toJID, filePath, caption string, isRoom, needAck bool, fwdFileID, fwdParentHash string, isForward bool) (string, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return "", err
@@ -2234,7 +2440,7 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 	if isRoom {
 		_ = c.EnsureJoinedRoom(toJID)
 		extraIQ = fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(toJID))
-		extraSI = extraIQ
+		extraSI = fmt.Sprintf(` chatroom='1' chatroomkey='%s' indx='1'`, xmlEscape(toJID))
 	}
 	caption = strings.TrimSpace(caption)
 	descTag := ""
@@ -2248,26 +2454,34 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 		extraIQ += ` ack='1'`
 		extraSI += ` ack='1'`
 	}
+	if isForward {
+		extraIQ += fmt.Sprintf(` rid='1' fileid='%s' phash='%s'`, xmlEscape(fwdFileID), xmlEscape(fwdParentHash))
+	}
 
 	// 1. XEP-0096 SI File Transfer offer (OM reads hash/messageid/dt/indx/fdescription on <iq> itself)
 	var sid, initHash, acceptedTo string
 	var siResp rawIQ
 	var lastSIOfferErr error
 	for idx, cand := range targetCandidates {
+		// Bisect: capture-era SI that this server answered used ft_<hex> sids; GUID sids
+		// (OM.File default) pass DM but room SI times out. Keep ft_ until isolated.
 		sid = "ft_" + generateHexID(8)
-		initHashSum := sha1.Sum([]byte(sid + c.myJID + cand))
-		initHash = hex.EncodeToString(initHashSum[:])
+		initHash = buildFileHash(sid, c.myJID, cand)
 		siID := "si_" + generateHexID(4)
+		// This server build answers SI offers only with dt present (observed live);
+		// official OM.File omits it for plain sends, kept for server compatibility.
+		dtIQ := fmt.Sprintf(` dt='%s'`, xmlEscape(dt))
+		dtSI := dtIQ
 		siStanza := fmt.Sprintf(
-			`<iq id='%s' type='set' to='%s' from='%s' hash='%s' messageid='%s' dt='%s' indx='1'%s>`+
-				`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer' messageid='%s' dt='%s'%s>`+
+			`<iq id='%s' type='set' to='%s' from='%s' hash='%s' messageid='%s' indx='1'%s%s>`+
+				`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer' messageid='%s'%s%s>`+
 				`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'>%s<range/></file>`+
 				`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
 				`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
 				`</x></feature></si></iq>`,
 			xmlEscape(siID), xmlEscape(cand), xmlEscape(c.myJID),
-			xmlEscape(initHash), xmlEscape(msgID), xmlEscape(dt), extraIQ,
-			xmlEscape(sid), xmlEscape(msgID), xmlEscape(dt), extraSI,
+			xmlEscape(initHash), xmlEscape(msgID), dtIQ, extraIQ,
+			xmlEscape(sid), xmlEscape(msgID), dtSI, extraSI,
 			xmlEscape(fileName), xmlEscape(fileName), fileSize, descTag,
 		)
 		waitDur := 15 * time.Second
@@ -2296,6 +2510,7 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 		}
 	}
 	if lastSIOfferErr != nil {
+		logFileRxLine("SEND SI failed room=%v to=%s hash=%s sid=%s err=%v", isRoom, toJID, initHash, sid, lastSIOfferErr)
 		return "", lastSIOfferErr
 	}
 
@@ -2303,6 +2518,7 @@ func (c *XMPPClient) SendFile(toJID, filePath, caption string, isRoom, needAck b
 	if strings.TrimSpace(siResp.From) != "" {
 		targetJID = strings.TrimSpace(siResp.From)
 	}
+	logFileRxLine("SEND SI accepted room=%v target=%s respFrom=%s respType=%s respOffline=%q hash=%s sid=%s", isRoom, targetJID, siResp.From, siResp.Type, siResp.Offline, initHash, sid)
 	// Match OM.File.FileTransfer.SendStreamHosts: offline, chatroom, and enc live on <iq> itself
 	iqExtra := ` enc='0'`
 	if isRoom {
@@ -2477,14 +2693,23 @@ func omSSLRelayConnect(conn net.Conn, dst string) (net.Conn, error) {
 
 func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	sid := strings.TrimSpace(iq.Query.SID)
+	{
+		var hs []string
+		for _, sh := range iq.Query.StreamHosts {
+			hs = append(hs, fmt.Sprintf("jid=%s host=%s port=%d ssl=%q ssl2=%q", sh.JID, sh.Host, sh.Port, sh.SSL, sh.SSL2))
+		}
+		logFileRxLine("BS iq id=%s from=%s to=%s sid=%s enc=%s hosts=%d [%s]", iq.ID, iq.From, iq.To, sid, iq.Enc, len(hs), strings.Join(hs, "; "))
+	}
 	c.incomingMu.Lock()
 	pending, ok := c.incomingFiles[sid]
 	delete(c.incomingFiles, sid)
 	c.incomingMu.Unlock()
 	// Ignore unsolicited/internal bytestreams (no accepted SI offer)
 	if !ok {
+		logFileRxLine("BS MISS sid=%s (no pending SI)", sid)
 		return
 	}
+	logFileRxLine("BS HIT sid=%s hash=%s room=%v offline=%v size=%d socksDstPending=%s", sid, pending.Hash, pending.IsRoom, pending.IsOffline, pending.Size, pending.Hash)
 
 	// Order streamhosts:
 	// 1. Server relay (non-SSL 14127 first, then OM SSLFileRouter 14122) — avoids 20s stalls on unreachable peer LAN IPs
@@ -2614,6 +2839,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 
 	if sock == nil {
+		logFileRxLine("BS FAIL all hosts unreachable socksDst=%s hostsTried=%d", socksDst, len(orderedHosts))
 		_ = c.sendRaw(fmt.Sprintf(
 			`<iq type='error' id='%s' to='%s' from='%s'><error type='cancel'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>`,
 			xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID),
@@ -2621,6 +2847,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		return
 	}
 	defer sock.Close()
+	logFileRxLine("BS CONNECTED usedJID=%s socksDst=%s", usedJID, socksDst)
 
 	// Notify initiator that we connected to the streamhost (include hash, offline='true', chatroom='1' matching OM.File.dll SendStreamHostUsedResponse)
 	extraAttrs := ""
@@ -2703,6 +2930,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	written, copyErr := io.Copy(f, reader)
 	_ = f.Close()
 	if copyErr != nil || written == 0 || (expectedBytes > 0 && written < expectedBytes) {
+		logFileRxLine("BS COPYFAIL written=%d expected=%d enc=%v copyErr=%v", written, expectedBytes, isEncrypted, copyErr)
 		_ = os.Remove(tmpPath)
 		return
 	}
@@ -2737,6 +2965,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		}
 	}
 
+	logFileRxLine("BS DONE out=%s written=%d enc=%v", outPath, written, isEncrypted)
 	now := time.Now()
 	if pending.DT != "" {
 		for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339, "2006-01-02T15:04:05"} {
@@ -2841,7 +3070,7 @@ func (c *XMPPClient) SendPresence(presenceType, show, statusText string) error {
 		fmt.Fprintf(&b, "<show>%s</show>", xmlEscape(show))
 	}
 	fmt.Fprintf(&b, "<status>%s</status>", xmlEscape(statusText))
-	b.WriteString("<priority>0</priority></presence>")
+	b.WriteString("<priority>5</priority></presence>")
 	return c.sendRaw(b.String())
 }
 
@@ -2861,7 +3090,7 @@ func (c *XMPPClient) BroadcastPhotoKey(presenceType, show, statusText, photoKey 
 	} else {
 		b.WriteString("<x xmlns='vcard-temp:x:update'><photo/></x>")
 	}
-	b.WriteString("<priority>0</priority></presence>")
+	b.WriteString("<priority>5</priority></presence>")
 	return c.sendRaw(b.String())
 }
 

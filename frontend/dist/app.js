@@ -4908,13 +4908,8 @@
     if (!targets.length) return;
 
     const note = ($("forwardNoteInput")?.value || "").trim();
-    const sender = m.isOutgoing ? (state.status.selfName || state.auth.displayName || "You") : (m.from || m.peerName || "Sender");
     const isFile = Boolean(m.isFile || m.filePath);
-    const body = cleanBody(m);
-    const quotedLines = (body || m.fileName || "").split("\n").map((l) => `> ${l}`).join("\n");
-    const fwdText = note
-      ? `> **Forwarded from ${sender}**\n${quotedLines}\n\n${note}`
-      : `> **Forwarded from ${sender}**\n${quotedLines}`;
+    const origID = m.messageId || m.id || "";
 
     forwardState.sending = true;
     renderForwardList();
@@ -4923,13 +4918,13 @@
     for (const t of targets) {
       try {
         if (isFile) {
-          const cap = note || m.fileDescription || "";
           await api().SendMessage({
             targetName: t.title,
             targetKey: t.chatKey,
             targetType: t.isRoom ? "room" : "dm",
-            message: cap,
-            mode: "file",
+            message: note,
+            mode: "forward",
+            replyToID: origID,
             filePath: m.filePath || m.fileName || "",
           });
         } else {
@@ -4937,8 +4932,9 @@
             targetName: t.title,
             targetKey: t.chatKey,
             targetType: t.isRoom ? "room" : "dm",
-            message: fwdText,
-            mode: "chat",
+            message: note,
+            mode: "forward",
+            replyToID: origID,
           });
         }
         okCount++;
