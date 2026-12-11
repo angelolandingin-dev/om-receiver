@@ -32,7 +32,7 @@
     const nw = view.nw || img.naturalWidth;
     const nh = view.nh || img.naturalHeight;
     if (sw <= 0 || sh <= 0 || !nw || !nh) return;
-    const quarter = view.rot % 180 !== 0;
+    const quarter = Math.abs(view.rot) % 180 !== 0;
     const fit = Math.min(sw / (quarter ? nh : nw), sh / (quarter ? nw : nh), 1);
     img.style.maxWidth = "none";
     img.style.maxHeight = "none";
@@ -42,8 +42,9 @@
 
   function apply() {
     if (!els || !els.img) return;
-    const rot = ((view.rot % 360) + 360) % 360;
-    view.rot = rot;
+    // Keep the angle accumulated: normalising 270 + 90 to 0 makes the browser
+    // take the short way back through zero, so the fourth turn spins backwards.
+    const rot = view.rot;
     sizeImage();
     els.img.style.transform =
       `translate(${view.pan.x}px, ${view.pan.y}px) rotate(${rot}deg) ` +

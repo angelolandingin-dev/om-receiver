@@ -8397,5 +8397,10 @@
     }
   }
 
+  window.OutpostUI = {
+    confirm: showConfirmDialog,
+    toast: showToast,
+  };
+
   window.addEventListener("DOMContentLoaded", init);
 })();

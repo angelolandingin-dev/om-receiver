@@ -3646,12 +3646,25 @@ html[data-style="thread"] .msg-group:hover {
   gap: 12px;
   font-size: 13px;
   font-weight: 600;
+  flex-wrap: wrap;
+}
+
+/* A long file name used to shove the rotate, zoom and action buttons past the
+   card edge instead of shortening itself. */
+#lightboxTitle {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lightbox-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .lightbox-stage {
@@ -3718,6 +3731,19 @@ html[data-style="thread"] .msg-group:hover {
 .lb-tool svg {
   width: 17px;
   height: 17px;
+}
+
+/* A fifth circular arrow next to rotate-left reads as a second rotate button,
+   so reset is spelled out instead of drawn. */
+.lb-reset {
+  width: auto;
+  min-width: 0;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
 }
 
 .lb-zoom {
@@ -5960,6 +5986,13 @@ select, .text-input {
   opacity: 0.45;
 }
 
+/* The size is written by an encode that runs after the drag settles; dimming it
+   while that is in flight keeps a stale number from reading as the current one. */
+.ed-size.is-busy {
+  opacity: 0.45;
+  transition: opacity 0.15s ease;
+}
+
 .ed-angle {
   padding-left: 7px;
   border-left: 1px solid rgba(255, 255, 255, 0.12);
@@ -5993,11 +6026,21 @@ select, .text-input {
 /* --- floating dock --- */
 .ed-dock {
   position: absolute;
-  left: 50%;
+  /* Centred with left+right+margin, not left:50%, because an absolutely
+     positioned box with left:50% and no width is only allowed half the parent;
+     the wrap then fired with hundreds of pixels still free. */
+  left: 12px;
+  right: 12px;
+  margin: 0 auto;
   bottom: 16px;
-  transform: translateX(-50%);
+  width: max-content;
   display: flex;
   align-items: center;
+  /* The bar is wider than a narrow window once the straighten slider is in it,
+     so it wraps instead of pushing Cancel and Attach off the edge. */
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 5px;
   gap: 4px;
   padding: 6px;
   max-width: calc(100% - 24px);
@@ -6079,6 +6122,10 @@ select, .text-input {
   width: 13px;
   height: 13px;
   opacity: 0.7;
+}
+
+.ed-reset-chip {
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 .ed-chip:hover {
