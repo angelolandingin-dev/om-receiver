@@ -3501,10 +3501,13 @@ func (c *XMPPClient) uploadProfilePhotoTo(toJID, filePath string, isRoom bool) e
 		xmlEscape(siID), xmlEscape(toJID), xmlEscape(c.myJID), xmlEscape(initHash), xmlEscape(dt), uploadAttr,
 		xmlEscape(sid), xmlEscape(fileName), xmlEscape(fileName), info.Size(),
 	)
+	logFileRxLine("ROOMUPLOAD SI sent room=%v to=%s sid=%s file=%s size=%d", isRoom, toJID, sid, fileName, info.Size())
 	siResp, err := c.sendIQAndWait(siID, siStanza, 15*time.Second)
 	if err != nil {
+		logFileRxLine("ROOMUPLOAD SI wait failed room=%v err=%v", isRoom, err)
 		return fmt.Errorf("profile photo offer failed: %w", err)
 	}
+	logFileRxLine("ROOMUPLOAD SI result room=%v type=%s from=%s", isRoom, siResp.Type, siResp.From)
 	if siResp.Type == "error" {
 		return errors.New("profile photo offer rejected by server")
 	}
@@ -3532,8 +3535,10 @@ func (c *XMPPClient) uploadProfilePhotoTo(toJID, filePath string, isRoom bool) e
 	)
 	bsResp, err := c.sendIQAndWait(bsID, bsStanza, 15*time.Second)
 	if err != nil {
+		logFileRxLine("ROOMUPLOAD BS wait failed room=%v to=%s err=%v", isRoom, targetJID, err)
 		return fmt.Errorf("profile photo bytestream failed: %w", err)
 	}
+	logFileRxLine("ROOMUPLOAD BS result room=%v type=%s from=%s", isRoom, bsResp.Type, bsResp.From)
 	if bsResp.Type == "error" {
 		return errors.New("profile photo bytestream rejected by server")
 	}
@@ -3562,17 +3567,22 @@ func (c *XMPPClient) uploadProfilePhotoTo(toJID, filePath string, isRoom bool) e
 	}
 	defer sock.Close()
 	if err := socks5Connect(sock, initHash); err != nil {
+		logFileRxLine("ROOMUPLOAD socks failed room=%v err=%v", isRoom, err)
 		return err
 	}
+	logFileRxLine("ROOMUPLOAD socks ok room=%v addr=%s", isRoom, addr)
 	f, err := os.Open(filePath)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	_ = sock.SetDeadline(time.Now().Add(60 * time.Second))
-	if _, err := io.Copy(sock, f); err != nil {
+	written, err := io.Copy(sock, f)
+	if err != nil {
+		logFileRxLine("ROOMUPLOAD copy failed room=%v written=%d err=%v", isRoom, written, err)
 		return fmt.Errorf("profile photo upload interrupted: %w", err)
 	}
+	logFileRxLine("ROOMUPLOAD copied room=%v written=%d", isRoom, written)
 	// Keep socket open until server finishes reading the uploaded profile photo and closes the relay
 	_ = sock.SetReadDeadline(time.Now().Add(8 * time.Second))
 	_, _ = io.Copy(io.Discard, sock)

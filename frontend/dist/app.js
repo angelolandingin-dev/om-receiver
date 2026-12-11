@@ -4794,6 +4794,7 @@
       selected,
       roleById,
       photoPath: "",
+      previewUrl: "",
       removePhoto: false,
       avatarUrl: (room && room.avatarUrl) || "",
     };
@@ -4815,7 +4816,7 @@
     const wrap = $("editRoomPhotoWrap");
     const stateEl = $("editRoomPhotoState");
     if (!wrap || !editRoom) return;
-    const url = editRoom.removePhoto ? "" : editRoom.avatarUrl;
+    const url = editRoom.removePhoto ? "" : (editRoom.previewUrl || editRoom.avatarUrl);
     wrap.innerHTML = avatarInner(editRoom.name, true, url);
     if (stateEl) {
       stateEl.textContent = editRoom.removePhoto ? "Photo will be removed" : editRoom.photoPath ? "New photo selected" : "";
@@ -6461,6 +6462,7 @@
         if (picked) {
           editRoom.photoPath = picked;
           editRoom.removePhoto = false;
+          editRoom.previewUrl = (await api()?.PreviewImageDataURL?.(picked)) || "";
           updateEditRoomPhotoPreview();
         }
       };
@@ -6469,6 +6471,7 @@
       $("editRoomRemovePhotoBtn").onclick = () => {
         if (!editRoom) return;
         editRoom.photoPath = "";
+        editRoom.previewUrl = "";
         editRoom.removePhoto = true;
         updateEditRoomPhotoPreview();
       };
@@ -7634,6 +7637,7 @@
           { sep: true },
           ...(!isRoom ? [{ label: "Send Buzz ⚡", action: () => { selectConversation(key); executeSend("buzz"); } }] : []),
           { label: "Inspect Details", action: () => { selectConversation(key); state.inspectorOpen = true; renderInspector(); } },
+          ...(isRoom && c ? [{ label: "Edit Group…", action: () => { selectConversation(key); openEditRoomModal(c); } }] : []),
           { label: "Copy Name", action: () => { navigator.clipboard?.writeText(title); showToast("Copied name", "success", 1200); } },
         ];
         showContextMenu(e.clientX, e.clientY, items);
@@ -7650,6 +7654,7 @@
             { label: isConvoPinned(cur.key) ? "Unpin Conversation" : "Pin to Top", action: () => togglePinConvo(cur.key) },
             { label: isConvoMuted(cur.key) ? "Unmute Notifications" : "Mute Notifications", action: () => toggleMuteConvo(cur.key) },
             { label: "Copy Conversation Name", action: () => { navigator.clipboard?.writeText(cur.title); showToast("Copied", "success", 1200); } },
+            ...(cur.isRoom ? [{ label: "Edit Group…", action: () => openEditRoomModal(cur) }] : []),
           ] : []),
           { sep: true },
           { label: "Settings & Themes…", action: openSettings },

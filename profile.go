@@ -177,6 +177,16 @@ func encodeProfileJPEG(path string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// PreviewImageDataURL returns a downscaled JPEG data URL for an image file,
+// used to preview a picked photo before it is uploaded.
+func (a *App) PreviewImageDataURL(path string) (string, error) {
+	data, err := encodeProfileJPEG(strings.TrimSpace(path))
+	if err != nil {
+		return "", err
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
 func (a *App) PickProfilePhoto() (string, error) {
 	if a.ctx == nil {
 		return "", fmt.Errorf("window not ready")
