@@ -2026,8 +2026,8 @@ func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isR
 func (c *XMPPClient) SendBuzz(toJID string) (string, error) {
 	msgID := generateMessageID()
 	stanza := fmt.Sprintf(
-		`<message id='%s' to='%s' from='%s' type='chat' buzz='1'><body>BUZZ!</body></message>`,
-		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID),
+		`<message id='%s' to='%s' from='%s' type='chat' buzz='1' dt='%s'><body>BUZZ!</body></message>`,
+		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), xmlEscape(time.Now().UTC().Format("2006-01-02 15:04:05")),
 	)
 	return msgID, c.sendRaw(stanza)
 }
