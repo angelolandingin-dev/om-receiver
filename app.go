@@ -741,6 +741,7 @@ func (a *App) loadLocalHistory() {
 	a.profileDir = profileDir
 	a.meta = meta
 	a.applyLocalStars(msgs)
+	mergeSeenReaders(profileDir, msgs)
 	a.availableMonths = allMonths
 	a.loadedMonths = loadedMonths
 	a.messages = msgs
@@ -991,6 +992,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		}
 		a.availableMonths = allMonths
 		a.loadedMonths = loadedMonths
+		mergeSeenReaders(profileDir, diskMsgs)
 		a.messages = diskMsgs
 		if diskMeta.SelfName != "" {
 			a.status.SelfName = diskMeta.SelfName
@@ -2908,6 +2910,22 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 		return
 	}
 	logFileRxLine("RECEIPT-APP id=%s from=%s reader=%q disp=%v deliv=%v srvdeliv=%v", evID, ev.FromJID, ev.ReaderName, ev.Displayed, ev.Delivered, ev.ServerDelivered)
+	if ev.Displayed {
+		if reader := strings.TrimSpace(ev.ReaderName); reader != "" && !strings.Contains(reader, "@") {
+			a.mu.RLock()
+			if a.meta != nil {
+				if _, resolved := resolveRoomSender(a.meta, reader); resolved != "" {
+					reader = resolved
+				}
+			}
+			selfName := strings.TrimSpace(a.status.SelfName)
+			profDirSeen := a.profileDir
+			a.mu.RUnlock()
+			if !strings.Contains(reader, "@") && !strings.EqualFold(reader, selfName) {
+				recordRoomSeen(profDirSeen, ev.FromJID, evID, reader)
+			}
+		}
+	}
 	readUsersVal := ""
 	matched := false
 	a.mu.Lock()
@@ -2959,8 +2977,8 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 			username := a.auth.Username
 			tbl := a.messages[i].Table
 			seen := a.messages[i].SeenDate
-			readers := a.messages[i].ReadUsers
-			go updateOMLogReceipt(profDir, username, tbl, a.messages[i].MessageID, ev.Delivered, ev.ServerDelivered, seen, readers)
+			// Reader lists live in outpost_seen.db3, not the official OMLog.
+			go updateOMLogReceipt(profDir, username, tbl, a.messages[i].MessageID, ev.Delivered, ev.ServerDelivered, seen, "")
 			break
 		}
 	}
