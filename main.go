@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -14,14 +15,22 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-// Build-time variables overridden via -ldflags in CI releases.
+//go:embed VERSION
+var versionFile string
+
+// Build-time variables overridden via -ldflags in CI releases. When they are
+// not overridden, the embedded VERSION file supplies them so a local `go build`
+// cannot ship a stale version number.
 var (
-	AppVersion = "0.10.1"
+	AppVersion = ""
 	RepoOwner  = "angelolandingin-dev"
 	RepoName   = "outpost"
 )
 
 func main() {
+	if strings.TrimSpace(AppVersion) == "" {
+		AppVersion = strings.TrimSpace(versionFile)
+	}
 	waitForUpdate := false
 	for _, arg := range os.Args[1:] {
 		if arg == "--updated" {

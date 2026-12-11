@@ -1931,7 +1931,7 @@
     }
   }
 
-  function triggerBuzzAlert(senderName, forceSound = false, hideSettingsDuringPreview = false) {
+  function triggerBuzzAlert(senderName, forceSound = false, hideSettingsDuringPreview = false, convoKey = "") {
     const cfg = state.draftConfig || state.config;
     const settingsEl = $("settingsBackdrop");
     const shouldTemporarilyHide = hideSettingsDuringPreview && settingsEl && !settingsEl.classList.contains("hidden");
@@ -1944,6 +1944,10 @@
     }
 
     playBuzzSound(forceSound);
+
+    if (!hideSettingsDuringPreview && convoKey && convoKey !== state.activeConvo) {
+      selectConversation(convoKey);
+    }
 
     if (!hideSettingsDuringPreview && cfg.buzzBringToFront !== false && !cfg.doNotDisturb) {
       api()?.PopWindowForBuzz?.();
@@ -3532,11 +3536,15 @@
             <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
             ${cur.isRoom
               ? `<button class="insp-act-btn" data-insp-act="rename-room" title="Rename this group">Rename</button>
-                 <button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">+ Add</button>
-                 <button class="insp-act-btn danger" data-insp-act="leave-room" title="Leave group chat">Leave</button>
-                 <button class="insp-act-btn danger" data-insp-act="delete-room" title="Delete group chat and clear local history">Delete</button>`
+                 <button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">Invite</button>`
               : `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>`}
           </div>
+          ${cur.isRoom
+            ? `<div class="insp-actions insp-actions-danger">
+                 <button class="insp-act-btn ghost" data-insp-act="leave-room" title="Leave group chat">Leave group</button>
+                 <button class="insp-act-btn ghost danger-text" data-insp-act="delete-room" title="Delete group chat and clear local history">Delete chat</button>
+               </div>`
+            : ""}
         </div>
         <div class="insp-tabs" id="inspTabs">${tabsHtml}</div>
         <div class="insp-toolbar">
@@ -8133,7 +8141,7 @@
           ? `${msg.from} · ${msg.room}`
           : msg.from;
         if (msg.isBuzz || bodyPreview.toUpperCase() === "BUZZ!") {
-          triggerBuzzAlert(msg.from);
+          triggerBuzzAlert(msg.from, false, false, key);
           pushPersistentNotif({ convoKey: key, sender: notifSender, text: "Sent you an urgent Buzz!", urgent: true });
         } else {
           playMessageSound();
