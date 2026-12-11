@@ -8314,7 +8314,7 @@
       if (!bar || !label) return;
       const active = getActiveConversationObj();
       const activeKey = active ? String(active.chatKey || active.title || "").toLowerCase() : "";
-      const names = Array.from(typers.keys()).filter(Boolean);
+      const names = Array.from(typers.values()).map((v) => (v && v.name) || "").filter(Boolean);
       if (!names.length || key !== activeKey) {
         bar.classList.add("hidden");
         return;
@@ -8350,18 +8350,24 @@
       state.typers = state.typers || {};
       const typers = state.typers[typingKey] || new Map();
       const who = cur.isRoom ? (String(ev.senderName || "").trim() || "Someone") : cur.title;
-      if (ev.typing) typers.set(who, Date.now());
-      else typers.delete(who);
+      const tid = String(ev.typerId || "").trim() || who;
+      const now = Date.now();
+      // Prune stale entries on every event so a typer who stopped cannot linger
+      // while others keep typing (send cadence is 3s, expiry 4.5s).
+      typers.forEach((v, id) => { if (!v || now - v.ts > 4500) typers.delete(id); });
+      if (ev.typing) typers.set(tid, { name: who, ts: now });
+      else typers.delete(tid);
       state.typers[typingKey] = typers;
       renderTypingBar(typingKey, typers);
-      clearTimeout(state.typingTimer);
-      state.typingTimer = setTimeout(() => {
-        const live = new Map();
-        const cut = Date.now() - 5000;
-        typers.forEach((ts, name) => { if (ts > cut) live.set(name, ts); });
+      state.typingTimers = state.typingTimers || {};
+      clearTimeout(state.typingTimers[typingKey]);
+      state.typingTimers[typingKey] = setTimeout(() => {
+        const live = state.typers[typingKey] || new Map();
+        const cut = Date.now() - 4500;
+        live.forEach((v, id) => { if (!v || v.ts <= cut) live.delete(id); });
         state.typers[typingKey] = live;
         renderTypingBar(typingKey, live);
-      }, 5200);
+      }, 4700);
     });
 
     window.runtime.EventsOn("om:status", (status) => {

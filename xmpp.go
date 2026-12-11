@@ -1522,12 +1522,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 		if xe.Composing != nil && rm.Body == "" {
 			if c.cb.OnTyping != nil {
-				senderNick := ""
-				if isRoom {
-					if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
-						senderNick = strings.TrimSpace(rm.From[idx+1:])
-					}
-				}
+				senderNick := roomSenderName(rm, isRoom)
 				if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
 					c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
 				}

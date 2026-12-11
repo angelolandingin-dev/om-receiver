@@ -2846,20 +2846,45 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 
 func (a *App) handleXMPPTyping(ev XMPPTypingEvent) {
 	senderName := strings.TrimSpace(ev.SenderName)
+	typerID := ""
 	if ev.IsRoom {
 		a.mu.RLock()
 		if isLeftRoomKey(a.config.LeftRooms, ev.FromJID) {
 			a.mu.RUnlock()
 			return
 		}
+		// Room typing arrives under several identity shapes (resource display
+		// name, fu ServerUserID, fromname). Canonicalize to one stable typer:
+		// ServerUserID when resolvable, else the lowercased name. Unnamed room
+		// events (self echoes without fu) are dropped, never shown as Someone.
 		if senderName != "" && a.meta != nil {
-			if _, resolved := resolveRoomSender(a.meta, senderName); resolved != "" {
+			if uid, resolved := resolveRoomSender(a.meta, senderName); resolved != "" {
 				senderName = resolved
+				if uid > 0 {
+					typerID = fmt.Sprintf("u%d", uid)
+				}
+			}
+		}
+		if typerID == "" {
+			if uidStr := jidLocalPart(senderName); uidStr != "" && uidStr == senderName {
+				typerID = "u" + uidStr
+			} else if senderName != "" {
+				typerID = "n:" + strings.ToLower(senderName)
 			}
 		}
 		selfName := strings.TrimSpace(a.status.SelfName)
+		myUID := ""
+		if a.auth.MyJID != "" {
+			myUID = jidLocalPart(bareJID(a.auth.MyJID))
+		}
 		a.mu.RUnlock()
-		if senderName != "" && selfName != "" && strings.EqualFold(senderName, selfName) {
+		if senderName == "" {
+			return
+		}
+		if selfName != "" && strings.EqualFold(senderName, selfName) {
+			return
+		}
+		if myUID != "" && typerID == "u"+myUID {
 			return
 		}
 	}
@@ -2867,6 +2892,7 @@ func (a *App) handleXMPPTyping(ev XMPPTypingEvent) {
 		runtime.EventsEmit(a.ctx, "om:typing", map[string]any{
 			"fromJid":    ev.FromJID,
 			"senderName": senderName,
+			"typerId":    typerID,
 			"isRoom":     ev.IsRoom,
 			"typing":     ev.Typing,
 		})
