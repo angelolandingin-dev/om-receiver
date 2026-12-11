@@ -1973,14 +1973,39 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 		}
 		c.lastRoomTypingSent[strings.ToLower(bareJID(toJID))] = time.Now()
 		c.roomsMu.Unlock()
-		msgType = "groupchat"
-		extra = ` chatroom='1'`
+		return c.sendRaw(c.roomTypingStanza(toJID))
 	}
 	stanza := fmt.Sprintf(
 		`<message to='%s' from='%s' type='%s'%s/>`,
 		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra,
 	)
 	return c.sendRaw(stanza)
+}
+
+// roomTypingStanza mirrors Output Messenger's room typing: the server rewrites
+// `from` to the bare room JID, so the sender travels in fu/fromname.
+// Without them a relayed typist has no identity and receivers show "Someone".
+func (c *XMPPClient) roomTypingStanza(roomJID string) string {
+	extra := ""
+	if uid := jidLocalPart(c.myJID); uid != "" {
+		extra += fmt.Sprintf(` fu='%s'`, xmlEscape(uid))
+	}
+	if nick := c.roomOccupantNick(); nick != "" {
+		extra += fmt.Sprintf(` fromname='%s'`, xmlEscape(nick))
+	}
+	return fmt.Sprintf(
+		`<message to='%s' from='%s' type='groupchat' chatroom='1'%s/>`,
+		xmlEscape(roomJID), xmlEscape(c.myJID), extra,
+	)
+}
+
+// roomOccupantNick is the name this session joined the room under, which is also
+// what the room puts in the resource of relayed stanzas.
+func (c *XMPPClient) roomOccupantNick() string {
+	if n := strings.TrimSpace(c.selfName); n != "" {
+		return strings.NewReplacer("/", " ", "\n", " ", "\r", " ").Replace(n)
+	}
+	return jidLocalPart(c.myJID)
 }
 
 // SendStarMessage mirrors StarredMessagesHelper.SendStarredMessage / SendDeleteStarredMessage.

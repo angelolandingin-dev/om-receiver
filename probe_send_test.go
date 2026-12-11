@@ -1,4 +1,4 @@
-﻿//go:build probe
+//go:build probe
 
 package main
 
@@ -94,6 +94,90 @@ func TestProbeRawStanza(t *testing.T) {
 	}
 	t.Logf("sent raw stanza (%d bytes)", len(raw))
 	time.Sleep(3 * time.Second)
+}
+
+// Sends the same room typing notification in several shapes and reports what the
+// server hands back to a room member, so the form that keeps the sender's name
+// can be chosen instead of guessed.
+func TestProbeTypingVariants(t *testing.T) {
+	room := envOr("PROBE_ROOM", "a_20261210145541@conference.100.110.197.61")
+
+	path := filepath.Join(os.Getenv("APPDATA"), "om-receiver", "config.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	var cfg struct {
+		ServerHost    string `json:"serverHost"`
+		ServerPort    int    `json:"serverPort"`
+		Username      string `json:"username"`
+		SavedPassword string `json:"savedPassword"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+
+	events := make(chan string, 64)
+	creds := XMPPCredentials{
+		Host: cfg.ServerHost, Port: cfg.ServerPort,
+		Username: cfg.Username, Password: cfg.SavedPassword,
+		SelfName: envOr("PROBE_NICK", "Mark Angelo Landingin"),
+	}
+	c, err := DialAndLoginXMPP(creds, XMPPCallbacks{
+		OnTyping: func(ev XMPPTypingEvent) {
+			events <- fmt.Sprintf("from=%q name=%q room=%v typing=%v", ev.FromJID, ev.SenderName, ev.IsRoom, ev.Typing)
+		},
+	})
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	defer c.Close()
+	time.Sleep(1200 * time.Millisecond)
+	if err := c.EnsureJoinedRoom(room); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+
+	uid := jidLocalPart(c.myJID)
+	nick := strings.TrimSpace(c.selfName)
+	// The client drops what looks like its own echo; disable that here so every
+	// shape is reported instead of swallowed.
+	c.selfName = "probe filter off"
+
+	variants := []struct{ label, stanza string }{
+		{"A current: from=me", fmt.Sprintf(`<message to='%s' from='%s' type='groupchat' chatroom='1'/>`, room, c.myJID)},
+		{"B no from", fmt.Sprintf(`<message to='%s' type='groupchat' chatroom='1'/>`, room)},
+		{"C from=room/nick", fmt.Sprintf(`<message to='%s' from='%s/%s' type='groupchat' chatroom='1'/>`, room, room, nick)},
+		{"D fu+fromname", fmt.Sprintf(`<message to='%s' type='groupchat' chatroom='1' fu='%s' fromname='%s'/>`, room, uid, nick)},
+		{"E from=me+fu", fmt.Sprintf(`<message to='%s' from='%s' type='groupchat' chatroom='1' fu='%s'/>`, room, c.myJID, uid)},
+	}
+
+	for _, v := range variants {
+		// Keep the self-echo timer out of the way; the filter is disabled anyway.
+		c.roomsMu.Lock()
+		if c.lastRoomTypingSent == nil {
+			c.lastRoomTypingSent = map[string]time.Time{}
+		}
+		c.lastRoomTypingSent[strings.ToLower(bareJID(room))] = time.Now()
+		c.roomsMu.Unlock()
+
+		if err := c.sendRaw(v.stanza); err != nil {
+			t.Logf("%s -> send error: %v", v.label, err)
+			continue
+		}
+		time.Sleep(1100 * time.Millisecond)
+		var got []string
+	drain:
+		for {
+			select {
+			case ev := <-events:
+				got = append(got, ev)
+			default:
+				break drain
+			}
+		}
+		t.Logf("%s -> %d echo(s): %s", v.label, len(got), strings.Join(got, " | "))
+	}
 }
 
 func probeOMLogPath() string {
