@@ -482,6 +482,7 @@ func (a *App) UploadRoomPhoto(req RoomPhotoUploadRequest) (SendResult, error) {
 	a.mu.RLock()
 	client := a.xmpp
 	profDir := a.profileDir
+	myIDPart := jidLocalPart(bareJID(a.auth.MyJID))
 	roomBare := ""
 	if a.meta != nil {
 		want := strings.ToLower(strings.TrimSpace(req.ChatKey))
@@ -506,7 +507,12 @@ func (a *App) UploadRoomPhoto(req RoomPhotoUploadRequest) (SendResult, error) {
 	if err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
-	photoKey := fmt.Sprintf("RP%s%s.jpg", generateHexID(6), time.Now().Format("0102150405"))
+	// Official key pattern: C{UserId}{MMddhhmmss}.jpg; the server stores the
+	// file under the sent filename and broadcasts it as the new key.
+	if myIDPart == "" {
+		myIDPart = generateHexID(6)
+	}
+	photoKey := fmt.Sprintf("C%s%s.jpg", myIDPart, time.Now().Format("0102150405"))
 	tmpPhoto := filepath.Join(os.TempDir(), photoKey)
 	if err := os.WriteFile(tmpPhoto, photoJPEG, 0o600); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err

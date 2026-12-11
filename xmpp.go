@@ -3482,7 +3482,12 @@ func (c *XMPPClient) uploadProfilePhotoTo(toJID, filePath string, isRoom bool) e
 	fileName := filepath.Base(filePath)
 	sid := sidPrefix + generateHexID(8)
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
-	initHashSum := sha1.Sum([]byte(sid + c.myJID + toJID))
+	// Func.BuildHash: conference/groupfile JIDs hash the sid alone.
+	hashInput := sid + c.myJID + toJID
+	if isRoom || strings.Contains(toJID, "conference.") || strings.Contains(toJID, "groupfile.") {
+		hashInput = sid
+	}
+	initHashSum := sha1.Sum([]byte(hashInput))
 	initHash := hex.EncodeToString(initHashSum[:])
 
 	siID := "si_" + generateHexID(4)
@@ -3505,7 +3510,7 @@ func (c *XMPPClient) uploadProfilePhotoTo(toJID, filePath string, isRoom bool) e
 	}
 
 	targetJID := toJID
-	if strings.TrimSpace(siResp.From) != "" {
+	if !isRoom && strings.TrimSpace(siResp.From) != "" {
 		targetJID = strings.TrimSpace(siResp.From)
 	}
 	// Match OM.File.FileTransfer.SendStreamHosts: offline='true' and enc='0' must be on <iq> itself
