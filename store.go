@@ -557,6 +557,29 @@ func updateOMDBChatRoomMeta(profileDir, roomKey string, notification bool, dt st
 	_, _ = db.Exec(`UPDATE om_chatroom SET chatroom_notification = ?, updated_date = COALESCE(NULLIF(?, ''), updated_date), is_remote_server = ?, remote_server_id = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, n, strings.TrimSpace(dt), r, strconv.FormatInt(rsid, 10), key, key)
 }
 
+func deleteOMDBChatRoom(profileDir string, chatroomID int64, key string) {
+	if strings.TrimSpace(profileDir) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if chatroomID > 0 {
+		_, _ = db.Exec(`DELETE FROM om_chatroom WHERE chatroom_id = ?`, chatroomID)
+		return
+	}
+	k := strings.TrimSpace(key)
+	if k != "" {
+		_, _ = db.Exec(`DELETE FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, k, k)
+	}
+}
+
 func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return

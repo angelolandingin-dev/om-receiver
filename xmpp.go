@@ -191,7 +191,7 @@ type XMPPCallbacks struct {
 	OnProfileZip       func(zipPath string)
 	OnRoomProfileZip   func(zipPath string)
 	OnRoomPhotoKey     func(roomBare, photoKey string)
-	OnRoomListSync     func(body string)
+	OnRoomListSync     func(body string, rsid int64)
 	OnRoomConfig       func(ev XMPPRoomConfigEvent)
 	OnReadSync         func(ev XMPPReadSyncEvent)
 	OnDisconnected     func(err error)
@@ -671,6 +671,23 @@ func (c *XMPPClient) RequestReadMessages(rmtype string, ids []string, ackUID int
 	return c.sendRaw(stanza)
 }
 
+// RequestRoomConfig mirrors ChatRoom.RequestChatRoomConfigurationForm: a
+// muc#owner GET for one room; the result IQ is applied by the roomconfig gate.
+func (c *XMPPClient) RequestRoomConfig(roomBare string, rsid int64) error {
+	bare := bareJID(strings.TrimSpace(roomBare))
+	if bare == "" {
+		return nil
+	}
+	rsidAttr := ""
+	if rsid > 0 {
+		rsidAttr = fmt.Sprintf(` rsid='%d'`, rsid)
+	}
+	stanza := fmt.Sprintf(`<iq id='OM_%s' from='%s' to='%s' type='get'%s><query xmlns='http://jabber.org/protocol/muc#owner'/></iq>`,
+		generateHexID(6), xmlEscape(c.myJID), xmlEscape(bare), rsidAttr)
+	logFileRxLine("ROOMCONFIGTX get room=%s rsid=%d", bare, rsid)
+	return c.sendRaw(stanza)
+}
+
 // RequestGroupAckLog mirrors ChatRoom.RequestAcknowledgedGroupChatMessage (cmd=74, rmtype=GA).
 func (c *XMPPClient) RequestGroupAckLog(mid string) error {
 	if strings.TrimSpace(mid) == "" {
@@ -969,6 +986,7 @@ type rawMessage struct {
 	Matched        string             `xml:"matched,attr"`
 	LastSyncID     string             `xml:"lastsyncid,attr"`
 	Amid           string             `xml:"amid,attr"`
+	RSID           string             `xml:"rsid,attr"`
 	Body           string             `xml:"body"`
 	Subject        string             `xml:"subject"`
 	XList          []rawXEvent        `xml:"x"`
@@ -1671,7 +1689,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	// "roomKey|updatedDate|photoKey|lastMsgDate" entries.
 	if rm.Type == "custom" && rm.Cmd == "44" && strings.TrimSpace(rm.Body) != "" {
 		if c.cb.OnRoomListSync != nil {
-			c.cb.OnRoomListSync(rm.Body)
+			rsid64, _ := strconv.ParseInt(strings.TrimSpace(rm.RSID), 10, 64)
+			c.cb.OnRoomListSync(rm.Body, rsid64)
 		}
 		return
 	}

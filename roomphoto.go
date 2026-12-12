@@ -53,10 +53,20 @@ func writeRoomProfilePhoto(profileDir, fileName string, data []byte) {
 	}
 }
 
+func deleteRoomPhotoFiles(profileDir, photoKey string) {
+	key := strings.TrimSpace(photoKey)
+	if key == "" || strings.TrimSpace(profileDir) == "" {
+		return
+	}
+	for _, sub := range []string{"Chatroom", filepath.Join("Chatroom", "Big"), filepath.Join("Chatroom", "Small")} {
+		_ = os.Remove(filepath.Join(profileDir, sub, key))
+	}
+}
+
 // handleRoomListSync processes the cmd='44' reply (ChatRoom.RequestChatRoomLog):
 // entries are "roomKey|updatedDate|photoKey|lastMsgDate". This is how official
 // learns server photo keys the local DB does not have yet.
-func (a *App) handleRoomListSync(body string) {
+func (a *App) handleRoomListSync(body string, rsid int64) {
 	type pending struct{ roomBare, serverKey string }
 	var updates []pending
 	a.mu.Lock()
@@ -67,12 +77,25 @@ func (a *App) handleRoomListSync(body string) {
 	}
 	entries := strings.Split(strings.TrimSpace(body), ",")
 	var addedRooms []Chatroom
+	serverKeys := make(map[string]bool)
+	for _, e := range entries {
+		k := strings.TrimSpace(e)
+		if idx := strings.Index(k, "|"); idx >= 0 {
+			k = k[:idx]
+		}
+		if kb := strings.ToLower(bareJID(strings.TrimSpace(k))); kb != "" {
+			serverKeys[kb] = true
+		}
+	}
+	var configFetches []string
+	var deletedRooms []Chatroom
 	for _, e := range entries {
 		f := strings.Split(strings.TrimSpace(e), "|")
 		if len(f) < 3 {
 			continue
 		}
 		roomKey := strings.TrimSpace(f[0])
+		updatedDate := strings.TrimSpace(f[1])
 		serverKey := strings.TrimSpace(f[2])
 		if roomKey == "" {
 			continue
@@ -94,6 +117,9 @@ func (a *App) handleRoomListSync(body string) {
 				rc.PhotoKey = serverKey
 				rc.AvatarURL = loadRoomAvatarDataURL(profDir, serverKey)
 				updates = append(updates, pending{roomBare: roomKey, serverKey: serverKey})
+			}
+			if updatedDate == "" || rc.UpdatedDate == "" || updatedDate != rc.UpdatedDate {
+				configFetches = append(configFetches, roomKey)
 			}
 			break
 		}
@@ -126,20 +152,57 @@ func (a *App) handleRoomListSync(body string) {
 		a.meta.RoomsByKey[roomKey] = nr
 		a.meta.RoomCanonicalKey[roomKey] = roomKey
 		addedRooms = append(addedRooms, nr)
+		configFetches = append(configFetches, roomKey)
+	}
+	if len(serverKeys) > 0 {
+		kept := a.meta.Chatrooms[:0]
+		for _, rc := range a.meta.Chatrooms {
+			inScope := (rsid == 0 && !rc.IsRemoteServer) || (rsid > 0 && rc.RemoteServerID == rsid)
+			canon := strings.ToLower(bareJID(rc.Key))
+			if canon == "" {
+				canon = strings.ToLower(bareJID(rc.NewKey))
+			}
+			if inScope && (canon == "" || !serverKeys[canon]) {
+				deletedRooms = append(deletedRooms, rc)
+				continue
+			}
+			kept = append(kept, rc)
+		}
+		if len(deletedRooms) > 0 {
+			a.meta.Chatrooms = kept
+			a.meta.RoomsByKey = make(map[string]Chatroom)
+			a.meta.RoomCanonicalKey = make(map[string]string)
+			for _, rc := range kept {
+				if rc.Key != "" {
+					a.meta.RoomsByKey[rc.Key] = rc
+					a.meta.RoomCanonicalKey[rc.Key] = rc.Key
+				}
+				if rc.NewKey != "" {
+					a.meta.RoomsByKey[rc.NewKey] = rc
+					a.meta.RoomCanonicalKey[rc.NewKey] = rc.Key
+				}
+			}
+		}
 	}
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
-	if len(updates) > 0 || len(addedRooms) > 0 {
+	if len(updates) > 0 || len(addedRooms) > 0 || len(deletedRooms) > 0 {
 		roomsCopy = append([]Chatroom(nil), a.meta.Chatrooms...)
 		contactsCopy = append([]Contact(nil), a.meta.Contacts...)
 	}
 	client := a.xmpp
 	a.mu.Unlock()
 
-	if len(updates) == 0 && len(addedRooms) == 0 {
+	logFileRxLine("ROOMLIST sync entries=%d updates=%d added=%d deleted=%d fetches=%d rsid=%d", len(entries), len(updates), len(addedRooms), len(deletedRooms), len(configFetches), rsid)
+	for _, dr := range deletedRooms {
+		go deleteOMDBChatRoom(profDir, dr.ChatroomID, dr.Key)
+		if dr.PhotoKey != "" {
+			deleteRoomPhotoFiles(profDir, dr.PhotoKey)
+		}
+	}
+	if len(updates) == 0 && len(addedRooms) == 0 && len(deletedRooms) == 0 && len(configFetches) == 0 {
 		return
 	}
-	logFileRxLine("ROOMLIST sync entries=%d updates=%d added=%d", len(entries), len(updates), len(addedRooms))
 	for _, nr := range addedRooms {
 		_ = insertOMDBChatRoom(profDir, nr)
 	}
@@ -158,6 +221,11 @@ func (a *App) handleRoomListSync(body string) {
 	}
 	if client != nil && len(downloads) > 0 {
 		_ = client.RequestDownloadRoomProfiles(downloads)
+	}
+	if client != nil {
+		for _, rk := range configFetches {
+			_ = client.RequestRoomConfig(rk, rsid)
+		}
 	}
 }
 
