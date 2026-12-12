@@ -2246,6 +2246,12 @@ func (a *App) handleRoomConfig(ev XMPPRoomConfigEvent) {
 		}
 		r.AllowLeave = ev.LeaveRoom
 		r.AdminOnly = ev.AdminOnly
+		if ev.DT != "" {
+			r.UpdatedDate = ev.DT
+		}
+		r.Notification = ev.Notify == nil || *ev.Notify
+		r.IsRemoteServer = ev.RemoteServer
+		r.RemoteServerID = ev.RemoteServerID
 		if ev.PinMessage != nil {
 			r.PinMessage = strings.TrimSpace(*ev.PinMessage)
 		}
@@ -2268,13 +2274,17 @@ func (a *App) handleRoomConfig(ev XMPPRoomConfigEvent) {
 		roomCopy = *r
 	} else {
 		roomCopy = Chatroom{
-			Key:        roomBare,
-			NewKey:     roomBare,
-			Name:       strings.TrimSpace(ev.Name),
-			AllowLeave: ev.LeaveRoom,
-			AdminOnly:  ev.AdminOnly,
-			IsActive:   true,
-			Members:    newMembers,
+			Key:            roomBare,
+			NewKey:         roomBare,
+			Name:           strings.TrimSpace(ev.Name),
+			AllowLeave:     ev.LeaveRoom,
+			AdminOnly:      ev.AdminOnly,
+			Notification:   ev.Notify == nil || *ev.Notify,
+			UpdatedDate:    ev.DT,
+			IsRemoteServer: ev.RemoteServer,
+			RemoteServerID: ev.RemoteServerID,
+			IsActive:       true,
+			Members:        newMembers,
 		}
 		if roomCopy.Name == "" {
 			roomCopy.Name = jidLocalPart(roomBare)
@@ -2312,6 +2322,10 @@ func (a *App) handleRoomConfig(ev XMPPRoomConfigEvent) {
 	id := insertOMDBChatRoom(profDir, roomCopy)
 	updateOMDBChatRoomAdminOnly(profDir, roomBare, roomCopy.AdminOnly)
 	updateOMDBChatRoomLeaveRoom(profDir, roomBare, roomCopy.AllowLeave)
+	updateOMDBChatRoomMeta(profDir, roomBare, roomCopy.Notification, roomCopy.UpdatedDate, roomCopy.IsRemoteServer, roomCopy.RemoteServerID)
+	if ev.PinMessage != nil {
+		updateOMDBPinMessage(profDir, 0, roomBare, roomCopy.PinMessage)
+	}
 	if ev.PhotoKey != nil {
 		updateOMDBChatRoomPhotoKey(profDir, roomBare, roomCopy.PhotoKey)
 	}

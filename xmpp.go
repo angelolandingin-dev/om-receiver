@@ -142,15 +142,19 @@ type XMPPRoomPresenceEvent struct {
 // XMPPRoomConfigEvent mirrors the fields official ChatRoom.CreateChatRoom
 // reads from a muc#owner roomconfig IQ relayed by the server.
 type XMPPRoomConfigEvent struct {
-	RoomBare   string
-	Name       string
-	LeaveRoom  bool
-	AdminOnly  bool
-	PhotoKey   *string // nil when the pkey attr is absent
-	PinMessage *string // nil when the pinmsg attr is absent
-	Owners     []string
-	Admins     []string
-	Members    []string
+	RoomBare       string
+	Name           string
+	LeaveRoom      bool
+	AdminOnly      bool
+	PhotoKey       *string // nil when the pkey attr is absent
+	PinMessage     *string // nil when the pinmsg attr is absent
+	DT             string
+	Notify         *bool // nil when the notify attr is absent
+	RemoteServer   bool
+	RemoteServerID int64
+	Owners         []string
+	Admins         []string
+	Members        []string
 }
 
 type XMPPCallbacks struct {
@@ -1041,12 +1045,25 @@ func parseRoomConfigIQ(iq rawIQ) (XMPPRoomConfigEvent, bool) {
 		pm := strings.TrimSpace(v)
 		ev.PinMessage = &pm
 	}
+	ev.DT = strings.TrimSpace(iq.DT)
+	if v, ok := attrs["notify"]; ok {
+		n := v == "1"
+		ev.Notify = &n
+	}
+	ev.RemoteServer = attrs["remoteserver"] == "1"
+	if v, ok := attrs["rsid"]; ok {
+		ev.RemoteServerID, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	}
 	if iq.Query.X != nil {
 		for _, f := range iq.Query.X.Fields {
 			name := strings.ToLower(strings.TrimSpace(f.Var))
 			vals := make([]string, 0, len(f.Values))
 			for _, v := range f.Values {
-				if b := bareJID(strings.TrimSpace(v)); b != "" {
+				v = strings.TrimSpace(v)
+				if idx := strings.Index(v, "||"); idx >= 0 {
+					v = v[:idx]
+				}
+				if b := bareJID(v); b != "" {
 					vals = append(vals, b)
 				}
 			}

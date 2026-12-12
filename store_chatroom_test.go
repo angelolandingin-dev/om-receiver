@@ -22,6 +22,8 @@ func TestInsertOMDBChatRoomPersistsEmptyGroup(t *testing.T) {
 			chatroom_new_name NVARCHAR(100), photo_key NVARCHAR(100),
 			chatroom_new_key NVARCHAR(100), admin_only_chat BOOLEAN,
 			leave_room BOOLEAN,
+			chatroom_notification BOOLEAN, updated_date NVARCHAR(50),
+			is_remote_server BOOLEAN, remote_server_id INTEGER,
 			is_active BOOLEAN, pin_message NTEXT)`,
 		`CREATE TABLE om_chatroom_user (
 			chatroom_user_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,

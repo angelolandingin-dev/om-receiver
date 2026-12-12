@@ -57,9 +57,13 @@ type Chatroom struct {
 	PinMessage string           `json:"pinMessage"`
 	PhotoKey   string           `json:"photoKey,omitempty"`
 	AvatarURL  string           `json:"avatarUrl"`
-	AdminOnly  bool             `json:"adminOnly"`
-	AllowLeave bool             `json:"allowLeave"`
-	IsActive   bool             `json:"isActive"`
+	AdminOnly      bool             `json:"adminOnly"`
+	AllowLeave     bool             `json:"allowLeave"`
+	Notification   bool             `json:"chatroomNotification"`
+	UpdatedDate    string           `json:"updatedDate"`
+	IsRemoteServer bool             `json:"isRemoteServer"`
+	RemoteServerID int64            `json:"remoteServerId"`
+	IsActive       bool             `json:"isActive"`
 	Members    []ChatroomMember `json:"members"`
 }
 
@@ -510,6 +514,31 @@ func upsertOMDBSetting(profileDir, typ, val string) {
 	}
 }
 
+func updateOMDBChatRoomMeta(profileDir, roomKey string, notification bool, dt string, remote bool, rsid int64) {
+	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	n := "0"
+	if notification {
+		n = "1"
+	}
+	r := "0"
+	if remote {
+		r = "1"
+	}
+	key := strings.TrimSpace(roomKey)
+	_, _ = db.Exec(`UPDATE om_chatroom SET chatroom_notification = ?, updated_date = COALESCE(NULLIF(?, ''), updated_date), is_remote_server = ?, remote_server_id = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, n, strings.TrimSpace(dt), r, strconv.FormatInt(rsid, 10), key, key)
+}
+
 func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return
@@ -587,8 +616,16 @@ func insertOMDBChatRoom(profileDir string, room Chatroom) int64 {
 		return existingID
 	}
 
-	res, err := db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, leave_room, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, '1')`,
-		name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly, allowLeave)
+	notification := "0"
+	if room.Notification {
+		notification = "1"
+	}
+	remoteServer := "0"
+	if room.IsRemoteServer {
+		remoteServer = "1"
+	}
+	res, err := db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, leave_room, chatroom_notification, updated_date, is_remote_server, remote_server_id, pin_message, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '1')`,
+		name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly, allowLeave, notification, strings.TrimSpace(room.UpdatedDate), remoteServer, strconv.FormatInt(room.RemoteServerID, 10), strings.TrimSpace(room.PinMessage))
 	if err != nil {
 		// Older OM.db3 without om_chatroom.leave_room, then without photo_key.
 		res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
@@ -1016,7 +1053,11 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 				CAST(COALESCE(admin_only_chat, '0') AS TEXT),
 				CAST(COALESCE(is_active, '1') AS TEXT),
 				CAST(COALESCE(photo_key, '') AS TEXT),
-				CAST(COALESCE(leave_room, '1') AS TEXT)
+				CAST(COALESCE(leave_room, '1') AS TEXT),
+				CAST(COALESCE(chatroom_notification, '1') AS TEXT),
+				CAST(COALESCE(updated_date, '') AS TEXT),
+				CAST(COALESCE(is_remote_server, '0') AS TEXT),
+				CAST(COALESCE(remote_server_id, '0') AS TEXT)
 			FROM om_chatroom
 		`)
 		if err != nil {
@@ -1032,7 +1073,11 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 					CAST(COALESCE(admin_only_chat, '0') AS TEXT),
 					CAST(COALESCE(is_active, '1') AS TEXT),
 					CAST(COALESCE(photo_key, '') AS TEXT),
-					'1' AS leave_room
+					'1' AS leave_room,
+					'1' AS chatroom_notification,
+					'' AS updated_date,
+					'0' AS is_remote_server,
+					'0' AS remote_server_id
 				FROM om_chatroom
 			`)
 		}
@@ -1048,7 +1093,11 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 					CAST(COALESCE(admin_only_chat, '0') AS TEXT),
 					CAST(COALESCE(is_active, '1') AS TEXT),
 					'' AS photo_key,
-					'1' AS leave_room
+					'1' AS leave_room,
+					'1' AS chatroom_notification,
+					'' AS updated_date,
+					'0' AS is_remote_server,
+					'0' AS remote_server_id
 				FROM om_chatroom
 			`)
 		}
@@ -1056,9 +1105,9 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 			defer roomRows.Close()
 			for roomRows.Next() {
 				var r Chatroom
-				var oldName, newName, adminOnly, isAct, leaveRoom string
+				var oldName, newName, adminOnly, isAct, leaveRoom, notif, updDate, isRemote, remoteIDStr string
 				if sErr := roomRows.Scan(
-					&r.ChatroomID, &r.Key, &r.NewKey, &oldName, &newName, &r.PinMessage, &adminOnly, &isAct, &r.PhotoKey, &leaveRoom,
+					&r.ChatroomID, &r.Key, &r.NewKey, &oldName, &newName, &r.PinMessage, &adminOnly, &isAct, &r.PhotoKey, &leaveRoom, &notif, &updDate, &isRemote, &remoteIDStr,
 				); sErr == nil {
 					r.PhotoKey = strings.TrimSpace(r.PhotoKey)
 					r.AvatarURL = loadRoomAvatarDataURL(profileDir, r.PhotoKey)
@@ -1071,6 +1120,10 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 					}
 					r.AdminOnly = toBool(adminOnly)
 					r.AllowLeave = toBool(leaveRoom)
+					r.Notification = toBool(notif)
+					r.UpdatedDate = strings.TrimSpace(updDate)
+					r.IsRemoteServer = toBool(isRemote)
+					r.RemoteServerID, _ = strconv.ParseInt(strings.TrimSpace(remoteIDStr), 10, 64)
 					r.IsActive = toBool(isAct)
 					r.Members = membersByRoomID[r.ChatroomID]
 					if r.Members == nil {
