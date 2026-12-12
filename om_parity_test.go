@@ -91,7 +91,7 @@ func TestSendPinMessageCmdSelection(t *testing.T) {
 		selfName:    "Tester",
 		joinedRooms: map[string]string{"room@conference.host": "Tester"},
 	}
-	if err := c.SendPinMessage("88@a/om", false, "{}"); err != nil {
+	if err := c.SendPinMessage("88@a/om", false, "{}", 0); err != nil {
 		t.Fatalf("dm pin: %v", err)
 	}
 	dm := cc.buf.String()
@@ -99,7 +99,7 @@ func TestSendPinMessageCmdSelection(t *testing.T) {
 		t.Fatalf("dm pin stanza wrong:\n%s", dm)
 	}
 	cc.buf.Reset()
-	if err := c.SendPinMessage("room@conference.host", true, "{}"); err != nil {
+	if err := c.SendPinMessage("room@conference.host", true, "{}", 0); err != nil {
 		t.Fatalf("room pin: %v", err)
 	}
 	room := cc.buf.String()

@@ -11,7 +11,7 @@ import (
 func TestRoomTypingStanzaCarriesSender(t *testing.T) {
 	c := &XMPPClient{myJID: "87@a/om", selfName: "Mark Angelo Landingin"}
 
-	s := c.roomTypingStanza("room@conference.host")
+	s := c.roomTypingStanza("room@conference.host", 0)
 
 	for _, want := range []string{
 		"to='room@conference.host/Mark Angelo Landingin'",
@@ -22,7 +22,7 @@ func TestRoomTypingStanzaCarriesSender(t *testing.T) {
 			t.Fatalf("typing stanza missing %s:\n%s", want, s)
 		}
 	}
-	for _, unwanted := range []string{"fu='", "fromname='", " from='"} {
+	for _, unwanted := range []string{"fu='", "fromname='", " from='", "rsid=", "remoteserver="} {
 		if strings.Contains(s, unwanted) {
 			t.Fatalf("typing stanza has non-official %s:\n%s", unwanted, s)
 		}
@@ -34,9 +34,23 @@ func TestRoomTypingStanzaCarriesSender(t *testing.T) {
 func TestRoomTypingStanzaSanitisesNick(t *testing.T) {
 	c := &XMPPClient{myJID: "87@a/om", selfName: "Mark / Angelo"}
 
-	s := c.roomTypingStanza("room@conference.host")
+	s := c.roomTypingStanza("room@conference.host", 0)
 
 	if !strings.Contains(s, "to='room@conference.host/Mark   Angelo'") {
 		t.Fatalf("nick not sanitised:\n%s", s)
+	}
+}
+
+// A remote-server room threads remoteserver/rsid onto the typing stanza so the
+// server routes it to the right federated room (ChatMaster.cs:20127-20139).
+func TestRoomTypingStanzaRemoteRSID(t *testing.T) {
+	c := &XMPPClient{myJID: "87@a/om", selfName: "Tester"}
+
+	s := c.roomTypingStanza("room@conference.host", 42)
+
+	for _, want := range []string{"remoteserver='1'", "rsid='42'"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("remote typing stanza missing %s:\n%s", want, s)
+		}
 	}
 }

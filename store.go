@@ -128,6 +128,7 @@ type Message struct {
 	ImgWidth          int64  `json:"imgWidth"`
 	ImgHeight         int64  `json:"imgHeight"`
 	IsStarred         bool   `json:"isStarred"`
+	RemoteServerID    int64  `json:"remoteServerId"`
 }
 
 type MetadataCache struct {

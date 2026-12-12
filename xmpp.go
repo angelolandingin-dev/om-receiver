@@ -172,6 +172,9 @@ type XMPPRoomConfigEvent struct {
 	Owners         []string
 	Admins         []string
 	Members        []string
+	OwnersDisplay  map[string]string
+	AdminsDisplay  map[string]string
+	MembersDisplay map[string]string
 }
 
 type XMPPCallbacks struct {
@@ -190,7 +193,7 @@ type XMPPCallbacks struct {
 	OnReceipt          func(ev XMPPReceiptEvent)
 	OnProfileZip       func(zipPath string)
 	OnRoomProfileZip   func(zipPath string)
-	OnRoomPhotoKey     func(roomBare, photoKey string)
+	OnRoomPhotoKey     func(roomBare, photoKey string, rsid int64)
 	OnRoomListSync     func(body string, rsid int64)
 	OnRoomConfig       func(ev XMPPRoomConfigEvent)
 	OnReadSync         func(ev XMPPReadSyncEvent)
@@ -1212,22 +1215,37 @@ func parseRoomConfigIQ(iq rawIQ) (XMPPRoomConfigEvent, bool) {
 		for _, f := range iq.Query.X.Fields {
 			name := strings.ToLower(strings.TrimSpace(f.Var))
 			vals := make([]string, 0, len(f.Values))
+			displays := make(map[string]string)
 			for _, v := range f.Values {
 				v = strings.TrimSpace(v)
+				display := ""
 				if idx := strings.Index(v, "||"); idx >= 0 {
+					display = strings.TrimSpace(v[idx+2:])
 					v = v[:idx]
 				}
 				if b := bareJID(v); b != "" {
 					vals = append(vals, b)
+					if display != "" {
+						displays[b] = display
+					}
 				}
 			}
 			switch {
 			case strings.HasSuffix(name, "roomowners"):
 				ev.Owners = vals
+				if len(displays) > 0 {
+					ev.OwnersDisplay = displays
+				}
 			case strings.HasSuffix(name, "roomadmins"):
 				ev.Admins = vals
+				if len(displays) > 0 {
+					ev.AdminsDisplay = displays
+				}
 			case strings.HasSuffix(name, "roommembers"):
 				ev.Members = vals
+				if len(displays) > 0 {
+					ev.MembersDisplay = displays
+				}
 			case strings.HasSuffix(name, "roomname"):
 				if len(f.Values) > 0 {
 					ev.Name = strings.TrimSpace(f.Values[0])
@@ -1765,7 +1783,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	if rm.Type == "custom" && rm.Cmd == "114" {
 		if c.cb.OnRoomPhotoKey != nil {
 			if roomBare := bareJID(strings.TrimSpace(rm.From)); roomBare != "" {
-				c.cb.OnRoomPhotoKey(roomBare, strings.TrimSpace(rm.Body))
+				rsid64, _ := strconv.ParseInt(strings.TrimSpace(rm.RSID), 10, 64)
+				c.cb.OnRoomPhotoKey(roomBare, strings.TrimSpace(rm.Body), rsid64)
 			}
 		}
 		return
@@ -2128,6 +2147,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		peerJID = bareTo
 	}
 	srvID, _ := strconv.ParseInt(jidLocalPart(peerJID), 10, 64)
+	rsidVal, _ := strconv.ParseInt(strings.TrimSpace(rm.RSID), 10, 64)
 
 	msg := Message{
 		Table:             "M" + msgTime.Format("200601"),
@@ -2152,6 +2172,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		IsBuzz:            rm.Buzz == "1" || strings.EqualFold(strings.TrimSpace(body), "BUZZ!"),
 		IsAcknowledgement: hasAckReq,
 		IsServerDelivered: isOutgoing,
+		RemoteServerID:    rsidVal,
 	}
 	if isOutgoing {
 		msg.Type = "S"
@@ -2473,14 +2494,18 @@ func (c *XMPPClient) LeaveGroupChat(roomJID string) error {
 
 // DeleteGroupChat mirrors Output Messenger's ChatRoom.RequestDeleteChatRoom
 // (<presence to='<room>' type='unavailable' chatroom='1'/> only).
-func (c *XMPPClient) DeleteGroupChat(roomJID string) error {
+func (c *XMPPClient) DeleteGroupChat(roomJID string, rsid int64) error {
 	bare := bareJID(strings.TrimSpace(roomJID))
 	if bare == "" {
 		return errors.New("missing room JID")
 	}
+	rsidAttr := ""
+	if rsid > 0 {
+		rsidAttr = fmt.Sprintf(` rsid='%d'`, rsid)
+	}
 	presStanza := fmt.Sprintf(
-		`<presence to='%s' type='unavailable' chatroom='1'/>`,
-		xmlEscape(bare),
+		`<presence to='%s' type='unavailable' chatroom='1'%s/>`,
+		xmlEscape(bare), rsidAttr,
 	)
 	c.roomsMu.Lock()
 	delete(c.joinedRooms, strings.ToLower(bare))
@@ -2488,15 +2513,15 @@ func (c *XMPPClient) DeleteGroupChat(roomJID string) error {
 	return c.sendRaw(presStanza)
 }
 
-func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
-	return c.SendChatWithMeta(generateMessageID(), toJID, body, replyMsgID, isRoom, needAck, "", "")
+func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bool, rsid int64) (string, error) {
+	return c.SendChatWithMeta(generateMessageID(), toJID, body, replyMsgID, isRoom, needAck, "", "", rsid)
 }
 
-func (c *XMPPClient) SendChatWithID(msgID, toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
-	return c.SendChatWithMeta(msgID, toJID, body, replyMsgID, isRoom, needAck, "", "")
+func (c *XMPPClient) SendChatWithID(msgID, toJID, body, replyMsgID string, isRoom, needAck bool, rsid int64) (string, error) {
+	return c.SendChatWithMeta(msgID, toJID, body, replyMsgID, isRoom, needAck, "", "", rsid)
 }
 
-func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isRoom, needAck bool, roomName, atNotifyIDs string) (string, error) {
+func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isRoom, needAck bool, roomName, atNotifyIDs string, rsid int64) (string, error) {
 	if strings.TrimSpace(msgID) == "" {
 		msgID = generateMessageID()
 	}
@@ -2514,6 +2539,9 @@ func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isR
 		}
 		if strings.Contains(bare, "@conference.") {
 			extra += ` chatroom='1'`
+		}
+		if rsid > 0 {
+			extra += fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
 		}
 		hasAt := strings.Contains(body, "@")
 		if hasAt && strings.TrimSpace(roomName) != "" {
@@ -2538,7 +2566,7 @@ func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isR
 	return msgID, c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendBuzz(toJID string, isRoom bool) (string, error) {
+func (c *XMPPClient) SendBuzz(toJID string, isRoom bool, rsid int64) (string, error) {
 	msgID := generateMessageID()
 	msgType := "chat"
 	to := toJID
@@ -2554,6 +2582,9 @@ func (c *XMPPClient) SendBuzz(toJID string, isRoom bool) (string, error) {
 		if strings.Contains(bare, "@conference.") {
 			extra = ` chatroom='1'`
 		}
+		if rsid > 0 {
+			extra += fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
+		}
 	}
 	stanza := fmt.Sprintf(
 		`<message id='%s' to='%s' type='%s' buzz='1'%s><body>BUZZ!</body></message>`,
@@ -2565,7 +2596,7 @@ func (c *XMPPClient) SendBuzz(toJID string, isRoom bool) (string, error) {
 // SendPinMessage mirrors Output Messenger's pin paths: room pins are cmd='142' with no
 // from attr (Actions.SendPinMessage), DM pins are cmd='151' chatroom='0' with from set
 // (Actions.SetPinMessage). Pass payloadJSON="" to unpin.
-func (c *XMPPClient) SendPinMessage(toJID string, isRoom bool, payloadJSON string) error {
+func (c *XMPPClient) SendPinMessage(toJID string, isRoom bool, payloadJSON string, rsid int64) error {
 	id := generateMessageID()
 	cmd := "151"
 	roomAttr := ` chatroom='0'`
@@ -2583,14 +2614,18 @@ func (c *XMPPClient) SendPinMessage(toJID string, isRoom bool, payloadJSON strin
 			target += "/" + c.roomOccupantNick()
 		}
 	}
+	remoteExtra := ""
+	if rsid > 0 {
+		remoteExtra = fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
+	}
 	stanza := fmt.Sprintf(
-		`<message id='%s' to='%s'%s type='custom' mt='5' cmd='%s'%s><body>%s</body></message>`,
-		xmlEscape(id), xmlEscape(target), fromAttr, cmd, roomAttr, xmlEscape(payloadJSON),
+		`<message id='%s' to='%s'%s type='custom' mt='5' cmd='%s'%s%s><body>%s</body></message>`,
+		xmlEscape(id), xmlEscape(target), fromAttr, cmd, roomAttr, remoteExtra, xmlEscape(payloadJSON),
 	)
 	return c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoom, isFile, isAdmin bool) error {
+func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoom, isFile, isAdmin bool, rsid int64) error {
 	msgType := "chat"
 	extra := ""
 	target := toJID
@@ -2600,6 +2635,9 @@ func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoo
 		if !strings.Contains(target, "/") {
 			target += "/" + c.roomOccupantNick()
 		}
+	}
+	if isRoom && rsid > 0 {
+		extra += fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
 	}
 	if isFile {
 		extra += ` file='1'`
@@ -2617,7 +2655,7 @@ func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoo
 	return c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendEditMessage(toJID, origMsgID, newBody, tableName string, isRoom bool) error {
+func (c *XMPPClient) SendEditMessage(toJID, origMsgID, newBody, tableName string, isRoom bool, rsid int64) error {
 	msgType := "chat"
 	extra := ""
 	target := toJID
@@ -2627,6 +2665,9 @@ func (c *XMPPClient) SendEditMessage(toJID, origMsgID, newBody, tableName string
 		if !strings.Contains(target, "/") {
 			target += "/" + c.roomOccupantNick()
 		}
+	}
+	if isRoom && rsid > 0 {
+		extra += fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
 	}
 	if tableName != "" {
 		extra += fmt.Sprintf(` mtable='%s'`, xmlEscape(tableName))
@@ -2638,7 +2679,7 @@ func (c *XMPPClient) SendEditMessage(toJID, origMsgID, newBody, tableName string
 	return c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendReaction(toJID, origMsgID, emoji, tableName string, isRoom bool) error {
+func (c *XMPPClient) SendReaction(toJID, origMsgID, emoji, tableName string, isRoom bool, rsid int64) error {
 	msgType := "chat"
 	extra := ""
 	target := toJID
@@ -2648,6 +2689,9 @@ func (c *XMPPClient) SendReaction(toJID, origMsgID, emoji, tableName string, isR
 		if !strings.Contains(target, "/") && c.selfName != "" {
 			target = target + "/" + c.selfName
 		}
+	}
+	if isRoom && rsid > 0 {
+		extra += fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
 	}
 	if tableName != "" {
 		extra += fmt.Sprintf(` mtable='%s'`, xmlEscape(tableName))
@@ -2660,12 +2704,15 @@ func (c *XMPPClient) SendReaction(toJID, origMsgID, emoji, tableName string, isR
 	return c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendAck(toJID, origMsgID, tableName string, isRoom bool) error {
+func (c *XMPPClient) SendAck(toJID, origMsgID, tableName string, isRoom bool, rsid int64) error {
 	msgType := "chat"
 	extra := ""
 	if isRoom {
 		msgType = "groupchat"
 		extra = ` chatroom='1'`
+	}
+	if isRoom && rsid > 0 {
+		extra += fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
 	}
 	if tableName != "" {
 		extra += fmt.Sprintf(` mtable='%s'`, xmlEscape(tableName))
@@ -2699,7 +2746,7 @@ func (c *XMPPClient) SendReadReceipt(toJID, origMsgID, tableName string, isRoom 
 	return c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
+func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool, rsid int64) error {
 	// Output Messenger's ChatMaster.SendChatNotification sends an empty <message type='chat|groupchat'/>
 	// with no <x> or <composing/> child (an <x> child routes ProcessNewMessage into the event branch and
 	// skips ShowChatStatus). It also has no stop-typing stanza; receivers auto-clear via timer.
@@ -2716,7 +2763,7 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 		}
 		c.lastRoomTypingSent[strings.ToLower(bareJID(toJID))] = time.Now()
 		c.roomsMu.Unlock()
-		return c.sendRaw(c.roomTypingStanza(toJID))
+		return c.sendRaw(c.roomTypingStanza(toJID, rsid))
 	}
 	stanza := fmt.Sprintf(
 		`<message to='%s' type='%s'%s/>`,
@@ -2728,14 +2775,18 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 // roomTypingStanza mirrors Output Messenger's room typing: an empty groupchat
 // message to room/Displayname with chatroom='1'. The server stamps the sender
 // into the relayed From resource, which receivers read as the typist name.
-func (c *XMPPClient) roomTypingStanza(roomJID string) string {
+func (c *XMPPClient) roomTypingStanza(roomJID string, rsid int64) string {
 	to := bareJID(roomJID)
 	if nick := c.roomOccupantNick(); nick != "" && !strings.Contains(to, "/") {
 		to = to + "/" + nick
 	}
+	remoteExtra := ""
+	if rsid > 0 {
+		remoteExtra = fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
+	}
 	return fmt.Sprintf(
-		`<message to='%s' type='groupchat' chatroom='1'/>`,
-		xmlEscape(to),
+		`<message to='%s' type='groupchat' chatroom='1'%s/>`,
+		xmlEscape(to), remoteExtra,
 	)
 }
 
@@ -3863,21 +3914,40 @@ func (c *XMPPClient) RequestDownloadProfiles(userIDs []int64) error {
 }
 
 // RequestDownloadRoomProfiles mirrors RoomProfileHelper.RequestDownloadRoomProfile (cmd='115').
-func (c *XMPPClient) RequestDownloadRoomProfiles(roomKeys []string) error {
-	keys := make([]string, 0, len(roomKeys))
-	for _, k := range roomKeys {
-		if k = strings.TrimSpace(k); k != "" {
-			keys = append(keys, k)
+// RoomPhotoDownload is one room photo fetch target for cmd115, grouped by
+// remote server id like RoomProfileHelper buckets.
+type RoomPhotoDownload struct {
+	RoomBare string
+	RSID     int64
+}
+
+func (c *XMPPClient) RequestDownloadRoomProfiles(reqs []RoomPhotoDownload) error {
+	order := []int64{}
+	groups := make(map[int64][]string)
+	for _, r := range reqs {
+		k := strings.TrimSpace(r.RoomBare)
+		if k == "" {
+			continue
+		}
+		if _, ok := groups[r.RSID]; !ok {
+			order = append(order, r.RSID)
+		}
+		groups[r.RSID] = append(groups[r.RSID], k)
+	}
+	for _, rsid := range order {
+		rsidAttr := ""
+		if rsid > 0 {
+			rsidAttr = fmt.Sprintf(` rsid='%d'`, rsid)
+		}
+		stanza := fmt.Sprintf(
+			`<message type='custom' from='%s' mt='5' cmd='115'%s><body>%s</body></message>`,
+			xmlEscape(c.myJID), rsidAttr, xmlEscape(strings.Join(groups[rsid], ",")),
+		)
+		if err := c.sendRaw(stanza); err != nil {
+			return err
 		}
 	}
-	if len(keys) == 0 {
-		return nil
-	}
-	stanza := fmt.Sprintf(
-		`<message type='custom' from='%s' mt='5' cmd='115'><body>%s</body></message>`,
-		xmlEscape(c.myJID), xmlEscape(strings.Join(keys, ",")),
-	)
-	return c.sendRaw(stanza)
+	return nil
 }
 
 // UploadProfilePhoto mirrors Output Messenger's SendProfileAsFile SI transfer (uploadprofile='1' silent='true').

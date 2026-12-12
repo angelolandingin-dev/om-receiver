@@ -339,7 +339,7 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 		{"img_width", msg.ImgWidth},
 		{"img_height", msg.ImgHeight},
 		{"is_html", boolToInt(msg.IsHTML)},
-		{"remoteserver_id", 0},
+		{"remoteserver_id", msg.RemoteServerID},
 		{"reacted_users", msg.ReactedUsers},
 		{"is_multiple_ans", boolToInt(msg.IsMultipleAns)},
 		{"voted_users", msg.VotedUsers},

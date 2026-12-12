@@ -206,11 +206,11 @@ func (a *App) handleRoomListSync(body string, rsid int64) {
 	for _, nr := range addedRooms {
 		_ = insertOMDBChatRoom(profDir, nr)
 	}
-	var downloads []string
+	var downloads []RoomPhotoDownload
 	for _, up := range updates {
 		updateOMDBChatRoomPhotoKey(profDir, up.roomBare, up.serverKey)
 		if up.serverKey != "" {
-			downloads = append(downloads, up.roomBare)
+			downloads = append(downloads, RoomPhotoDownload{RoomBare: up.roomBare, RSID: rsid})
 		}
 	}
 	if a.ctx != nil {
@@ -309,7 +309,7 @@ func (a *App) handleRoomProfileZip(zipPath string) {
 
 // handleRoomPhotoKey processes a cmd='114' broadcast: the server announces a
 // new photo key for a room. Update local state and pull the file if missing.
-func (a *App) handleRoomPhotoKey(roomBare, photoKey string) {
+func (a *App) handleRoomPhotoKey(roomBare, photoKey string, rsid int64) {
 	roomBare = strings.TrimSpace(roomBare)
 	photoKey = strings.TrimSpace(photoKey)
 	if roomBare == "" || photoKey == "" {
@@ -349,7 +349,7 @@ func (a *App) handleRoomPhotoKey(roomBare, photoKey string) {
 		}
 	}
 	if client != nil && !roomPhotoFileExists(profDir, photoKey) {
-		_ = client.RequestDownloadRoomProfiles([]string{roomBare})
+		_ = client.RequestDownloadRoomProfiles([]RoomPhotoDownload{{RoomBare: roomBare, RSID: rsid}})
 	}
 }
 
@@ -359,7 +359,7 @@ func (a *App) requestMissingRoomPhotos() {
 	a.mu.RLock()
 	profDir := a.profileDir
 	client := a.xmpp
-	var keys []string
+	var reqs []RoomPhotoDownload
 	if a.meta != nil {
 		for _, rc := range a.meta.Chatrooms {
 			if strings.TrimSpace(rc.PhotoKey) == "" {
@@ -373,14 +373,18 @@ func (a *App) requestMissingRoomPhotos() {
 				key = bareJID(rc.NewKey)
 			}
 			if key != "" {
-				keys = append(keys, key)
+				rsid := int64(0)
+				if rc.IsRemoteServer {
+					rsid = rc.RemoteServerID
+				}
+				reqs = append(reqs, RoomPhotoDownload{RoomBare: key, RSID: rsid})
 			}
 		}
 	}
 	a.mu.RUnlock()
-	if client != nil && len(keys) > 0 {
-		logFileRxLine("ROOMPHOTO sync request=%d", len(keys))
-		_ = client.RequestDownloadRoomProfiles(keys)
+	if client != nil && len(reqs) > 0 {
+		logFileRxLine("ROOMPHOTO sync request=%d", len(reqs))
+		_ = client.RequestDownloadRoomProfiles(reqs)
 	}
 }
 

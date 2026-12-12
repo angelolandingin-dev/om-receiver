@@ -217,7 +217,7 @@ func (a *App) flushOutbox() {
 			remaining = append(remaining, it)
 			continue
 		}
-		if _, err := client.SendChatWithID(it.MessageID, it.ToJID, it.Body, it.ReplyToID, it.IsRoom, it.NeedAck); err != nil {
+		if _, err := client.SendChatWithID(it.MessageID, it.ToJID, it.Body, it.ReplyToID, it.IsRoom, it.NeedAck, a.roomRSID(it.ToJID)); err != nil {
 			remaining = append(remaining, it)
 			if isTransientXMPPErr(err) {
 				stopped = true
@@ -1626,7 +1626,7 @@ func (a *App) AcknowledgeMessage(req AckRequest) (SendResult, error) {
 		tbl = "M" + time.Now().Format("200601")
 	}
 	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-		return client.SendAck(toJID, req.MessageID, tbl, req.IsRoom)
+		return client.SendAck(toJID, req.MessageID, tbl, req.IsRoom, a.roomRSID(toJID))
 	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
@@ -1736,7 +1736,7 @@ func (a *App) DeleteMessage(req DeleteRequest) (SendResult, error) {
 	}
 	a.mu.RUnlock()
 	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-		return client.SendDeleteMessage(toJID, msgID, tbl, req.IsRoom, req.IsFile, isAdminDelete)
+		return client.SendDeleteMessage(toJID, msgID, tbl, req.IsRoom, req.IsFile, isAdminDelete, a.roomRSID(toJID))
 	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
@@ -1797,7 +1797,7 @@ func (a *App) EditMessage(req EditRequest) (SendResult, error) {
 		tbl = "M" + time.Now().Format("200601")
 	}
 	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-		return client.SendEditMessage(toJID, msgID, newBody, tbl, req.IsRoom)
+		return client.SendEditMessage(toJID, msgID, newBody, tbl, req.IsRoom, a.roomRSID(toJID))
 	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
@@ -1827,6 +1827,30 @@ func (a *App) EditMessage(req EditRequest) (SendResult, error) {
 		})
 	}
 	return SendResult{OK: true, Detail: "Message edited", Method: "xmpp"}, nil
+}
+
+// roomRSID returns the room's remote server id (0 for local rooms), for
+// threading remoteserver/rsid attrs on outbound room stanzas.
+func (a *App) roomRSID(roomKey string) int64 {
+	rk := bareJID(strings.TrimSpace(roomKey))
+	if rk == "" {
+		return 0
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.meta == nil {
+		return 0
+	}
+	for i := range a.meta.Chatrooms {
+		r := &a.meta.Chatrooms[i]
+		if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+			if r.IsRemoteServer {
+				return r.RemoteServerID
+			}
+			return 0
+		}
+	}
+	return 0
 }
 
 func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
@@ -2231,7 +2255,7 @@ func (a *App) PinMessage(req PinMessageRequest) (SendResult, error) {
 		payload = string(raw)
 	}
 	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-		return client.SendPinMessage(toJID, req.IsRoom, payload)
+		return client.SendPinMessage(toJID, req.IsRoom, payload, a.roomRSID(toJID))
 	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
@@ -2479,7 +2503,7 @@ func (a *App) handleRoomConfig(ev XMPPRoomConfigEvent) {
 	for _, m := range existingMembers {
 		nameByID[m.ServerUserID] = m.DisplayName
 	}
-	buildMembers := func(jids []string, role string) []ChatroomMember {
+	buildMembers := func(jids []string, role string, displays map[string]string) []ChatroomMember {
 		var out []ChatroomMember
 		seen := make(map[int64]bool)
 		for _, j := range jids {
@@ -2502,6 +2526,9 @@ func (a *App) handleRoomConfig(ev XMPPRoomConfigEvent) {
 				continue
 			}
 			seen[uid] = true
+			if name == "" && displays != nil {
+				name = displays[b]
+			}
 			if name == "" {
 				name = nameByID[uid]
 			}
@@ -2513,13 +2540,13 @@ func (a *App) handleRoomConfig(ev XMPPRoomConfigEvent) {
 		return out
 	}
 	var newMembers []ChatroomMember
-	newMembers = append(newMembers, buildMembers(ev.Owners, "O")...)
-	newMembers = append(newMembers, buildMembers(ev.Admins, "A")...)
+	newMembers = append(newMembers, buildMembers(ev.Owners, "O", ev.OwnersDisplay)...)
+	newMembers = append(newMembers, buildMembers(ev.Admins, "A", ev.AdminsDisplay)...)
 	added := make(map[int64]bool, len(newMembers))
 	for _, m := range newMembers {
 		added[m.ServerUserID] = true
 	}
-	for _, m := range buildMembers(ev.Members, "M") {
+	for _, m := range buildMembers(ev.Members, "M", ev.MembersDisplay) {
 		if !added[m.ServerUserID] {
 			newMembers = append(newMembers, m)
 			added[m.ServerUserID] = true
@@ -2637,7 +2664,11 @@ func (a *App) handleRoomConfig(ev XMPPRoomConfigEvent) {
 		a.mu.Unlock()
 	}
 	if photoChanged && roomCopy.PhotoKey != "" && client != nil {
-		_ = client.RequestDownloadRoomProfiles([]string{roomBare})
+		rsid := int64(0)
+		if roomCopy.IsRemoteServer {
+			rsid = roomCopy.RemoteServerID
+		}
+		_ = client.RequestDownloadRoomProfiles([]RoomPhotoDownload{{RoomBare: roomBare, RSID: rsid}})
 	}
 	logFileRxLine("ROOMCONFIG room=%s leave=%v adminOnly=%v members=%d photoChanged=%v", roomBare, roomCopy.AllowLeave, roomCopy.AdminOnly, len(roomCopy.Members), photoChanged)
 	if a.ctx != nil {
@@ -3144,7 +3175,7 @@ func (a *App) DeleteGroupChat(roomKey string) (SendResult, error) {
 	}
 	// Best-effort server delete/destroy (succeeds for owners; non-owners still leave + clear local history)
 	_ = a.withXMPPRetry(8*time.Second, func(client *XMPPClient) error {
-		return client.DeleteGroupChat(rk)
+		return client.DeleteGroupChat(rk, a.roomRSID(rk))
 	})
 
 	a.mu.Lock()
@@ -4246,7 +4277,7 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		var msgID string
 		err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
 			var sendErr error
-			msgID, sendErr = client.SendBuzz(toJID, isRoom)
+			msgID, sendErr = client.SendBuzz(toJID, isRoom, a.roomRSID(toJID))
 			return sendErr
 		})
 		if err != nil {
@@ -4280,7 +4311,7 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			var msgID string
 			err = a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
 				var sendErr error
-				msgID, sendErr = client.SendChat(toJID, body, req.ReplyToID, isRoom, req.NeedAck)
+				msgID, sendErr = client.SendChat(toJID, body, req.ReplyToID, isRoom, req.NeedAck, a.roomRSID(toJID))
 				return sendErr
 			})
 			if err != nil {
@@ -4358,7 +4389,7 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		wireBody := a.buildOMForwardEnvelope(origID, note, "")
 		fwdMsgID := generateMessageID()
 		err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-			_, sendErr := client.SendChatWithMeta(fwdMsgID, toJID, wireBody, "1", isRoom, req.NeedAck, req.TargetName, "")
+			_, sendErr := client.SendChatWithMeta(fwdMsgID, toJID, wireBody, "1", isRoom, req.NeedAck, req.TargetName, "", a.roomRSID(toJID))
 			return sendErr
 		})
 		if err != nil {
@@ -4378,7 +4409,7 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		atNotifyIDs = a.extractAtMentionIDs(toJID, req.Message)
 	}
 	err := a.withXMPPRetry(4*time.Second, func(client *XMPPClient) error {
-		_, sendErr := client.SendChatWithMeta(msgID, toJID, wireBody, req.ReplyToID, isRoom, req.NeedAck, req.TargetName, atNotifyIDs)
+		_, sendErr := client.SendChatWithMeta(msgID, toJID, wireBody, req.ReplyToID, isRoom, req.NeedAck, req.TargetName, atNotifyIDs, a.roomRSID(toJID))
 		return sendErr
 	})
 	if err != nil {
@@ -4840,7 +4871,7 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 		toJID += "@a"
 	}
 	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-		return client.SendReaction(toJID, req.MessageID, req.Emoji, req.Table, req.IsRoom)
+		return client.SendReaction(toJID, req.MessageID, req.Emoji, req.Table, req.IsRoom, a.roomRSID(toJID))
 	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
@@ -4907,7 +4938,7 @@ func (a *App) SendTyping(targetName, targetKey string, isRoom, typing bool) {
 	if toJID == "" {
 		return
 	}
-	_ = client.SendTyping(toJID, isRoom, typing)
+	_ = client.SendTyping(toJID, isRoom, typing, a.roomRSID(toJID))
 }
 
 func (a *App) PickFileToSend() (string, error) {

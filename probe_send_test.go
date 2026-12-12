@@ -66,7 +66,7 @@ func TestProbeSendRoomMessage(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	id, err := c.SendChat(room, body, "", true, false)
+	id, err := c.SendChat(room, body, "", true, false, 0)
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}
