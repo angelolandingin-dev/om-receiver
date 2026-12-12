@@ -1248,7 +1248,25 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	statusCopy := a.status
 	contactsCopy := append([]Contact{}, a.meta.Contacts...)
 	roomsCopy := append([]Chatroom{}, a.meta.Chatrooms...)
+	profDir := a.profileDir
+	selfTitle := ""
+	myBare = bareJID(a.auth.MyJID)
+	for _, c := range contactsCopy {
+		if myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare) && strings.TrimSpace(c.Title) != "" {
+			selfTitle = strings.TrimSpace(c.Title)
+			break
+		}
+	}
 	a.mu.Unlock()
+
+	for _, c := range contactsCopy {
+		if c.ServerUserID > 0 {
+			go upsertOMDBUser(profDir, c)
+		}
+	}
+	if selfTitle != "" {
+		go upsertOMDBSetting(profDir, "UserTitle", selfTitle)
+	}
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
@@ -1818,6 +1836,9 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 	pinVal := strings.TrimSpace(ev.PinMessage)
 
 	profDir := a.profileDir
+	if ev.SyncDate != "" && !ev.IsRoom {
+		go upsertOMDBSetting(profDir, "PinMessageSyncDate", ev.SyncDate)
+	}
 	a.mu.Lock()
 	changed := false
 	var contactsCopy []Contact
@@ -2882,6 +2903,11 @@ func (a *App) DeleteGroupChat(roomKey string) (SendResult, error) {
 	return SendResult{OK: true, Detail: "Group chat deleted", Method: "xmpp"}, nil
 }
 
+type pmsgChange struct {
+	uid  int64
+	pmsg string
+}
+
 func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 	byBare := make(map[string]XMPPPresenceEvent, len(events))
 	byUID := make(map[int64]XMPPPresenceEvent, len(events))
@@ -2912,6 +2938,8 @@ func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 	var missingUIDs []int64
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	var pmsgChanges []pmsgChange
+	profDir := a.profileDir
 	selfStatusChanged := false
 	myBare := strings.ToLower(bareJID(a.auth.MyJID))
 	if ev, ok := byBare[myBare]; ok && myBare != "" {
@@ -2934,8 +2962,11 @@ func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 			}
 			if matched {
 				c.Status = ev.Status
-				if ev.StatusText != "" {
+				if ev.StatusText != "" && c.PersonalMessage != ev.StatusText {
 					c.PersonalMessage = ev.StatusText
+					if c.ServerUserID > 0 {
+						pmsgChanges = append(pmsgChanges, pmsgChange{uid: c.ServerUserID, pmsg: ev.StatusText})
+					}
 				}
 				if pk := strings.TrimSpace(ev.PhotoKey); pk != "" {
 					if c.ServerUserID > 0 {
@@ -2972,6 +3003,10 @@ func (a *App) handleXMPPPresenceSnapshot(events []XMPPPresenceEvent) {
 	statusCopy := a.status
 	a.mu.Unlock()
 
+	for _, ch := range pmsgChanges {
+		go updateOMDBUserPersonalMessage(profDir, ch.uid, ch.pmsg)
+	}
+
 	if a.ctx != nil {
 		if len(contactsCopy) > 0 {
 			runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
@@ -2992,6 +3027,8 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 	a.mu.Lock()
 	changed := false
 	var downloadUID int64
+	var pmsgChanges []pmsgChange
+	profDir := a.profileDir
 	evBare := bareJID(ev.FromJID)
 	evUID, _ := strconv.ParseInt(jidLocalPart(evBare), 10, 64)
 	pk := strings.TrimSpace(ev.PhotoKey)
@@ -3017,6 +3054,15 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 				matched = true
 				c.Status = ev.Status
 				if ev.StatusText != "" || pk == "" {
+					if c.PersonalMessage != ev.StatusText {
+						uid := c.ServerUserID
+						if uid == 0 {
+							uid = evUID
+						}
+						if uid > 0 {
+							pmsgChanges = append(pmsgChanges, pmsgChange{uid: uid, pmsg: ev.StatusText})
+						}
+					}
 					c.PersonalMessage = ev.StatusText
 				}
 				if pk != "" {
@@ -3072,6 +3118,10 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
 	}
 	a.mu.Unlock()
+
+	for _, ch := range pmsgChanges {
+		go updateOMDBUserPersonalMessage(profDir, ch.uid, ch.pmsg)
+	}
 
 	if a.ctx != nil {
 		if changed {
@@ -3862,19 +3912,16 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 
 	if mode == "buzz" {
-		if isRoom {
-			return SendResult{OK: false, Detail: "Buzz is only supported in Direct Messages"}, fmt.Errorf("buzz is DM-only")
-		}
 		var msgID string
 		err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
 			var sendErr error
-			msgID, sendErr = client.SendBuzz(toJID)
+			msgID, sendErr = client.SendBuzz(toJID, isRoom)
 			return sendErr
 		})
 		if err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
-		a.recordOutgoing(toJID, req.TargetName, "BUZZ!", msgID, "", false, selfName, false)
+		a.recordOutgoing(toJID, req.TargetName, "BUZZ!", msgID, "", isRoom, selfName, false)
 		return SendResult{OK: true, Detail: "Sent Buzz", Method: "xmpp"}, nil
 	}
 
@@ -4224,7 +4271,12 @@ func (a *App) SetPersonalMessage(message string) (SendResult, error) {
 	}
 	cfgCopy := a.config
 	statusCopy := a.status
+	myUID, _ := strconv.ParseInt(jidLocalPart(bareJID(a.auth.MyJID)), 10, 64)
+	profDir := a.profileDir
 	a.mu.Unlock()
+	if myUID > 0 {
+		go updateOMDBUserPersonalMessage(profDir, myUID, msg)
+	}
 	_ = saveConfigFile(cfgCopy)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)

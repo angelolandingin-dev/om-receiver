@@ -444,6 +444,72 @@ func updateOMDBPinMessage(profileDir string, serverUserID int64, roomKey string,
 	}
 }
 
+// upsertOMDBUser persists roster fields official writes via AddUsersToDB.
+// Email/phone only overwrite when non-empty so a roster item lacking them
+// does not blank values official set from the vCard.
+func upsertOMDBUser(profileDir string, c Contact) {
+	if c.ServerUserID <= 0 || strings.TrimSpace(profileDir) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	hidden := "0"
+	if c.IsHidden {
+		hidden = "1"
+	}
+	active := "0"
+	if c.IsActive {
+		active = "1"
+	}
+	_, _ = db.Exec(`UPDATE om_user_master SET display_name = ?, group_name = ?, new_group_name = ?, user_key = ?, personal_message = ?, pin_message = ?, is_hidden = ?, is_active = ?, rank = ?, email = COALESCE(NULLIF(?, ''), email), phone = COALESCE(NULLIF(?, ''), phone) WHERE server_user_id = ?`,
+		c.DisplayName, c.GroupName, c.GroupName, c.UserKey, c.PersonalMessage, c.PinMessage, hidden, active, c.Rank, c.Email, c.Phone, c.ServerUserID)
+}
+
+func updateOMDBUserPersonalMessage(profileDir string, serverUserID int64, pmsg string) {
+	if serverUserID <= 0 || strings.TrimSpace(profileDir) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	_, _ = db.Exec(`UPDATE om_user_master SET personal_message = ? WHERE server_user_id = ?`, pmsg, serverUserID)
+}
+
+func upsertOMDBSetting(profileDir, typ, val string) {
+	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(typ) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	res, err := db.Exec(`UPDATE om_settings SET value = ? WHERE type = ?`, val, typ)
+	if err != nil {
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		_, _ = db.Exec(`INSERT INTO om_settings (type, value) VALUES (?, ?)`, typ, val)
+	}
+}
+
 func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return

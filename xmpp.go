@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,10 +65,16 @@ type XMPPReactionEvent struct {
 }
 
 type XMPPPresenceEvent struct {
-	FromJID    string
-	Status     string
-	StatusText string
-	PhotoKey   string
+	FromJID             string
+	Status              string
+	StatusText          string
+	PhotoKey            string
+	Chatroom            bool
+	Bulk                bool
+	SyncPersonalMessage bool
+	Profile             bool
+	TClient             string
+	NID                 string
 }
 
 type XMPPTypingEvent struct {
@@ -107,6 +114,7 @@ type XMPPPinEvent struct {
 	FromJID    string
 	PinMessage string
 	IsRoom     bool
+	SyncDate   string
 }
 
 type XMPPStarEvent struct {
@@ -866,8 +874,13 @@ type rawRosterItem struct {
 	Status          string `xml:"status,attr"`
 	PersonalMessage string `xml:"personalmessage,attr"`
 	PMsg            string `xml:"pmsg,attr"`
-	PhotoKey        string `xml:"pk,attr"`
-	Group           string `xml:"group"`
+	PhotoKey        string   `xml:"pk,attr"`
+	Subscription    string   `xml:"subscription,attr"`
+	HD              string   `xml:"hd,attr"`
+	Pinmsg          string   `xml:"pinmsg,attr"`
+	Rank            string   `xml:"rank,attr"`
+	Title           string   `xml:"title,attr"`
+	Groups          []string `xml:"group"`
 }
 
 type rawMessage struct {
@@ -943,11 +956,20 @@ type rawPresenceX struct {
 }
 
 type rawPresence struct {
-	From   string         `xml:"from,attr"`
-	Type   string         `xml:"type,attr"`
-	Show   string         `xml:"show"`
-	Status string         `xml:"status"`
-	XList  []rawPresenceX `xml:"x"`
+	From               string         `xml:"from,attr"`
+	Type               string         `xml:"type,attr"`
+	Chatroom           string         `xml:"chatroom,attr"`
+	Bulk               string         `xml:"bulk,attr"`
+	SyncPersonalMessage string        `xml:"syncpersonalmessage,attr"`
+	Profile            string         `xml:"profile,attr"`
+	TClient            string         `xml:"tclient,attr"`
+	NID                string         `xml:"nid,attr"`
+	API                string         `xml:"api,attr"`
+	NSID               string         `xml:"nsid,attr"`
+	Received           string         `xml:"received,attr"`
+	Show               string         `xml:"show"`
+	Status             string         `xml:"status"`
+	XList              []rawPresenceX `xml:"x"`
 }
 
 func (c *XMPPClient) readLoop() {
@@ -1045,6 +1067,46 @@ func parseRoomConfigIQ(iq rawIQ) (XMPPRoomConfigEvent, bool) {
 	return ev, true
 }
 
+// replyIQGet answers IQ gets the way official does: disco#info and version
+// get Swap-style results, a vCard get returns our own info under a fresh id
+// with no to/from, and every other get (ping, disco#items, pubsub) is silent.
+func (c *XMPPClient) replyIQGet(iq rawIQ) {
+	swapReply := func(inner string) {
+		_ = c.sendRaw(fmt.Sprintf(`<iq type='result' id='%s' to='%s' from='%s'>%s</iq>`, xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID), inner))
+	}
+	if iq.VCard != nil {
+		host, _ := os.Hostname()
+		osBit := "32"
+		if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
+			osBit = "64"
+		}
+		_ = c.sendRaw(fmt.Sprintf(
+			`<iq type='result' id='%s'><vCard xmlns='vcard-temp'><NICKNAME>%s</NICKNAME><USERNAME>%s</USERNAME><HOSTNAME>%s</HOSTNAME><OS>%s/%s</OS><OSBIT>%s</OSBIT><VERSION>%s</VERSION></vCard></iq>`,
+			xmlEscape("OM_"+generateHexID(6)), xmlEscape(c.selfName), xmlEscape(jidLocalPart(bareJID(c.myJID))), xmlEscape(host), xmlEscape(runtime.GOOS), xmlEscape(runtime.GOARCH), xmlEscape(osBit), xmlEscape(AppVersion),
+		))
+		return
+	}
+	if iq.Query == nil {
+		return
+	}
+	switch iq.Query.XMLNS {
+	case "http://jabber.org/protocol/disco#info":
+		swapReply(`<query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='pc'/>` +
+			`<feature var='http://jabber.org/protocol/bytestreams'/>` +
+			`<feature var='http://jabber.org/protocol/si'/>` +
+			`<feature var='http://jabber.org/protocol/si/profile/file-transfer'/>` +
+			`<feature var='http://jabber.org/protocol/disco#info'/>` +
+			`<feature var='http://jabber.org/protocol/rosterx'/>` +
+			`<feature var='http://jabber.org/protocol/muc'/>` +
+			`<feature var='http://jabber.org/protocol/chatstates'/>` +
+			`<feature var='urn:xmpp:receipts'/>` +
+			`<feature var='urn:xmpp:message-correct:0'/>` +
+			`</query>`)
+	case "jabber:iq:version":
+		swapReply(fmt.Sprintf(`<query xmlns='jabber:iq:version'><name>OMClient</name><ver>0.5</ver><os>%s/%s</os></query>`, xmlEscape(runtime.GOOS), xmlEscape(runtime.GOARCH)))
+	}
+}
+
 func (c *XMPPClient) handleIQ(iq rawIQ) {
 	if iq.Type == "set" && (iq.SI != nil || (iq.Query != nil && strings.Contains(iq.Query.XMLNS, "bytestreams"))) {
 		siID, fName, fSize := "", "", int64(0)
@@ -1062,6 +1124,14 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		}
 		logFileRxLine("IQIN id=%s from=%s to=%s si=%s file=%s size=%d hash=%s chatroom=%s offline=%s silent=%q synclog=%q uprof=%q enckeyLen=%d encsize=%d bsSid=%s bsHosts=%d", iq.ID, iq.From, iq.To, siID, fName, fSize, iq.Hash, iq.Chatroom, iq.Offline, iq.Silent, iq.SyncLog, iq.UploadProfile, len(iq.EncKey), iq.EncFileSize, bsSid, bsHosts)
 	}
+	// Roomconfig IQ relayed by the server (another client edited the room):
+	// official routes any non-error muc#owner IQ to ChatRoom.CreateChatRoom,
+	// including get results consumed by a waiter below.
+	if iq.Type != "error" && iq.Query != nil && iq.Query.XMLNS == "http://jabber.org/protocol/muc#owner" {
+		if ev, ok := parseRoomConfigIQ(iq); ok && c.cb.OnRoomConfig != nil {
+			c.cb.OnRoomConfig(ev)
+		}
+	}
 	if iq.ID != "" {
 		c.iqMu.Lock()
 		ch, ok := c.iqWaiters[iq.ID]
@@ -1074,12 +1144,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			return
 		}
 	}
-	// Roomconfig IQ relayed by the server (another client edited the room):
-	// official routes any non-error muc#owner IQ to ChatRoom.CreateChatRoom.
-	if iq.Query != nil && iq.Query.XMLNS == "http://jabber.org/protocol/muc#owner" {
-		if ev, ok := parseRoomConfigIQ(iq); ok && c.cb.OnRoomConfig != nil {
-			c.cb.OnRoomConfig(ev)
-		}
+	if iq.Type == "error" {
 		return
 	}
 	if iq.Type == "set" && iq.SI != nil && iq.SI.File != nil && iq.ID != "" {
@@ -1230,12 +1295,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		return
 	}
 	if iq.Type == "get" && iq.ID != "" {
-		// Reply cleanly to server pings/disco queries so session stays alive
-		toAttr := ""
-		if iq.From != "" {
-			toAttr = fmt.Sprintf(" to='%s'", xmlEscape(iq.From))
-		}
-		_ = c.sendRaw(fmt.Sprintf(`<iq type='result' id='%s'%s/>`, xmlEscape(iq.ID), toAttr))
+		c.replyIQGet(iq)
 		return
 	}
 	if iq.VCard != nil && strings.TrimSpace(iq.VCard.PhotoKey) != "" && iq.From != "" {
@@ -1261,17 +1321,28 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			if pmsg == "" {
 				pmsg = strings.TrimSpace(it.PMsg)
 			}
+			grp := ""
+			if len(it.Groups) > 0 {
+				grp = strings.TrimSpace(it.Groups[0])
+			}
+			removed := strings.EqualFold(strings.TrimSpace(it.Subscription), "remove")
+			hidden := removed || strings.TrimSpace(it.HD) != ""
+			rank, _ := strconv.Atoi(strings.TrimSpace(it.Rank))
 			contacts = append(contacts, Contact{
 				UserID:          srvID,
 				ServerUserID:    srvID,
 				UserKey:         bareJID(jid),
 				DisplayName:     name,
-				GroupName:       strings.TrimSpace(it.Group),
+				GroupName:       grp,
 				Email:           strings.TrimSpace(it.Email),
 				PersonalMessage: pmsg,
+				PinMessage:      strings.TrimSpace(it.Pinmsg),
+				Title:           strings.TrimSpace(it.Title),
+				Rank:            rank,
 				Status:          strings.TrimSpace(it.Status),
 				PhotoKey:        strings.TrimSpace(it.PhotoKey),
-				IsActive:        true,
+				IsHidden:        hidden,
+				IsActive:        !removed,
 			})
 		}
 		if len(contacts) > 0 {
@@ -1315,7 +1386,11 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 	status := "Online"
 	switch strings.ToLower(strings.TrimSpace(p.Type)) {
 	case "unavailable":
-		status = "Offline"
+		if strings.EqualFold(strings.TrimSpace(p.Show), "mobile") {
+			status = "Mobile"
+		} else {
+			status = "Offline"
+		}
 	case "invisible":
 		status = "Invisible"
 	default:
@@ -1359,16 +1434,33 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 		return
 	}
 	c.cb.OnPresence(XMPPPresenceEvent{
-		FromJID:    bareJID(p.From),
-		Status:     status,
-		StatusText: strings.TrimSpace(p.Status),
-		PhotoKey:   photoKey,
+		FromJID:             bareJID(p.From),
+		Status:              status,
+		StatusText:          unescapePresenceText(strings.TrimSpace(p.Status)),
+		PhotoKey:            photoKey,
+		Chatroom:            p.Chatroom == "1",
+		Bulk:                p.Bulk == "1",
+		SyncPersonalMessage: p.SyncPersonalMessage == "1",
+		Profile:             p.Profile == "1",
+		TClient:             strings.TrimSpace(p.TClient),
+		NID:                 strings.TrimSpace(p.NID),
 	})
+}
+
+// unescapePresenceText reverses official's presence text escaping
+// (PresenceReverseReplaceData): >K> stands for ^ and >P> for |.
+func unescapePresenceText(s string) string {
+	if !strings.Contains(s, ">") {
+		return s
+	}
+	s = strings.ReplaceAll(s, ">K>", "^")
+	s = strings.ReplaceAll(s, ">P>", "|")
+	return s
 }
 
 func mapOMShowStatus(show string) string {
 	switch strings.ToLower(strings.TrimSpace(show)) {
-	case "f", "false", "0", "offline", "unavailable":
+	case "false", "0", "offline", "unavailable":
 		return "Offline"
 	case "away":
 		return "Away"
@@ -1380,7 +1472,7 @@ func mapOMShowStatus(show string) string {
 		return "Lunch"
 	case "meet", "meeting":
 		return "Meeting"
-	case "mobile":
+	case "f", "mobile":
 		return "Mobile"
 	case "invisible":
 		return "Invisible"
@@ -1427,20 +1519,31 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				show := ""
 				pmsg := ""
 				pk := ""
+				nid := ""
+				tclient := ""
 				if len(parts) > 1 {
 					show = strings.TrimSpace(parts[1])
 				}
 				if len(parts) > 2 {
-					pmsg = strings.TrimSpace(parts[2])
+					pmsg = unescapePresenceText(strings.TrimSpace(parts[2]))
 				}
 				if len(parts) > 3 {
 					pk = strings.TrimSpace(parts[3])
+				}
+				if len(parts) > 4 {
+					nid = strings.TrimSpace(parts[4])
+				}
+				if len(parts) > 5 {
+					tclient = strings.TrimSpace(parts[5])
 				}
 				batch = append(batch, XMPPPresenceEvent{
 					FromJID:    bare,
 					Status:     mapOMShowStatus(show),
 					StatusText: pmsg,
 					PhotoKey:   pk,
+					Bulk:       true,
+					NID:        nid,
+					TClient:    tclient,
 				})
 			}
 			if c.cb.OnPresenceSnapshot != nil {
@@ -1527,6 +1630,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 							FromJID:    fmt.Sprintf("%d@%s", otherUID, domain),
 							PinMessage: strings.TrimSpace(it.Message),
 							IsRoom:     false,
+							SyncDate:   strings.TrimSpace(rm.SyncDate),
 						})
 					}
 				}
@@ -2207,43 +2311,63 @@ func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isR
 		msgID = generateMessageID()
 	}
 	msgType := "chat"
+	to := toJID
 	extra := ""
 	if isRoom {
 		_ = c.EnsureJoinedRoom(toJID)
 		msgType = "groupchat"
-		extra += ` chatroom='1'`
-		if strings.TrimSpace(roomName) != "" {
+		bare := bareJID(toJID)
+		// Official addresses room stanzas to room/Displayname (sender resource).
+		to = bare
+		if nick := c.roomOccupantNick(); nick != "" && !strings.Contains(bare, "/") {
+			to = bare + "/" + nick
+		}
+		if strings.Contains(bare, "@conference.") {
+			extra += ` chatroom='1'`
+		}
+		hasAt := strings.Contains(body, "@")
+		if hasAt && strings.TrimSpace(roomName) != "" {
 			extra += fmt.Sprintf(` croomname='%s'`, xmlEscape(strings.TrimSpace(roomName)))
 		}
-		if strings.TrimSpace(atNotifyIDs) != "" {
+		if hasAt && strings.TrimSpace(atNotifyIDs) != "" {
 			extra += fmt.Sprintf(` atnotification='%s'`, xmlEscape(strings.TrimSpace(atNotifyIDs)))
 		}
 	}
 	if replyMsgID != "" {
 		extra += fmt.Sprintf(` rid='%s'`, xmlEscape(replyMsgID))
 	}
-	ackTag := ""
 	if needAck {
-		ackTag = `<acknowledge/>`
+		extra += ` ack='1'`
 	}
-	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
-	fromAttr := fmt.Sprintf(` from='%s'`, xmlEscape(c.myJID))
-	if isRoom {
-		// Output Messenger's ChatMaster.Send omits 'from' on outgoing groupchat stanzas
-		fromAttr = ""
-	}
+	// Official ChatMaster.Send: id/to/type/attrs only. No from/dt/messageid,
+	// no <x> event child on outgoing chat.
 	stanza := fmt.Sprintf(
-		`<message id='%s' messageid='%s' to='%s'%s type='%s' dt='%s'%s><body>%s</body><x xmlns='jabber:x:event'><delivered/><displayed/>%s</x></message>`,
-		xmlEscape(msgID), xmlEscape(msgID), xmlEscape(toJID), fromAttr, msgType, xmlEscape(dt), extra, xmlEscape(body), ackTag,
+		`<message id='%s' to='%s' type='%s'%s><body>%s</body></message>`,
+		xmlEscape(msgID), xmlEscape(to), msgType, extra, xmlEscape(strings.TrimSpace(body)),
 	)
 	return msgID, c.sendRaw(stanza)
 }
 
-func (c *XMPPClient) SendBuzz(toJID string) (string, error) {
+func (c *XMPPClient) SendBuzz(toJID string, isRoom bool) (string, error) {
 	msgID := generateMessageID()
+	msgType := "chat"
+	to := toJID
+	extra := ""
+	if isRoom {
+		_ = c.EnsureJoinedRoom(toJID)
+		msgType = "groupchat"
+		bare := bareJID(toJID)
+		to = bare
+		if nick := c.roomOccupantNick(); nick != "" && !strings.Contains(bare, "/") {
+			to = bare + "/" + nick
+		}
+		if strings.Contains(bare, "@conference.") {
+			extra = ` chatroom='1'`
+		}
+	}
 	stanza := fmt.Sprintf(
-		`<message id='%s' to='%s' from='%s' type='chat' buzz='1' dt='%s'><body>BUZZ!</body></message>`,
-		xmlEscape(msgID), xmlEscape(toJID), xmlEscape(c.myJID), xmlEscape(time.Now().UTC().Format("2006-01-02 15:04:05")),
+		`<message id='%s' to='%s' type='%s' buzz='1'%s><body>BUZZ!</body></message>`,
+		xmlEscape(msgID), xmlEscape(to), msgType, extra,
 	)
 	return msgID, c.sendRaw(stanza)
 }
@@ -2393,26 +2517,23 @@ func (c *XMPPClient) SendTyping(toJID string, isRoom, typing bool) error {
 		return c.sendRaw(c.roomTypingStanza(toJID))
 	}
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s/>`,
-		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra,
+		`<message to='%s' type='%s'%s/>`,
+		xmlEscape(toJID), msgType, extra,
 	)
 	return c.sendRaw(stanza)
 }
 
-// roomTypingStanza mirrors Output Messenger's room typing: the server rewrites
-// `from` to the bare room JID, so the sender travels in fu/fromname.
-// Without them a relayed typist has no identity and receivers show "Someone".
+// roomTypingStanza mirrors Output Messenger's room typing: an empty groupchat
+// message to room/Displayname with chatroom='1'. The server stamps the sender
+// into the relayed From resource, which receivers read as the typist name.
 func (c *XMPPClient) roomTypingStanza(roomJID string) string {
-	extra := ""
-	if uid := jidLocalPart(c.myJID); uid != "" {
-		extra += fmt.Sprintf(` fu='%s'`, xmlEscape(uid))
-	}
-	if nick := c.roomOccupantNick(); nick != "" {
-		extra += fmt.Sprintf(` fromname='%s'`, xmlEscape(nick))
+	to := bareJID(roomJID)
+	if nick := c.roomOccupantNick(); nick != "" && !strings.Contains(to, "/") {
+		to = to + "/" + nick
 	}
 	return fmt.Sprintf(
-		`<message to='%s' from='%s' type='groupchat' chatroom='1'%s/>`,
-		xmlEscape(roomJID), xmlEscape(c.myJID), extra,
+		`<message to='%s' type='groupchat' chatroom='1'/>`,
+		xmlEscape(to),
 	)
 }
 
