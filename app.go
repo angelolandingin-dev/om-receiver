@@ -4384,6 +4384,21 @@ func (a *App) buildOMForwardEnvelope(origID, note, fileID string) string {
 	return body
 }
 
+// escapeOMEnvelopeText mirrors official StringHelper.ReplaceAmpGT(
+// ReplaceAmpLT(x)) in GetReplyJsonMessage: < and > become entities so the
+// receiver's quote HTML cannot be shaped by message content.
+func escapeOMEnvelopeText(s string) string {
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
+}
+
+func unescapeOMEnvelopeText(s string) string {
+	s = strings.ReplaceAll(s, "&lt;", "<")
+	s = strings.ReplaceAll(s, "&gt;", ">")
+	return s
+}
+
 func (a *App) buildOMEnvelope(replyToID, outerBody, fileID string, isForward bool) (string, bool) {
 	rid := strings.TrimSpace(replyToID)
 	if rid == "" {
@@ -4417,7 +4432,7 @@ func (a *App) buildOMEnvelope(replyToID, outerBody, fileID string, isForward boo
 			Message string `json:"Message"`
 		}
 		if json.Unmarshal([]byte(origText), &nested) == nil && strings.TrimSpace(nested.Message) != "" {
-			origText = strings.TrimSpace(nested.Message)
+			origText = strings.TrimSpace(unescapeOMEnvelopeText(nested.Message))
 		}
 	}
 	if orig.IsFile && origText == "" {
@@ -4457,7 +4472,7 @@ func (a *App) buildOMEnvelope(replyToID, outerBody, fileID string, isForward boo
 		UsersMessages: []omReplyItem{{
 			Displayname:   dispName,
 			Date:          dateISO,
-			Message:       origText,
+			Message:       escapeOMEnvelopeText(origText),
 			IsFile:        isFileStr,
 			FileHash:      fileHash,
 			ParentKey:     "",
@@ -4467,7 +4482,7 @@ func (a *App) buildOMEnvelope(replyToID, outerBody, fileID string, isForward boo
 			IsQuoteSelect: "0",
 			CreatedName:   "",
 		}},
-		Message: outerBody,
+		Message: escapeOMEnvelopeText(outerBody),
 		FileID:  fileID,
 		RoomID:  "",
 	}

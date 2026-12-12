@@ -324,14 +324,15 @@
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.UsersMessages)) {
           const q = parsed.UsersMessages[0] || null;
+          const unescapeEnv = (s) => String(s || "").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
           const quote = q
             ? {
                 from: q.Displayname || q.CreatedName || "Message",
-                text: stripHtmlText(q.Message || "", Boolean(q.IsHtml)) || (q.IsFile === "1" ? "Attachment" : ""),
+                text: stripHtmlText(unescapeEnv(q.Message || ""), Boolean(q.IsHtml)) || (q.IsFile === "1" ? "Attachment" : ""),
                 date: q.Date || "",
               }
             : null;
-          const body = stripHtmlText(parsed.Message || "", Boolean(m.isHtml));
+          const body = stripHtmlText(unescapeEnv(parsed.Message || ""), Boolean(m.isHtml));
           return { body, quote };
         }
       } catch (_) {}
