@@ -2053,6 +2053,8 @@ func (a *App) handleXMPPRoomInvite(ev XMPPRoomInviteEvent) {
 		return
 	}
 	a.mu.Lock()
+	profDir := a.profileDir
+	var persistRoom *Chatroom
 	// Re-invited to a previously left room: clear from LeftRooms so it becomes active again
 	leftKey := "room:" + strings.ToLower(rk)
 	if len(a.config.LeftRooms) > 0 {
@@ -2080,6 +2082,8 @@ func (a *App) handleXMPPRoomInvite(ev XMPPRoomInviteEvent) {
 		if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
 			r.IsActive = true
 			exists = true
+			cp := *r
+			persistRoom = &cp
 			break
 		}
 	}
@@ -2103,10 +2107,18 @@ func (a *App) handleXMPPRoomInvite(ev XMPPRoomInviteEvent) {
 		a.meta.Chatrooms = append(a.meta.Chatrooms, nr)
 		a.meta.RoomsByKey[rk] = nr
 		a.meta.RoomCanonicalKey[rk] = rk
+		cp := nr
+		persistRoom = &cp
 	}
 	contactsCopy := append([]Contact{}, a.meta.Contacts...)
 	roomsCopy := append([]Chatroom{}, a.meta.Chatrooms...)
 	a.mu.Unlock()
+
+	// Persist so an invited-but-empty group survives reloads (rooms load
+	// only from OM.db3); for an existing room this just reactivates the row.
+	if persistRoom != nil {
+		_ = insertOMDBChatRoom(profDir, *persistRoom)
+	}
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
@@ -2134,6 +2146,7 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 		return CreateGroupResult{OK: false, Detail: "Select at least one person"}, fmt.Errorf("no members selected")
 	}
 	a.mu.RLock()
+	profDir := a.profileDir
 	myBare := bareJID(a.auth.MyJID)
 	myUIDStr := jidLocalPart(myBare)
 	domain := jidDomain(myBare)
@@ -2220,10 +2233,6 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 		return CreateGroupResult{OK: false, Detail: err.Error()}, err
 	}
 
-	a.mu.Lock()
-	if a.meta == nil {
-		a.meta = newMetadataCache()
-	}
 	nr := Chatroom{
 		Key:      roomKey,
 		NewKey:   roomKey,
@@ -2231,7 +2240,32 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 		IsActive: true,
 		Members:  members,
 	}
-	a.meta.Chatrooms = append([]Chatroom{nr}, a.meta.Chatrooms...)
+	// Persist like an official-created room, otherwise the empty group
+	// vanishes on the next reload from OM.db3 (rooms load only from there).
+	nr.ChatroomID = insertOMDBChatRoom(profDir, nr)
+
+	a.mu.Lock()
+	if a.meta == nil {
+		a.meta = newMetadataCache()
+	}
+	replaced := false
+	for i := range a.meta.Chatrooms {
+		r := &a.meta.Chatrooms[i]
+		if strings.EqualFold(bareJID(r.Key), roomKey) || strings.EqualFold(bareJID(r.NewKey), roomKey) {
+			r.Name = roomName
+			r.IsActive = true
+			r.Members = members
+			if nr.ChatroomID > 0 {
+				r.ChatroomID = nr.ChatroomID
+			}
+			nr = *r
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		a.meta.Chatrooms = append([]Chatroom{nr}, a.meta.Chatrooms...)
+	}
 	a.meta.RoomsByKey[roomKey] = nr
 	a.meta.RoomCanonicalKey[roomKey] = roomKey
 	contactsCopy := append([]Contact{}, a.meta.Contacts...)

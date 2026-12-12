@@ -2461,6 +2461,30 @@
         };
       }
     }
+    if (state.activeConvo.startsWith("room:")) {
+      const rk = state.activeConvo.slice(5).toLowerCase();
+      const room = (state.chatrooms || []).find(
+        (r) =>
+          r &&
+          ((r.key || "").toLowerCase() === rk ||
+            (r.newKey || "").toLowerCase() === rk)
+      );
+      if (room) {
+        return {
+          key: state.activeConvo,
+          chatKey: room.key || room.newKey || rk,
+          title: room.name || room.key || room.newKey || rk,
+          isRoom: true,
+          group: "",
+          status: "",
+          personalMessage: "",
+          pinMessage: room.pinMessage || "",
+          members: room.members || [],
+          lastMsg: null,
+          count: 0,
+        };
+      }
+    }
     return null;
   }
 
@@ -4653,8 +4677,34 @@
         showToast(res.detail || "Group chat created", "success", 2000);
         if (res && res.convoKey) {
           state.tab = "messages";
+          // The om:directory event can land after this returns; register
+          // the empty group locally right away so it appears (and can be
+          // selected) instead of waiting for that event.
+          if (res.roomKey) {
+            const rk = String(res.roomKey).toLowerCase();
+            const known = (state.chatrooms || []).some(
+              (r) =>
+                r &&
+                ((r.key || "").toLowerCase() === rk ||
+                  (r.newKey || "").toLowerCase() === rk)
+            );
+            if (!known) {
+              state.chatrooms = state.chatrooms || [];
+              state.chatrooms.unshift({
+                chatroomId: 0,
+                key: res.roomKey,
+                newKey: res.roomKey,
+                name: res.name || res.roomKey,
+                isActive: true,
+                members: [],
+              });
+            }
+          }
           renderSidebar();
           selectConversation(res.convoKey);
+          document
+            .querySelector(".convo-row.active")
+            ?.scrollIntoView({ block: "center" });
         }
       }
     } catch (err) {

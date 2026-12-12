@@ -66,6 +66,7 @@ func (a *App) handleRoomListSync(body string) {
 		return
 	}
 	entries := strings.Split(strings.TrimSpace(body), ",")
+	var addedRooms []Chatroom
 	for _, e := range entries {
 		f := strings.Split(strings.TrimSpace(e), "|")
 		if len(f) < 3 {
@@ -76,11 +77,13 @@ func (a *App) handleRoomListSync(body string) {
 		if roomKey == "" {
 			continue
 		}
+		found := false
 		for i := range a.meta.Chatrooms {
 			rc := &a.meta.Chatrooms[i]
 			if !strings.EqualFold(bareJID(rc.Key), bareJID(roomKey)) && !strings.EqualFold(bareJID(rc.NewKey), bareJID(roomKey)) {
 				continue
 			}
+			found = true
 			if serverKey == "" {
 				if rc.PhotoKey != "" {
 					rc.PhotoKey = ""
@@ -94,20 +97,51 @@ func (a *App) handleRoomListSync(body string) {
 			}
 			break
 		}
+		if found {
+			continue
+		}
+		// Room the server knows but OM.db3 does not (e.g. an empty group
+		// created in the official client, which writes no message rows):
+		// register it locally so it shows up in Messages, and persist it
+		// below. cmd44 carries no name/members, so the title stays the
+		// room key's local part until an invite/message names it properly.
+		name := jidLocalPart(roomKey)
+		if name == "" {
+			name = roomKey
+		}
+		nr := Chatroom{
+			Key:      roomKey,
+			NewKey:   roomKey,
+			Name:     name,
+			PhotoKey: serverKey,
+			IsActive: true,
+			Members:  []ChatroomMember{},
+		}
+		if serverKey != "" {
+			nr.AvatarURL = loadRoomAvatarDataURL(profDir, serverKey)
+			updates = append(updates, pending{roomBare: roomKey, serverKey: serverKey})
+		}
+		a.meta.Chatrooms = append(a.meta.Chatrooms, nr)
+		a.meta.RoomsByKey[roomKey] = nr
+		a.meta.RoomCanonicalKey[roomKey] = roomKey
+		addedRooms = append(addedRooms, nr)
 	}
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
-	if len(updates) > 0 {
+	if len(updates) > 0 || len(addedRooms) > 0 {
 		roomsCopy = append([]Chatroom(nil), a.meta.Chatrooms...)
 		contactsCopy = append([]Contact(nil), a.meta.Contacts...)
 	}
 	client := a.xmpp
 	a.mu.Unlock()
 
-	if len(updates) == 0 {
+	if len(updates) == 0 && len(addedRooms) == 0 {
 		return
 	}
-	logFileRxLine("ROOMLIST sync entries=%d updates=%d", len(entries), len(updates))
+	logFileRxLine("ROOMLIST sync entries=%d updates=%d added=%d", len(entries), len(updates), len(addedRooms))
+	for _, nr := range addedRooms {
+		_ = insertOMDBChatRoom(profDir, nr)
+	}
 	var downloads []string
 	for _, up := range updates {
 		updateOMDBChatRoomPhotoKey(profDir, up.roomBare, up.serverKey)

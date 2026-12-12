@@ -460,6 +460,102 @@ func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
 	_, _ = db.Exec(`UPDATE om_chatroom SET photo_key = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, strings.TrimSpace(photoKey), key, key)
 }
 
+// insertOMDBChatRoom persists a chatroom (and its members, when provided)
+// into the shared OM.db3 so the room survives reloads/restarts like a room
+// the official client created. Existing rows are reactivated and only get
+// name/photo filled when empty. Returns the chatroom_id (0 on failure).
+func insertOMDBChatRoom(profileDir string, room Chatroom) int64 {
+	key := strings.TrimSpace(room.Key)
+	if key == "" {
+		key = strings.TrimSpace(room.NewKey)
+	}
+	if strings.TrimSpace(profileDir) == "" || key == "" {
+		return 0
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return 0
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return 0
+	}
+	defer db.Close()
+
+	newKey := strings.TrimSpace(room.NewKey)
+	if newKey == "" {
+		newKey = key
+	}
+	name := strings.TrimSpace(room.Name)
+	if name == "" {
+		name = jidLocalPart(key)
+	}
+	if name == "" {
+		name = key
+	}
+	adminOnly := "0"
+	if room.AdminOnly {
+		adminOnly = "1"
+	}
+
+	var existingID int64
+	err = db.QueryRow(`SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE) LIMIT 1`, key, newKey).Scan(&existingID)
+	if err == nil && existingID > 0 {
+		_, _ = db.Exec(`UPDATE om_chatroom SET is_active = 1,
+			chatroom_name = COALESCE(NULLIF(chatroom_name, ''), ?),
+			chatroom_new_name = COALESCE(NULLIF(chatroom_new_name, ''), ?),
+			chatroom_key = COALESCE(NULLIF(chatroom_key, ''), ?),
+			chatroom_new_key = COALESCE(NULLIF(chatroom_new_key, ''), ?)
+			WHERE chatroom_id = ?`, name, name, key, newKey, existingID)
+		if len(room.Members) > 0 {
+			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE chatroom_id = ?`, existingID)
+			for _, m := range room.Members {
+				insertOMDBChatRoomMember(db, existingID, m)
+			}
+		}
+		return existingID
+	}
+
+	res, err := db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
+		name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly)
+	if err != nil {
+		// Older OM.db3 without om_chatroom.photo_key.
+		res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, '1')`,
+			name, key, name, newKey, adminOnly)
+		if err != nil {
+			return 0
+		}
+	}
+	roomID, err := res.LastInsertId()
+	if err != nil || roomID == 0 {
+		return 0
+	}
+	for _, m := range room.Members {
+		insertOMDBChatRoomMember(db, roomID, m)
+	}
+	return roomID
+}
+
+func insertOMDBChatRoomMember(db *sql.DB, roomID int64, m ChatroomMember) {
+	if m.ServerUserID <= 0 {
+		return
+	}
+	role := strings.TrimSpace(strings.ToUpper(m.Role))
+	if role == "" {
+		role = "M"
+	}
+	isActive := "1"
+	if !m.IsActive {
+		// Members passed for a brand-new room are active by construction;
+		// only honor an explicit false when a role was also supplied.
+		if m.Role != "" {
+			isActive = "0"
+		}
+	}
+	_, _ = db.Exec(`INSERT INTO om_chatroom_user (chatroom_id, server_user_id, role, is_active, user_display_name) VALUES (?, ?, ?, ?, ?)`,
+		roomID, m.ServerUserID, role, isActive, strings.TrimSpace(m.DisplayName))
+}
+
 func updateOMDBChatRoomAdminOnly(profileDir, roomKey string, adminOnly bool) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return
