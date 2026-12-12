@@ -213,6 +213,12 @@ type XMPPClient struct {
 	profileDir string
 	cb         XMPPCallbacks
 
+	serverVersion       string
+	saveLogOnServer     bool
+	displayMobileOnline bool
+	ipRangeEnabled      bool
+	networkID           int64
+
 	iqMu      sync.Mutex
 	iqWaiters map[string]chan rawIQ
 
@@ -560,7 +566,11 @@ func (c *XMPPClient) handshake(user, password string) error {
 			continue
 		}
 		if se.Name.Local == "success" {
-			_ = dec.Skip()
+			var succ struct {
+				Text string `xml:",chardata"`
+			}
+			_ = dec.DecodeElement(&succ, &se)
+			c.applyLoginSettings(strings.TrimSpace(succ.Text))
 			break
 		}
 		if se.Name.Local == "failure" {
@@ -668,6 +678,79 @@ func (c *XMPPClient) RequestReadMessages(rmtype string, ids []string, ackUID int
 	stanza := fmt.Sprintf(`<message id='%s' from='%s' type='custom' mt='5' cmd='74' mid='%s' amid='%s' rmtype='%s'%s/>`,
 		xmlEscape(generateMessageID()), xmlEscape(c.myJID), xmlEscape(mid), xmlEscape(strings.Join(ids, ",")), xmlEscape(rmtype), dtAttr)
 	logFileRxLine("READTX cmd=74 rmtype=%s ids=%d ackUID=%d", rmtype, len(ids), ackUID)
+	return c.sendRaw(stanza)
+}
+
+// applyLoginSettings parses the SASL success settings string (official
+// frmMain.UserAuthenticated, '^'-separated fields).
+func (c *XMPPClient) applyLoginSettings(details string) {
+	if details == "" {
+		return
+	}
+	f := strings.Split(details, "^")
+	at := func(i int) string {
+		if i < len(f) {
+			return f[i]
+		}
+		return ""
+	}
+	c.displayMobileOnline = at(22) == "1"
+	if v := strings.TrimSpace(at(26)); v != "" {
+		c.serverVersion = v
+		upsertOMDBSetting(c.profileDir, "ServerVersion", v)
+	}
+	c.saveLogOnServer = at(31) == "1"
+	c.ipRangeEnabled = at(36) == "1"
+	if n, err := strconv.ParseInt(strings.TrimSpace(at(37)), 10, 64); err == nil {
+		c.networkID = n
+	}
+	logFileRxLine("LOGINSETTINGS ver=%q saveLog=%v ipRange=%v displayMobile=%v nid=%d fields=%d", c.serverVersion, c.saveLogOnServer, c.ipRangeEnabled, c.displayMobileOnline, c.networkID, len(f))
+}
+
+// AboveVersion mirrors official IsLatestServer (strict >, empty current = false).
+func (c *XMPPClient) AboveVersion(v string) bool {
+	return compareDottedVersion(c.serverVersion, v) > 0
+}
+
+func compareDottedVersion(a, b string) int {
+	pa := strings.Split(strings.TrimSpace(a), ".")
+	pb := strings.Split(strings.TrimSpace(b), ".")
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var na, nb int
+		if i < len(pa) {
+			na, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			nb, _ = strconv.Atoi(pb[i])
+		}
+		if na != nb {
+			if na < nb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// RequestActivityLog mirrors ActivityLogHelper.RequestActivityLog (cmd=89):
+// mid = "{type}|{messageID}|{userID}|{groupChatKey}|{updatedDate}".
+func (c *XMPPClient) RequestActivityLog(typ, msgID string, uid int64, groupKey, updatedDate, syncDate string) error {
+	if strings.TrimSpace(msgID) == "" {
+		return nil
+	}
+	uidStr := ""
+	if uid > 0 {
+		uidStr = strconv.FormatInt(uid, 10)
+	}
+	mid := fmt.Sprintf("%s|%s|%s|%s|%s", typ, msgID, uidStr, groupKey, updatedDate)
+	dtAttr := ""
+	if strings.TrimSpace(syncDate) != "" {
+		dtAttr = fmt.Sprintf(` dt='%s'`, xmlEscape(strings.TrimSpace(syncDate)))
+	}
+	stanza := fmt.Sprintf(`<message id='%s' from='%s' type='custom' mt='5' cmd='89' mid='%s'%s/>`,
+		xmlEscape(generateMessageID()), xmlEscape(c.myJID), xmlEscape(mid), dtAttr)
+	logFileRxLine("READTX cmd=89 type=%s mid=%s", typ, mid)
 	return c.sendRaw(stanza)
 }
 

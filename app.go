@@ -1991,7 +1991,7 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 			case "GA":
 				go updateOMLogAck(profDir, username, fieldAt(f, 5), id, uidName(fieldAt(f, 3)))
 			case "A":
-				applyAck([]XMPPReadEntry{{Fields: f[1:]}})
+				go updateOMLogAck(profDir, username, fieldAt(f, 4), id, uidName(fieldAt(f, 3)))
 			case "S", "R":
 				go updateOMLogRead(profDir, username, "", id)
 			default:
@@ -2040,8 +2040,8 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 			applyAck(ev.Entries)
 		default:
 			for _, e := range ev.Entries {
-				if len(e.Fields) > 1 {
-					if id := fieldAt(e.Fields, 1); id != "" {
+				if len(e.Fields) > 0 {
+					if id := fieldAt(e.Fields, 0); id != "" {
 						go updateOMLogRead(profDir, username, "", id)
 					}
 				}
@@ -2118,6 +2118,35 @@ func (a *App) requestReadStateSync(client *XMPPClient) {
 		rIDs = append(rIDs, id)
 	}
 	syncDate := getOMDBSetting(a.profileDir, "ReadMessageUpdatedDate")
+	if client.AboveVersion("1.5.0") {
+		// cmd=89 activity-log sync replaces cmd=74 on newer servers.
+		updated := syncDate
+		if updated == "" {
+			updated = time.Now().UTC().Format("2006-01-02 15:04:05")
+		}
+		lastOf := func(ids []string) string {
+			if len(ids) == 0 {
+				return ""
+			}
+			return ids[len(ids)-1]
+		}
+		_ = client.RequestActivityLog("S", lastOf(sIDs), 0, "", updated, syncDate)
+		_ = client.RequestActivityLog("R", lastOf(rIDs), 0, "", updated, syncDate)
+		for uid, ids := range ackByPeer {
+			_ = client.RequestActivityLog("A", lastOf(ids), uid, "", updated, syncDate)
+		}
+		if len(roomIDs) > 0 && selfUID > 0 {
+			gk := ""
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if msgs[i].IsChatroom {
+					gk = bareJID(strings.TrimSpace(msgs[i].ChatKey))
+					break
+				}
+			}
+			_ = client.RequestActivityLog("GA", roomIDs[len(roomIDs)-1], selfUID, gk, updated, syncDate)
+		}
+		return
+	}
 	_ = client.RequestReadMessages("S", sIDs, 0, syncDate)
 	_ = client.RequestReadMessages("R", rIDs, 0, syncDate)
 	for uid, ids := range ackByPeer {
