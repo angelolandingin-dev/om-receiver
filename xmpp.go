@@ -1487,9 +1487,9 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 	default:
 		switch strings.ToLower(strings.TrimSpace(p.Show)) {
 		case "away":
-			status = "Away"
-		case "xa":
 			status = "Idle"
+		case "xa":
+			status = "Away"
 		case "dnd":
 			status = "Busy"
 		case "lunch":
@@ -1553,10 +1553,10 @@ func mapOMShowStatus(show string) string {
 	switch strings.ToLower(strings.TrimSpace(show)) {
 	case "false", "0", "offline", "unavailable":
 		return "Offline"
-	case "away":
-		return "Away"
-	case "xa", "idle":
+	case "away", "idle":
 		return "Idle"
+	case "xa":
+		return "Away"
 	case "dnd", "busy":
 		return "Busy"
 	case "lunch":
@@ -2450,7 +2450,7 @@ func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isR
 	// no <x> event child on outgoing chat.
 	stanza := fmt.Sprintf(
 		`<message id='%s' to='%s' type='%s'%s><body>%s</body></message>`,
-		xmlEscape(msgID), xmlEscape(to), msgType, extra, xmlEscape(strings.TrimSpace(body)),
+		xmlEscape(msgID), xmlEscape(to), msgType, extra, xmlEscape(escapeOMEnvelopeText(strings.TrimSpace(body))),
 	)
 	return msgID, c.sendRaw(stanza)
 }
@@ -2550,7 +2550,7 @@ func (c *XMPPClient) SendEditMessage(toJID, origMsgID, newBody, tableName string
 	}
 	stanza := fmt.Sprintf(
 		`<message to='%s' type='%s'%s><body>%s</body><replace xmlns='urn:xmpp:message-correct:0' id='%s'/></message>`,
-		xmlEscape(target), msgType, extra, xmlEscape(newBody), xmlEscape(origMsgID),
+		xmlEscape(target), msgType, extra, xmlEscape(escapeOMEnvelopeText(newBody)), xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
 }
@@ -2928,7 +2928,7 @@ func (c *XMPPClient) sendFileInternal(toJID, filePath, caption string, isRoom, n
 	caption = strings.TrimSpace(caption)
 	descTag := ""
 	if caption != "" {
-		escCap := xmlEscape(caption)
+		escCap := xmlEscape(escapeOMEnvelopeText(caption))
 		extraIQ += fmt.Sprintf(` fdescription='%s'`, escCap)
 		extraSI += fmt.Sprintf(` fdescription='%s'`, escCap)
 		descTag = fmt.Sprintf(`<desc>%s</desc>`, escCap)

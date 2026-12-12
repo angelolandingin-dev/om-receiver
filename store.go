@@ -1011,7 +1011,7 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 				CAST(COALESCE(NULLIF(TRIM(new_group_name), ''), COALESCE(group_name, '')) AS TEXT),
 				CAST(COALESCE(email, '') AS TEXT),
 				CAST(COALESCE(phone, '') AS TEXT),
-				CAST(COALESCE(NULLIF(TRIM(api_personal_message), ''), COALESCE(personal_message, '')) AS TEXT),
+				CAST(COALESCE(NULLIF(TRIM(personal_message), ''), COALESCE(api_personal_message, '')) AS TEXT),
 				CAST(COALESCE(status, '') AS TEXT),
 				CAST(COALESCE(is_active, '1') AS TEXT),
 				CAST(COALESCE(is_hidden, '0') AS TEXT),

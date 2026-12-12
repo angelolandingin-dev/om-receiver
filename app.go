@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -1780,8 +1781,8 @@ func (a *App) EditMessage(req EditRequest) (SendResult, error) {
 	if msgID == "" {
 		return SendResult{OK: false, Detail: "Missing message ID"}, fmt.Errorf("missing message ID")
 	}
-	newBody := strings.TrimSpace(req.NewBody)
-	if newBody == "" {
+	newBody := req.NewBody
+	if strings.TrimSpace(newBody) == "" {
 		return SendResult{OK: false, Detail: "Message cannot be empty"}, fmt.Errorf("message cannot be empty")
 	}
 	toJID := strings.TrimSpace(req.ChatKey)
@@ -1816,7 +1817,7 @@ func (a *App) EditMessage(req EditRequest) (SendResult, error) {
 	}
 	a.mu.Unlock()
 
-	go updateOMLogReplace(profDir, username, tbl, msgID, newBody, false)
+	go updateOMLogReplace(profDir, username, tbl, msgID, escapeOMEnvelopeText(newBody), false)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:replace", map[string]any{
@@ -2191,7 +2192,7 @@ func (a *App) PinMessage(req PinMessageRequest) (SendResult, error) {
 			UserID:      uid,
 			DisplayName: strings.TrimSpace(req.DisplayName),
 			MessageID:   strings.TrimSpace(req.MessageID),
-			Message:     strings.TrimSpace(req.Message),
+			Message:     escapeOMEnvelopeText(req.Message),
 			Date:        dt,
 		}
 		raw, err := json.Marshal(pinObj)
@@ -4128,7 +4129,7 @@ func (a *App) ToggleStar(table string, logID int64) ([]string, error) {
 					toJID += "/" + strings.NewReplacer("/", " ").Replace(author)
 				}
 			}
-			return client.SendStarMessage(toJID, msgCopy.MessageID, msgCopy.Type, msgCopy.Message, dt, msgCopy.IsFile, isRoom, starred)
+			return client.SendStarMessage(toJID, msgCopy.MessageID, msgCopy.Type, escapeOMEnvelopeText(msgCopy.Message), dt, msgCopy.IsFile, isRoom, starred)
 		})
 	}
 	return keysCopy, nil
@@ -4241,7 +4242,11 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			}
 			body := string(data)
 			if len(body) > 32000 {
-				body = body[:32000] + "\n\n...(truncated)"
+				cut := body[:32000]
+				for len(cut) > 0 && !utf8.ValidString(cut) {
+					cut = cut[:len(cut)-1]
+				}
+				body = cut + "\n\n...(truncated)"
 			}
 			var msgID string
 			err = a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
@@ -4538,8 +4543,12 @@ func presenceArgsForStatus(statusText string) (presType, show string) {
 		return "", ""
 	case "idle":
 		return "", "away"
-	case "away", "stepped out":
+	case "away", "stepped out", "xa":
 		return "", "xa"
+	case "mobile":
+		return "", "mobile"
+	case "chat":
+		return "", "chat"
 	case "lunch":
 		return "", "lunch"
 	case "meeting", "in a meeting":
@@ -4554,10 +4563,7 @@ func presenceArgsForStatus(statusText string) (presType, show string) {
 }
 
 func (a *App) SetPersonalMessage(message string) (SendResult, error) {
-	msg := strings.TrimSpace(message)
-	if len([]rune(msg)) > 140 {
-		msg = string([]rune(msg)[:140])
-	}
+	msg := message
 	a.mu.RLock()
 	curStatus := a.status.MyStatus
 	a.mu.RUnlock()
@@ -4659,7 +4665,9 @@ func (a *App) deferOutgoingInsert(profDir, username string, msg Message) {
 		return
 	}
 	logFileRxLine("DEFERINS id=%s table=%s room=%v", latest.MessageID, latest.Table, latest.IsChatroom)
-	upsertOMLogMessage(profDir, username, latest)
+	dbMsg := latest
+	dbMsg.Message = escapeOMEnvelopeText(latest.Message)
+	upsertOMLogMessage(profDir, username, dbMsg)
 }
 
 func (a *App) recordOutgoingWithState(toJID, targetName, body, msgID, replyToID string, isRoom bool, selfName string, needAck bool, serverDelivered bool) {

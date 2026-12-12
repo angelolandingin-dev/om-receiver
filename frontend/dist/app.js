@@ -309,12 +309,13 @@
   function stripHtmlText(raw, isHtml = false) {
     if (!raw) return "";
     const s = String(raw);
-    if (!isHtml && !/<[a-z][\s\S]*>/i.test(s)) return s.trim();
+    const fixTabs = (t) => t.replace(/\u0000/g, "").replace(/\t{11,}/g, "\t".repeat(10)).replace(/\t/g, "\t ");
+    if (!isHtml && !/<[a-z][\s\S]*>/i.test(s)) return fixTabs(s.replace(/&lt;/g, "<").replace(/&gt;/g, ">")).trim();
     const withBreaks = s
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(p|div|li)>/gi, "\n");
     const doc = new DOMParser().parseFromString(withBreaks, "text/html");
-    return (doc.body.textContent || s).replace(/\n{3,}/g, "\n\n").trim();
+    return fixTabs((doc.body.textContent || s).replace(/\n{3,}/g, "\n\n")).trim();
   }
 
   function parseMessageEnvelope(m) {
@@ -328,7 +329,7 @@
           const quote = q
             ? {
                 from: q.Displayname || q.CreatedName || "Message",
-                text: stripHtmlText(unescapeEnv(q.Message || ""), Boolean(q.IsHtml)) || (q.IsFile === "1" ? "Attachment" : ""),
+                text: unescapeEnv(q.Message || "").replace(/<br\s*\/?>/gi, "\n").trim() || (q.IsFile === "1" ? "Attachment" : ""),
                 date: q.Date || "",
               }
             : null;
@@ -2872,8 +2873,9 @@
       try {
         const obj = JSON.parse(s);
         if (obj && typeof obj === "object") {
-          const text = String(obj.Message || obj.message || "").trim();
-          const sender = String(obj.DisplayName || obj.displayName || "").trim();
+          const unescPin = (s) => String(s || "").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+          const text = unescPin(obj.Message || obj.message || "").trim();
+          const sender = unescPin(obj.DisplayName || obj.displayName || "").trim();
           const msgId = String(obj.MessageID || obj.messageId || "").trim();
           const date = String(obj.Date || obj.date || obj.MessageDate || obj.messageDate || "").trim();
           if (text || msgId) {
@@ -2932,7 +2934,11 @@
         unpin: Boolean(unpin),
       };
       if (!unpin && m) {
-        const body = cleanBody(m) || (m.fileName ? `${m.fileName}${m.fileDescription ? `, ${m.fileDescription}` : ""}` : "");
+        let body = cleanBody(m) || "";
+        if (m.isFile) {
+          if (!body && m.fileName) body = m.fileName;
+          if (m.fileDescription) body = `${body}, ${m.fileDescription}`;
+        }
         const sender = m.isOutgoing ? (state.status.selfName || state.auth.displayName || "You") : (m.from || m.peerName || "");
         payload.messageId = m.messageId || "";
         payload.message = body;
