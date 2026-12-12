@@ -2874,7 +2874,7 @@
           const text = String(obj.Message || obj.message || "").trim();
           const sender = String(obj.DisplayName || obj.displayName || "").trim();
           const msgId = String(obj.MessageID || obj.messageId || "").trim();
-          const date = String(obj.Date || obj.date || "").trim();
+          const date = String(obj.Date || obj.date || obj.MessageDate || obj.messageDate || "").trim();
           if (text || msgId) {
             return { text: text || "Pinned message", sender, msgId, date, userId: Number(obj.UserID || 0) };
           }

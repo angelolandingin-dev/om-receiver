@@ -1873,6 +1873,7 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 		go updateOMDBPinMessage(profDir, fromUID, "", pinVal)
 	}
 
+	logFileRxLine("PINAPP room=%v from=%s changed=%v bodyLen=%d", ev.IsRoom, fromBare, changed, len(pinVal))
 	if changed && a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
