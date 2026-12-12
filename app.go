@@ -2233,6 +2233,11 @@ func (a *App) handleXMPPRoomPresence(ev XMPPRoomPresenceEvent) {
 		nick = resolvedNick
 	}
 	changed := false
+	myUID, _ := strconv.ParseInt(jidLocalPart(bareJID(a.auth.MyJID)), 10, 64)
+	profDir := a.profileDir
+	var removedSelf *Chatroom
+	var removedMemberID, removedMemberRoom int64
+	var removedMemberKey string
 	for i := range a.meta.Chatrooms {
 		r := &a.meta.Chatrooms[i]
 		if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
@@ -2260,16 +2265,35 @@ func (a *App) handleXMPPRoomPresence(ev XMPPRoomPresenceEvent) {
 					})
 					changed = true
 				}
+			} else if myUID > 0 && uid == myUID {
+				cp := *r
+				removedSelf = &cp
+				a.meta.Chatrooms = append(a.meta.Chatrooms[:i], a.meta.Chatrooms[i+1:]...)
+				if r.Key != "" {
+					delete(a.meta.RoomsByKey, r.Key)
+					delete(a.meta.RoomCanonicalKey, r.Key)
+				}
+				if r.NewKey != "" {
+					delete(a.meta.RoomsByKey, r.NewKey)
+					delete(a.meta.RoomCanonicalKey, r.NewKey)
+				}
+				changed = true
 			} else {
 				for j := range r.Members {
 					if (uid > 0 && r.Members[j].ServerUserID == uid) || strings.EqualFold(r.Members[j].DisplayName, nick) {
-						r.Members[j].IsActive = false
+						removedMemberID = r.Members[j].ServerUserID
+						if removedMemberID == 0 {
+							removedMemberID = uid
+						}
+						removedMemberRoom = r.ChatroomID
+						removedMemberKey = r.Key
+						r.Members = append(r.Members[:j], r.Members[j+1:]...)
 						changed = true
 						break
 					}
 				}
 			}
-			if changed {
+			if changed && removedSelf == nil {
 				if r.Key != "" {
 					a.meta.RoomsByKey[r.Key] = *r
 				}
@@ -2287,6 +2311,16 @@ func (a *App) handleXMPPRoomPresence(ev XMPPRoomPresenceEvent) {
 		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
 	}
 	a.mu.Unlock()
+	if removedSelf != nil {
+		go deleteOMDBChatRoom(profDir, removedSelf.ChatroomID, removedSelf.Key)
+		if removedSelf.PhotoKey != "" {
+			deleteRoomPhotoFiles(profDir, removedSelf.PhotoKey)
+		}
+		logFileRxLine("ROOMREMOVE self room=%s photo=%s", rk, removedSelf.PhotoKey)
+	} else if removedMemberID > 0 {
+		go deleteOMDBChatRoomMember(profDir, removedMemberRoom, removedMemberKey, removedMemberID)
+		logFileRxLine("ROOMREMOVE member room=%s uid=%d", rk, removedMemberID)
+	}
 	if changed && a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
@@ -3020,10 +3054,14 @@ func (a *App) LeaveGroupChat(roomKey string) (SendResult, error) {
 	a.mu.Lock()
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	var leftRoom *Chatroom
+	profDir := a.profileDir
 	if a.meta != nil {
 		for i := range a.meta.Chatrooms {
 			r := &a.meta.Chatrooms[i]
 			if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+				cp := *r
+				leftRoom = &cp
 				r.IsActive = false
 				if r.Key != "" {
 					a.meta.RoomsByKey[r.Key] = *r
@@ -3051,6 +3089,12 @@ func (a *App) LeaveGroupChat(roomKey string) (SendResult, error) {
 	cfgCopy := a.config
 	a.mu.Unlock()
 	_ = saveConfigFile(cfgCopy)
+	if leftRoom != nil {
+		go deleteOMDBChatRoom(profDir, leftRoom.ChatroomID, rk)
+		if leftRoom.PhotoKey != "" {
+			deleteRoomPhotoFiles(profDir, leftRoom.PhotoKey)
+		}
+	}
 	if a.ctx != nil && len(roomsCopy) > 0 {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
@@ -3076,10 +3120,13 @@ func (a *App) DeleteGroupChat(roomKey string) (SendResult, error) {
 	a.mu.Lock()
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	var deletedRoom *Chatroom
 	if a.meta != nil {
 		filtered := a.meta.Chatrooms[:0]
 		for _, r := range a.meta.Chatrooms {
 			if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+				cp := r
+				deletedRoom = &cp
 				delete(a.meta.RoomsByKey, r.Key)
 				delete(a.meta.RoomsByKey, r.NewKey)
 				continue
@@ -3132,6 +3179,12 @@ func (a *App) DeleteGroupChat(roomKey string) (SendResult, error) {
 	a.mu.Unlock()
 
 	deleteOMLogRoomMessages(profileDir, username, rk)
+	if deletedRoom != nil {
+		deleteOMDBChatRoom(profileDir, deletedRoom.ChatroomID, rk)
+		if deletedRoom.PhotoKey != "" {
+			deleteRoomPhotoFiles(profileDir, deletedRoom.PhotoKey)
+		}
+	}
 	_ = saveConfigFile(cfgCopy)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{

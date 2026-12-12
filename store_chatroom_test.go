@@ -70,7 +70,8 @@ func TestInsertOMDBChatRoomPersistsEmptyGroup(t *testing.T) {
 	}
 
 	// Re-inserting the same key (invite/cmd44 path) must not duplicate the
-	// row, must reactivate it, and must not clobber the stored name.
+	// row, must reactivate it, and overwrites the stored name like
+	// official's AddChatRoom upsert does on every roomconfig.
 	db2, _ := sql.Open("sqlite", filepath.Join(dir, "OM.db3"))
 	_, _ = db2.Exec(`UPDATE om_chatroom SET is_active = 0`)
 	db2.Close()
@@ -81,7 +82,7 @@ func TestInsertOMDBChatRoomPersistsEmptyGroup(t *testing.T) {
 		t.Fatalf("re-insert id = %d, want %d", id2, id)
 	}
 	meta, _ = loadMetadataSnapshot(dir)
-	if len(meta.Chatrooms) != 1 || meta.Chatrooms[0].Name != "Empty Group" || !meta.Chatrooms[0].IsActive {
+	if len(meta.Chatrooms) != 1 || meta.Chatrooms[0].Name != "Group with Someone" || !meta.Chatrooms[0].IsActive {
 		t.Fatalf("after re-insert: %+v", meta.Chatrooms)
 	}
 	if len(meta.Chatrooms[0].Members) != 2 {

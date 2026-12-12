@@ -414,15 +414,6 @@ func removeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string
 			}
 		}
 	}
-	if serverUserID > 0 && strings.TrimSpace(profileDir) != "" {
-		dbPath := filepath.Join(profileDir, "OM.db3")
-		if _, err := os.Stat(dbPath); err == nil {
-			if db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000"); err == nil {
-				_, _ = db.Exec(`DELETE FROM om_user_photo WHERE server_user_id = ?`, serverUserID)
-				_ = db.Close()
-			}
-		}
-	}
 }
 
 func getOMDBSetting(profileDir, typ string) string {
@@ -580,6 +571,29 @@ func deleteOMDBChatRoom(profileDir string, chatroomID int64, key string) {
 	}
 }
 
+func deleteOMDBChatRoomMember(profileDir string, chatroomID int64, key string, serverUserID int64) {
+	if strings.TrimSpace(profileDir) == "" || serverUserID <= 0 {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if chatroomID > 0 {
+		_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE server_user_id = ? AND chatroom_id = ?`, serverUserID, chatroomID)
+		return
+	}
+	k := strings.TrimSpace(key)
+	if k != "" {
+		_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE server_user_id = ? AND chatroom_id IN (SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE))`, serverUserID, k, k)
+	}
+}
+
 func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return
@@ -643,8 +657,8 @@ func insertOMDBChatRoom(profileDir string, room Chatroom) int64 {
 	err = db.QueryRow(`SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE) LIMIT 1`, key, newKey).Scan(&existingID)
 	if err == nil && existingID > 0 {
 		_, _ = db.Exec(`UPDATE om_chatroom SET is_active = 1,
-			chatroom_name = COALESCE(NULLIF(chatroom_name, ''), ?),
-			chatroom_new_name = COALESCE(NULLIF(chatroom_new_name, ''), ?),
+			chatroom_name = ?,
+			chatroom_new_name = ?,
 			chatroom_key = COALESCE(NULLIF(chatroom_key, ''), ?),
 			chatroom_new_key = COALESCE(NULLIF(chatroom_new_key, ''), ?)
 			WHERE chatroom_id = ?`, name, name, key, newKey, existingID)

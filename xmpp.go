@@ -1461,6 +1461,9 @@ func (c *XMPPClient) handlePresence(p rawPresence) {
 		if idx := strings.IndexByte(p.From, '/'); idx != -1 && idx+1 < len(p.From) {
 			nick = strings.TrimSpace(p.From[idx+1:])
 		}
+		if nick == "" {
+			nick = jidLocalPart(c.myJID)
+		}
 		if roomBare != "" && nick != "" && c.cb.OnRoomPresence != nil {
 			avail := !strings.EqualFold(strings.TrimSpace(p.Type), "unavailable")
 			c.cb.OnRoomPresence(XMPPRoomPresenceEvent{
