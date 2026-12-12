@@ -638,6 +638,27 @@ func updateOMLogReaction(profileDir, username, table, msgID, reactedUsers string
 	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "reacted_users" = ? WHERE message_id = ?`, tbl), reactedUsers, msgID)
 }
 
+func omLogReactedUsers(profileDir, username, table, msgID string) string {
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		return ""
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	if !avail["message_id"] || !avail["reacted_users"] {
+		return ""
+	}
+	var v string
+	_ = db.QueryRow(fmt.Sprintf(`SELECT COALESCE(reacted_users,'') FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&v)
+	return v
+}
+
 func updateOMLogRead(profileDir, username, table, msgID string) {
 	msgID = strings.TrimSpace(msgID)
 	if msgID == "" {

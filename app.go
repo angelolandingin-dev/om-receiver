@@ -4606,6 +4606,28 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 // row and only insert when none appeared (normal Outpost-only case). The
 // in-memory row is re-read at insert time so edits/deletes made inside the
 // window are captured.
+// deferOutgoingReaction delays the local reaction DB write so a same-device
+// official session processing the relayed reaction does not toggle it back:
+// if the stored value changed since capture, the other session already wrote it.
+func (a *App) deferOutgoingReaction(profDir, username, table, msgID, preReacted string) {
+	time.Sleep(4 * time.Second)
+	a.mu.RLock()
+	latest := ""
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if a.messages[i].MessageID == msgID {
+			latest = a.messages[i].ReactedUsers
+			break
+		}
+	}
+	a.mu.RUnlock()
+	if cur := omLogReactedUsers(profDir, username, table, msgID); cur != preReacted {
+		logFileRxLine("DEFERREACT-SKIP id=%s table=%s", msgID, table)
+		return
+	}
+	logFileRxLine("DEFERREACT id=%s table=%s", msgID, table)
+	updateOMLogReaction(profDir, username, table, msgID, latest)
+}
+
 func (a *App) deferOutgoingInsert(profDir, username string, msg Message) {
 	time.Sleep(4 * time.Second)
 	latest := msg
@@ -4798,12 +4820,12 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 			if req.Emoji != "" {
 				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, req.Emoji, nowTS))
 			}
-			a.messages[i].ReactedUsers = strings.Join(kept, ";")
 			profDir := a.profileDir
 			username := a.auth.Username
 			tbl := a.messages[i].Table
-			reacted := a.messages[i].ReactedUsers
-			go updateOMLogReaction(profDir, username, tbl, req.MessageID, reacted)
+			preReacted := omLogReactedUsers(profDir, username, tbl, req.MessageID)
+			a.messages[i].ReactedUsers = strings.Join(kept, ";")
+			go a.deferOutgoingReaction(profDir, username, tbl, req.MessageID, preReacted)
 			break
 		}
 	}
