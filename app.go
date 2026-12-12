@@ -4598,6 +4598,33 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 	a.recordOutgoingWithState(toJID, targetName, body, msgID, replyToID, isRoom, selfName, needAck, true)
 }
 
+// deferOutgoingInsert delays the DB insert of an outgoing message briefly.
+// Official's groupchat receive path dedupes against the shared month DB: if
+// our row lands first, the official client on this same device filters the
+// relayed copy out of its display list and never shows it live. Waiting a
+// few seconds lets the official client's own insert win; we probe for the
+// row and only insert when none appeared (normal Outpost-only case). The
+// in-memory row is re-read at insert time so edits/deletes made inside the
+// window are captured.
+func (a *App) deferOutgoingInsert(profDir, username string, msg Message) {
+	time.Sleep(4 * time.Second)
+	latest := msg
+	a.mu.RLock()
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		if strings.EqualFold(a.messages[i].MessageID, msg.MessageID) {
+			latest = a.messages[i]
+			break
+		}
+	}
+	a.mu.RUnlock()
+	if omLogMessageExists(profDir, username, latest.Table, latest.MessageID) {
+		logFileRxLine("DEFERINS-SKIP id=%s table=%s room=%v", latest.MessageID, latest.Table, latest.IsChatroom)
+		return
+	}
+	logFileRxLine("DEFERINS id=%s table=%s room=%v", latest.MessageID, latest.Table, latest.IsChatroom)
+	upsertOMLogMessage(profDir, username, latest)
+}
+
 func (a *App) recordOutgoingWithState(toJID, targetName, body, msgID, replyToID string, isRoom bool, selfName string, needAck bool, serverDelivered bool) {
 	now := time.Now()
 	msg := Message{
@@ -4648,7 +4675,7 @@ func (a *App) recordOutgoingWithState(toJID, targetName, body, msgID, replyToID 
 	username := a.auth.Username
 	a.mu.Unlock()
 
-	go upsertOMLogMessage(profDir, username, msg)
+	go a.deferOutgoingInsert(profDir, username, msg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
@@ -4723,7 +4750,7 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 	username := a.auth.Username
 	a.mu.Unlock()
 
-	go upsertOMLogMessage(profDir, username, msg)
+	go a.deferOutgoingInsert(profDir, username, msg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)

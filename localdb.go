@@ -689,6 +689,27 @@ func updateOMLogAck(profileDir, username, table, msgID, acknowledgedUsers string
 	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, tbl, strings.Join(sets, ", ")), vals...)
 }
 
+func omLogMessageExists(profileDir, username, table, msgID string) bool {
+	if strings.TrimSpace(msgID) == "" {
+		return false
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	if !avail["message_id"] {
+		return false
+	}
+	var exists int
+	if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&exists); err != nil {
+		return false
+	}
+	return true
+}
+
 func updateOMLogReplace(profileDir, username, table, msgID, newBody string, isDelete bool) {
 	msgID = strings.TrimSpace(msgID)
 	if msgID == "" {
