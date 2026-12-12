@@ -343,6 +343,7 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 		{"reacted_users", msg.ReactedUsers},
 		{"is_multiple_ans", boolToInt(msg.IsMultipleAns)},
 		{"voted_users", msg.VotedUsers},
+		{"priority", msg.Priority},
 	}
 	var cols, phs []string
 	var vals []any
@@ -657,6 +658,38 @@ func omLogReactedUsers(profileDir, username, table, msgID string) string {
 	var v string
 	_ = db.QueryRow(fmt.Sprintf(`SELECT COALESCE(reacted_users,'') FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&v)
 	return v
+}
+
+// updateOMLogVote appends one vote entry to a message's voted_users column,
+// mirroring official UpdateVoteMessageUsers (Actions.cs:12033).
+func updateOMLogVote(profileDir, username, table, msgID, vote string) {
+	msgID = strings.TrimSpace(msgID)
+	vote = strings.TrimSpace(vote)
+	if msgID == "" || vote == "" {
+		return
+	}
+	omLogWriteMu.Lock()
+	defer omLogWriteMu.Unlock()
+
+	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	if !avail["message_id"] || !avail["voted_users"] {
+		return
+	}
+	var cur string
+	_ = db.QueryRow(fmt.Sprintf(`SELECT COALESCE(voted_users,'') FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&cur)
+	next := vote
+	if strings.TrimSpace(cur) != "" {
+		if !strings.Contains(cur, vote) {
+			next = cur + ";" + vote
+		} else {
+			next = cur
+		}
+	}
+	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "voted_users" = ? WHERE message_id = ?`, tbl), next, msgID)
 }
 
 func updateOMLogRead(profileDir, username, table, msgID string) {

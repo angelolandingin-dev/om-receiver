@@ -1068,6 +1068,7 @@ type rawMessage struct {
 	SyncDate       string             `xml:"syncdate,attr"`
 	Mode           string             `xml:"mode,attr"`
 	SessionID      string             `xml:"sessionid,attr"`
+	VM             string             `xml:"vm,attr"`
 	RMType         string             `xml:"rmtype,attr"`
 	Matched        string             `xml:"matched,attr"`
 	LastSyncID     string             `xml:"lastsyncid,attr"`
@@ -1098,6 +1099,7 @@ type rawXEvent struct {
 	XMLNS           string      `xml:"xmlns,attr"`
 	ID              string      `xml:"id"`
 	Reacted         *struct{}   `xml:"reacted"`
+	Voted           *struct{}   `xml:"voted"`
 	Delivered       *struct{}   `xml:"delivered"`
 	ServerDelivered *struct{}   `xml:"serverdelivered"`
 	Displayed       *struct{}   `xml:"displayed"`
@@ -1270,7 +1272,7 @@ func (c *XMPPClient) replyIQGet(iq rawIQ) {
 			osBit = "64"
 		}
 		_ = c.sendRaw(fmt.Sprintf(
-			`<iq type='result' id='%s'><vCard xmlns='vcard-temp'><NICKNAME>%s</NICKNAME><USERNAME>%s</USERNAME><HOSTNAME>%s</HOSTNAME><OS>%s/%s</OS><OSBIT>%s</OSBIT><VERSION>%s</VERSION></vCard></iq>`,
+			`<iq type='result' id='%s'><vCard xmlns='vcard-temp'><NICKNAME>%s</NICKNAME><USERNAME>%s</USERNAME><HOSTNAME>%s</HOSTNAME><OS>%s/%s</OS><OSBIT>%s</OSBIT><ROLE></ROLE><VERSION>%s</VERSION></vCard></iq>`,
 			xmlEscape("OM_"+generateHexID(6)), xmlEscape(c.selfName), xmlEscape(jidLocalPart(bareJID(c.myJID))), xmlEscape(host), xmlEscape(runtime.GOOS), xmlEscape(runtime.GOARCH), xmlEscape(osBit), xmlEscape(AppVersion),
 		))
 		return
@@ -2142,6 +2144,23 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		senderName = c.selfName
 	}
 
+	// Vote tally stanza: <message ... vm='<vote>'> with an empty body updates
+	// voted_users on the target message instead of adding a blank bubble.
+	if vote := strings.TrimSpace(rm.VM); vote != "" && strings.TrimSpace(body) == "" && !isOutgoing {
+		voteID := ""
+		for _, xe := range rm.XList {
+			if xe.Voted != nil && strings.TrimSpace(xe.ID) != "" {
+				voteID = strings.TrimSpace(xe.ID)
+				break
+			}
+		}
+		if voteID != "" {
+			go updateOMLogVote(c.profileDir, c.username, "M"+msgTime.Format("200601"), voteID, vote)
+		}
+		logFileRxLine("VOTERX from=%s id=%s vm=%s", rm.From, voteID, vote)
+		return
+	}
+
 	peerJID := bareFrom
 	if isOutgoing && !isRoom && bareTo != "" {
 		peerJID = bareTo
@@ -2173,6 +2192,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		IsAcknowledgement: hasAckReq,
 		IsServerDelivered: isOutgoing,
 		RemoteServerID:    rsidVal,
+		VotedUsers:        strings.TrimSpace(rm.VM),
+		IsUnread:          !isOutgoing && !isRoom,
 	}
 	if isOutgoing {
 		msg.Type = "S"
@@ -3800,7 +3821,7 @@ func (c *XMPPClient) FetchVCard(targetJID string) (VCardInfo, error) {
 	id := "vc_get_" + generateHexID(4)
 	// Output Messenger Server requires to='<bareJID>' and <filter xmlns='vcard-temp-filter'> to return profile fields
 	stanza := fmt.Sprintf(
-		`<iq id='%s' type='get' to='%s'><vCard xmlns='vcard-temp'><filter xmlns='vcard-temp-filter'><NICKNAME/><GROUPNAME/><MOBILE_PHONE/><EMAIL/><TITLE/><PHOTO/><PHOTOKEY/></filter></vCard></iq>`,
+		`<iq id='%s' type='get' to='%s'><vCard xmlns='vcard-temp'><filter xmlns='vcard-temp-filter'><NICKNAME/><GROUPNAME/><GENDER/><USERNAME/><HOSTNAME/><HOSTIP/><MOBILE_PHONE/><EMAIL/><TITLE/><PHOTO/><PHOTOKEY/></filter></vCard></iq>`,
 		xmlEscape(id), xmlEscape(to),
 	)
 	resp, err := c.sendIQAndWait(id, stanza, 10*time.Second)
