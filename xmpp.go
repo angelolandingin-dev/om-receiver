@@ -2564,11 +2564,10 @@ func (c *XMPPClient) SendChatWithMeta(msgID, toJID, body, replyMsgID string, isR
 		if rsid > 0 {
 			extra += fmt.Sprintf(` remoteserver='1' rsid='%d'`, rsid)
 		}
-		hasAt := strings.Contains(body, "@")
-		if hasAt && strings.TrimSpace(roomName) != "" {
-			extra += fmt.Sprintf(` croomname='%s'`, xmlEscape(strings.TrimSpace(roomName)))
-		}
-		if hasAt && strings.TrimSpace(atNotifyIDs) != "" {
+		// Official sets croomname only together with atnotification, when the
+		// @mention token scan matched at least one user.
+		if strings.TrimSpace(atNotifyIDs) != "" {
+			extra += fmt.Sprintf(` croomname='%s'`, xmlEscape(roomName))
 			extra += fmt.Sprintf(` atnotification='%s'`, xmlEscape(strings.TrimSpace(atNotifyIDs)))
 		}
 	}

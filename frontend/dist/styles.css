@@ -2062,6 +2062,12 @@ body.resizing-panels * {
   text-overflow: ellipsis;
 }
 
+.mention-user {
+  color: var(--accent, #5aa2ff);
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .mention-chip {
   display: inline;
   padding: 1px 5px;

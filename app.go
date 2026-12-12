@@ -4388,8 +4388,12 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 		}
 		wireBody := a.buildOMForwardEnvelope(origID, note, "")
 		fwdMsgID := generateMessageID()
+		fwdAtIDs := ""
+		if isRoom {
+			fwdAtIDs = a.extractAtMentionIDs(toJID, note)
+		}
 		err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-			_, sendErr := client.SendChatWithMeta(fwdMsgID, toJID, wireBody, "1", isRoom, req.NeedAck, req.TargetName, "", a.roomRSID(toJID))
+			_, sendErr := client.SendChatWithMeta(fwdMsgID, toJID, wireBody, "1", isRoom, req.NeedAck, req.TargetName, fwdAtIDs, a.roomRSID(toJID))
 			return sendErr
 		})
 		if err != nil {
@@ -4558,9 +4562,12 @@ func (a *App) buildOMEnvelope(replyToID, outerBody, fileID string, isForward boo
 	return string(raw), true
 }
 
+// Official Pathing.GetUserIdsFromAtName tokenizes @name and @"quoted name"
+// and matches whole tokens against display names (case-insensitive).
+var atMentionTokenRe = regexp.MustCompile(`(?i)(?:\B@"([^"<]*)")|(?:\B@([^\s<]*\b))`)
+
 func (a *App) extractAtMentionIDs(roomJID, body string) string {
-	lowBody := strings.ToLower(body)
-	if !strings.Contains(lowBody, "@") {
+	if !strings.Contains(body, "@") {
 		return ""
 	}
 	a.mu.RLock()
@@ -4568,7 +4575,20 @@ func (a *App) extractAtMentionIDs(roomJID, body string) string {
 	if a.meta == nil {
 		return ""
 	}
+	// Outpost extension: @all/@everyone expands to room members (official has no such token).
+	lowBody := strings.ToLower(body)
 	mentionAll := strings.Contains(lowBody, "@all") || strings.Contains(lowBody, "@everyone")
+	wanted := make(map[string]bool)
+	for _, m := range atMentionTokenRe.FindAllStringSubmatch(body, -1) {
+		nm := m[1]
+		if nm == "" {
+			nm = m[2]
+		}
+		nm = strings.ToLower(strings.TrimSpace(nm))
+		if nm != "" {
+			wanted[nm] = true
+		}
+	}
 	seen := make(map[int64]bool)
 	var ids []string
 	addID := func(uid int64) {
@@ -4577,20 +4597,20 @@ func (a *App) extractAtMentionIDs(roomJID, body string) string {
 			ids = append(ids, strconv.FormatInt(uid, 10))
 		}
 	}
-	// Check room members first (for @All or @DisplayName)
 	for _, r := range a.meta.Chatrooms {
 		if strings.EqualFold(bareJID(r.Key), bareJID(roomJID)) || strings.EqualFold(bareJID(r.NewKey), bareJID(roomJID)) {
 			for _, m := range r.Members {
-				if mentionAll || (m.DisplayName != "" && strings.Contains(lowBody, "@"+strings.ToLower(m.DisplayName))) {
+				nameKey := strings.ToLower(strings.TrimSpace(m.DisplayName))
+				if mentionAll || (nameKey != "" && wanted[nameKey]) {
 					addID(m.ServerUserID)
 				}
 			}
 			break
 		}
 	}
-	// Also match any contact by @DisplayName
 	for _, c := range a.meta.Contacts {
-		if c.ServerUserID > 0 && c.DisplayName != "" && strings.Contains(lowBody, "@"+strings.ToLower(c.DisplayName)) {
+		nameKey := strings.ToLower(strings.TrimSpace(c.DisplayName))
+		if c.ServerUserID > 0 && nameKey != "" && wanted[nameKey] {
 			addID(c.ServerUserID)
 		}
 	}

@@ -371,12 +371,28 @@
   const mdHtmlCache = new Map();
   const INLINE_MD_HINT = /[`*_~[\]:]/;
 
+  function mentionNameSet() {
+    const set = new Set();
+    for (const c of state.contacts || []) {
+      const n = (c.displayName || "").trim().toLowerCase();
+      if (n) set.add(n);
+    }
+    for (const r of state.chatrooms || []) {
+      for (const m of r.members || []) {
+        const n = (m.displayName || "").trim().toLowerCase();
+        if (n) set.add(n);
+      }
+    }
+    return set;
+  }
+
   function renderInlineMd(raw) {
     const str = String(raw || "");
     if (!str) return "";
-    if (!INLINE_MD_HINT.test(str)) return esc(str);
+    if (!INLINE_MD_HINT.test(str) && !str.includes("@")) return esc(str);
 
     const codeTokens = [];
+    const mentionTokens = [];
     let s = str.includes("`")
       ? str.replace(/`([^`\n]+)`/g, (_, code) => {
           const idx = codeTokens.length;
@@ -385,6 +401,19 @@
         })
       : str;
     s = esc(s);
+    if (s.includes("@")) {
+      const names = mentionNameSet();
+      if (names.size) {
+        s = s.replace(/(\B@&quot;([\s\S]*?)&quot;)|(\B@([^\s<]*\b))/gi, (m0, _q, quoted, _u, plain) => {
+          let nm = quoted !== undefined ? quoted : (plain || "");
+          nm = nm.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
+          if (!nm || !names.has(nm.toLowerCase())) return m0;
+          const idx = mentionTokens.length;
+          mentionTokens.push(`<span class="mention-user" data-mention="${encodeURIComponent(nm)}">@${esc(nm)}</span>`);
+          return `\u0000MEN${idx}\u0000`;
+        });
+      }
+    }
     if (s.includes("http") || s.includes("file://")) {
       const linkTokens = [];
       // Render local file:// markdown links cleanly as inline code labels instead of spilling raw paths
@@ -417,6 +446,9 @@
     }
     if (codeTokens.length) {
       s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+    }
+    if (mentionTokens.length) {
+      s = s.replace(/\u0000MEN(\d+)\u0000/g, (_, i) => mentionTokens[Number(i)] || "");
     }
     return s;
   }
@@ -5072,7 +5104,7 @@
     const pos = inp.selectionStart ?? inp.value.length;
     const before = inp.value.slice(0, mentionState.startPos);
     const after = inp.value.slice(pos);
-    const insert = `@${it.name} `;
+    const insert = /\s/.test(it.name) ? `@"${it.name}" ` : `@${it.name} `;
     inp.value = before + insert + after;
     const newPos = before.length + insert.length;
     inp.setSelectionRange(newPos, newPos);
@@ -6570,6 +6602,16 @@
         applyMentionSelection(Number(item.dataset.mentionIdx));
       };
     }
+    document.addEventListener("click", (e) => {
+      const el = e.target.closest?.(".mention-user");
+      if (!el) return;
+      const nm = decodeURIComponent(el.dataset.mention || "").trim().toLowerCase();
+      if (!nm) return;
+      const c = (state.contacts || []).find((x) => (x.displayName || "").trim().toLowerCase() === nm);
+      if (!c) return;
+      state.tab = "messages";
+      selectConversation("dm:" + (c.displayName || "").trim().toLowerCase());
+    });
 
     $("onlineOnlyBtn").onclick = () => {
       state.onlineOnly = !state.onlineOnly;
