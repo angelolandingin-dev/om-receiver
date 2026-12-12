@@ -95,7 +95,7 @@ func TestSendPinMessageCmdSelection(t *testing.T) {
 		t.Fatalf("dm pin: %v", err)
 	}
 	dm := cc.buf.String()
-	if !strings.Contains(dm, "cmd='151'") || !strings.Contains(dm, "chatroom='0'") || !strings.Contains(dm, "from='87@a/om'") {
+	if !strings.Contains(dm, "cmd='151'") || !strings.Contains(dm, "chatroom='0'") || !strings.Contains(dm, "from='87@a'") || !strings.Contains(dm, "to='88@a'") {
 		t.Fatalf("dm pin stanza wrong:\n%s", dm)
 	}
 	cc.buf.Reset()
@@ -103,7 +103,7 @@ func TestSendPinMessageCmdSelection(t *testing.T) {
 		t.Fatalf("room pin: %v", err)
 	}
 	room := cc.buf.String()
-	if !strings.Contains(room, "cmd='142'") || !strings.Contains(room, "chatroom='1'") || strings.Contains(room, "from=") {
+	if !strings.Contains(room, "cmd='142'") || !strings.Contains(room, "chatroom='1'") || !strings.Contains(room, "to='room@conference.host/Tester'") || strings.Contains(room, "from=") {
 		t.Fatalf("room pin stanza wrong:\n%s", room)
 	}
 }

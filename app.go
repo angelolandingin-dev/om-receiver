@@ -3841,6 +3841,14 @@ func (a *App) ToggleStar(table string, logID int64) ([]string, error) {
 					dt += " " + msgCopy.Time
 				}
 			}
+			if parsed, perr := time.ParseInLocation("2006-01-02 15:04:05", dt, time.Local); perr == nil {
+				dt = parsed.UTC().Format("2006-01-02 15:04:05")
+			}
+			if isRoom && starred && !strings.Contains(toJID, "/") {
+				if author := strings.TrimSpace(msgCopy.From); author != "" {
+					toJID += "/" + strings.NewReplacer("/", " ").Replace(author)
+				}
+			}
 			return client.SendStarMessage(toJID, msgCopy.MessageID, msgCopy.Type, msgCopy.Message, dt, msgCopy.IsFile, isRoom, starred)
 		})
 	}

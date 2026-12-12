@@ -2106,13 +2106,6 @@ func (c *XMPPClient) SubmitRoomSettingsForm(roomJID, roomName string, owners, ad
 	if bare == "" {
 		return errors.New("missing room JID")
 	}
-	// Official ChaRoom flow fetches the current muc#owner form before submitting.
-	getID := "rcg_" + generateHexID(6)
-	getStanza := fmt.Sprintf(
-		`<iq id='%s' from='%s' to='%s' type='get'><query xmlns='http://jabber.org/protocol/muc#owner'/></iq>`,
-		xmlEscape(getID), xmlEscape(c.myJID), xmlEscape(bare),
-	)
-	_, _ = c.sendIQAndWait(getID, getStanza, 5*time.Second)
 	id := "rc_" + generateHexID(6)
 	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	buildField := func(varName string, vals []string) string {
@@ -2196,27 +2189,15 @@ func (c *XMPPClient) CreateGroupChat(roomJID, roomName, ownerID string, memberUs
 	}
 	_ = c.SendChatRoomForm(bare, roomName, []string{bareJID(c.myJID)}, nil, memberJIDs, false, true)
 
-	// 3. Register groupchat member list on server (cmd='80', semicolon-separated server user IDs)
-	if len(memberUserIDs) > 0 {
-		usersBody := strings.Join(memberUserIDs, ";")
-		regStanza := fmt.Sprintf(
-			`<message type='custom' to='%s' from='%s' mt='5' cmd='80' owner='%s' isnewgc='1'><body>%s</body></message>`,
-			xmlEscape(bare), xmlEscape(c.myJID), xmlEscape(ownerID), xmlEscape(usersBody),
-		)
-		if err := c.sendRaw(regStanza); err != nil {
-			return err
-		}
-	}
-
-	// 4. Send XEP-0045 MUC <invite> to each member
+	// 3. Send XEP-0045 MUC <invite> to each member
 	for _, t := range targets {
 		toBare := bareJID(strings.TrimSpace(t.JID))
 		if toBare == "" || strings.EqualFold(toBare, bareJID(c.myJID)) {
 			continue
 		}
 		invStanza := fmt.Sprintf(
-			`<message to='%s' from='%s'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='%s' from='%s' dname='%s'><reason/></invite></x></message>`,
-			xmlEscape(bare), xmlEscape(c.myJID), xmlEscape(toBare), xmlEscape(c.myJID), xmlEscape(strings.TrimSpace(t.DisplayName)),
+			`<message to='%s'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='%s' from='%s' dname='%s'><reason/></invite></x></message>`,
+			xmlEscape(bare), xmlEscape(toBare), xmlEscape(c.myJID), xmlEscape(strings.TrimSpace(t.DisplayName)),
 		)
 		_ = c.sendRaw(invStanza)
 	}
@@ -2250,14 +2231,23 @@ func (c *XMPPClient) InviteGroupChatMembers(roomJID string, memberUserIDs []stri
 	if err := c.EnsureJoinedRoom(bare); err != nil {
 		return err
 	}
-	if len(memberUserIDs) > 0 {
-		usersBody := strings.Join(memberUserIDs, ";")
-		cmdStanza := fmt.Sprintf(
-			`<message type='custom' to='%s' from='%s' mt='5' cmd='113'><body>%s</body></message>`,
-			xmlEscape(bare), xmlEscape(c.myJID), xmlEscape(usersBody),
-		)
-		if err := c.sendRaw(cmdStanza); err != nil {
-			return err
+	if len(targets) > 0 {
+		parts := make([]string, 0, len(targets))
+		for _, t := range targets {
+			j := bareJID(strings.TrimSpace(t.JID))
+			if j == "" {
+				continue
+			}
+			parts = append(parts, strings.TrimSpace(t.DisplayName)+"||"+j)
+		}
+		if len(parts) > 0 {
+			cmdStanza := fmt.Sprintf(
+				`<message type='custom' to='%s' mt='5' cmd='113'><body>%s</body></message>`,
+				xmlEscape(bare), xmlEscape(strings.Join(parts, ";")),
+			)
+			if err := c.sendRaw(cmdStanza); err != nil {
+				return err
+			}
 		}
 	}
 	for _, t := range targets {
@@ -2266,8 +2256,8 @@ func (c *XMPPClient) InviteGroupChatMembers(roomJID string, memberUserIDs []stri
 			continue
 		}
 		invStanza := fmt.Sprintf(
-			`<message to='%s' from='%s'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='%s' from='%s' dname='%s'><reason/></invite></x></message>`,
-			xmlEscape(bare), xmlEscape(c.myJID), xmlEscape(toBare), xmlEscape(c.myJID), xmlEscape(strings.TrimSpace(t.DisplayName)),
+			`<message to='%s'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='%s' from='%s' dname='%s'><reason/></invite></x></message>`,
+			xmlEscape(bare), xmlEscape(toBare), xmlEscape(c.myJID), xmlEscape(strings.TrimSpace(t.DisplayName)),
 		)
 		_ = c.sendRaw(invStanza)
 	}
@@ -2280,9 +2270,13 @@ func (c *XMPPClient) LeaveGroupChat(roomJID string) error {
 	if bare == "" {
 		return errors.New("missing room JID")
 	}
+	target := bare
+	if !strings.Contains(target, "/") {
+		target += "/" + c.roomOccupantNick()
+	}
 	stanza := fmt.Sprintf(
 		`<presence to='%s' type='unavailable'/>`,
-		xmlEscape(bare),
+		xmlEscape(target),
 	)
 	c.roomsMu.Lock()
 	delete(c.joinedRooms, strings.ToLower(bare))
@@ -2291,28 +2285,20 @@ func (c *XMPPClient) LeaveGroupChat(roomJID string) error {
 }
 
 // DeleteGroupChat mirrors Output Messenger's ChatRoom.RequestDeleteChatRoom
-// (<presence to='<room>' type='unavailable' chatroom='1'/>) plus XEP-0045 muc#owner <destroy/>.
+// (<presence to='<room>' type='unavailable' chatroom='1'/> only).
 func (c *XMPPClient) DeleteGroupChat(roomJID string) error {
 	bare := bareJID(strings.TrimSpace(roomJID))
 	if bare == "" {
 		return errors.New("missing room JID")
 	}
 	presStanza := fmt.Sprintf(
-		`<presence to='%s' from='%s' type='unavailable' chatroom='1'/>`,
-		xmlEscape(bare), xmlEscape(c.myJID),
-	)
-	destroyIQ := fmt.Sprintf(
-		`<iq id='del_%d' type='set' to='%s' from='%s'><query xmlns='http://jabber.org/protocol/muc#owner'><destroy/></query></iq>`,
-		time.Now().UnixNano(), xmlEscape(bare), xmlEscape(c.myJID),
+		`<presence to='%s' type='unavailable' chatroom='1'/>`,
+		xmlEscape(bare),
 	)
 	c.roomsMu.Lock()
 	delete(c.joinedRooms, strings.ToLower(bare))
 	c.roomsMu.Unlock()
-	if err := c.sendRaw(presStanza); err != nil {
-		return err
-	}
-	_ = c.sendRaw(destroyIQ)
-	return nil
+	return c.sendRaw(presStanza)
 }
 
 func (c *XMPPClient) SendChat(toJID, body, replyMsgID string, isRoom, needAck bool) (string, error) {
@@ -2396,30 +2382,37 @@ func (c *XMPPClient) SendPinMessage(toJID string, isRoom bool, payloadJSON strin
 	id := generateMessageID()
 	cmd := "151"
 	roomAttr := ` chatroom='0'`
-	fromAttr := fmt.Sprintf(` from='%s'`, xmlEscape(c.myJID))
+	fromAttr := fmt.Sprintf(` from='%s'`, xmlEscape(bareJID(c.myJID)))
+	target := toJID
+	if !isRoom {
+		target = bareJID(toJID)
+	}
 	if isRoom {
 		_ = c.EnsureJoinedRoom(toJID)
 		cmd = "142"
 		roomAttr = ` chatroom='1'`
 		fromAttr = ""
+		if !strings.Contains(target, "/") {
+			target += "/" + c.roomOccupantNick()
+		}
 	}
 	stanza := fmt.Sprintf(
 		`<message id='%s' to='%s'%s type='custom' mt='5' cmd='%s'%s><body>%s</body></message>`,
-		xmlEscape(id), xmlEscape(toJID), fromAttr, cmd, roomAttr, xmlEscape(payloadJSON),
+		xmlEscape(id), xmlEscape(target), fromAttr, cmd, roomAttr, xmlEscape(payloadJSON),
 	)
 	return c.sendRaw(stanza)
 }
 
 func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoom, isFile, isAdmin bool) error {
-	if tableName == "" {
-		tableName = "M" + time.Now().Format("200601")
-	}
 	msgType := "chat"
 	extra := ""
 	target := toJID
 	if isRoom {
 		msgType = "groupchat"
 		extra += ` chatroom='1'`
+		if !strings.Contains(target, "/") {
+			target += "/" + c.roomOccupantNick()
+		}
 	}
 	if isFile {
 		extra += ` file='1'`
@@ -2427,38 +2420,38 @@ func (c *XMPPClient) SendDeleteMessage(toJID, origMsgID, tableName string, isRoo
 	if isAdmin {
 		extra += ` admin='1'`
 	}
-	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	if tableName != "" {
+		extra += fmt.Sprintf(` mtable='%s'`, xmlEscape(tableName))
+	}
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s mtable='%s' dt='%s'><body></body><replace xmlns='urn:xmpp:message-correct:0' id='%s'/></message>`,
-		xmlEscape(target), xmlEscape(c.myJID), msgType, extra,
-		xmlEscape(tableName), xmlEscape(dt), xmlEscape(origMsgID),
+		`<message to='%s' type='%s'%s><body></body><replace xmlns='urn:xmpp:message-correct:0' id='%s'/></message>`,
+		xmlEscape(target), msgType, extra, xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
 }
 
 func (c *XMPPClient) SendEditMessage(toJID, origMsgID, newBody, tableName string, isRoom bool) error {
-	if tableName == "" {
-		tableName = "M" + time.Now().Format("200601")
-	}
 	msgType := "chat"
 	extra := ""
+	target := toJID
 	if isRoom {
 		msgType = "groupchat"
 		extra += ` chatroom='1'`
+		if !strings.Contains(target, "/") {
+			target += "/" + c.roomOccupantNick()
+		}
 	}
-	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	if tableName != "" {
+		extra += fmt.Sprintf(` mtable='%s'`, xmlEscape(tableName))
+	}
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s mtable='%s' dt='%s'><body>%s</body><replace xmlns='urn:xmpp:message-correct:0' id='%s'/></message>`,
-		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra,
-		xmlEscape(tableName), xmlEscape(dt), xmlEscape(newBody), xmlEscape(origMsgID),
+		`<message to='%s' type='%s'%s><body>%s</body><replace xmlns='urn:xmpp:message-correct:0' id='%s'/></message>`,
+		xmlEscape(target), msgType, extra, xmlEscape(newBody), xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
 }
 
 func (c *XMPPClient) SendReaction(toJID, origMsgID, emoji, tableName string, isRoom bool) error {
-	if tableName == "" {
-		tableName = "M" + time.Now().Format("200601")
-	}
 	msgType := "chat"
 	extra := ""
 	target := toJID
@@ -2469,11 +2462,13 @@ func (c *XMPPClient) SendReaction(toJID, origMsgID, emoji, tableName string, isR
 			target = target + "/" + c.selfName
 		}
 	}
-	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	if tableName != "" {
+		extra += fmt.Sprintf(` mtable='%s'`, xmlEscape(tableName))
+	}
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s mtable='%s' dt='%s' rm='%s'><x xmlns='jabber:x:event'><reacted/><id>%s</id></x></message>`,
+		`<message to='%s' from='%s' type='%s'%s rm='%s'><x xmlns='jabber:x:event'><reacted/><id>%s</id></x></message>`,
 		xmlEscape(target), xmlEscape(c.myJID), msgType, extra,
-		xmlEscape(tableName), xmlEscape(dt), xmlEscape(emoji), xmlEscape(origMsgID),
+		xmlEscape(emoji), xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
 }
@@ -2485,9 +2480,12 @@ func (c *XMPPClient) SendAck(toJID, origMsgID, tableName string, isRoom bool) er
 		msgType = "groupchat"
 		extra = ` chatroom='1'`
 	}
+	if tableName != "" {
+		extra += fmt.Sprintf(` mtable='%s'`, xmlEscape(tableName))
+	}
 	stanza := fmt.Sprintf(
-		`<message to='%s' from='%s' type='%s'%s mtable='%s'><x xmlns='jabber:x:event'><acknowledged/><id>%s</id></x></message>`,
-		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(tableName), xmlEscape(origMsgID),
+		`<message to='%s' from='%s' type='%s'%s><x xmlns='jabber:x:event'><acknowledged/><id>%s</id></x></message>`,
+		xmlEscape(toJID), xmlEscape(c.myJID), msgType, extra, xmlEscape(origMsgID),
 	)
 	return c.sendRaw(stanza)
 }
@@ -2570,12 +2568,18 @@ func (c *XMPPClient) SendStarMessage(toJID, messageID, msgType, body, dt string,
 		return nil
 	}
 	target := bareJID(toJID)
+	res := ""
+	if i := strings.Index(toJID, "/"); i >= 0 {
+		res = strings.TrimSpace(toJID[i+1:])
+	}
 	extra := ""
-	if isRoom {
-		if !strings.Contains(target, "/") && c.selfName != "" {
+	if isRoom && starred {
+		extra = ` chatroom='1'`
+		if res != "" {
+			target = target + "/" + res
+		} else if c.selfName != "" {
 			target = target + "/" + c.selfName
 		}
-		extra = ` chatroom='1'`
 	}
 	attrs := fmt.Sprintf(`id='%s' to='%s' from='%s' type='star'%s`, xmlEscape(messageID), xmlEscape(target), xmlEscape(c.myJID), extra)
 	if starred {
@@ -3543,11 +3547,6 @@ func (c *XMPPClient) BroadcastPhotoKey(presenceType, show, statusText, photoKey 
 		fmt.Fprintf(&b, "<show>%s</show>", xmlEscape(show))
 	}
 	fmt.Fprintf(&b, "<status>%s</status>", xmlEscape(statusText))
-	if strings.TrimSpace(photoKey) != "" {
-		fmt.Fprintf(&b, "<x xmlns='vcard-temp:x:update'><photo>%s</photo></x>", xmlEscape(strings.TrimSpace(photoKey)))
-	} else {
-		b.WriteString("<x xmlns='vcard-temp:x:update'><photo/></x>")
-	}
 	b.WriteString("<priority>5</priority></presence>")
 	return c.sendRaw(b.String())
 }
