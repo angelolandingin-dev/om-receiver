@@ -821,6 +821,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	OnRoomProfileZip:   a.handleRoomProfileZip,
 	OnRoomPhotoKey:     a.handleRoomPhotoKey,
 	OnRoomListSync:     a.handleRoomListSync,
+	OnRoomConfig:       a.handleRoomConfig,
 		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {
@@ -2099,10 +2100,11 @@ func (a *App) handleXMPPRoomInvite(ev XMPPRoomInviteEvent) {
 			roomName = "Group with " + inviterName
 		}
 		nr := Chatroom{
-			Key:      rk,
-			NewKey:   rk,
-			Name:     roomName,
-			IsActive: true,
+			Key:        rk,
+			NewKey:     rk,
+			Name:       roomName,
+			AllowLeave: true,
+			IsActive:   true,
 		}
 		a.meta.Chatrooms = append(a.meta.Chatrooms, nr)
 		a.meta.RoomsByKey[rk] = nr
@@ -2120,6 +2122,199 @@ func (a *App) handleXMPPRoomInvite(ev XMPPRoomInviteEvent) {
 		_ = insertOMDBChatRoom(profDir, *persistRoom)
 	}
 
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
+			"contacts":  contactsCopy,
+			"chatrooms": roomsCopy,
+		})
+	}
+}
+
+// handleRoomConfig applies a muc#owner roomconfig IQ relayed by the server,
+// mirroring official ChatRoom.CreateChatRoom: name, members and the
+// leaveroom/adminonlychat flags upsert into OM.db3. pkey/pinmsg only apply
+// when the attr is present (official wipes photo_key when absent; cmd44/cmd114
+// stay our photo-key source, so absence keeps the stored key).
+func (a *App) handleRoomConfig(ev XMPPRoomConfigEvent) {
+	roomBare := bareJID(strings.TrimSpace(ev.RoomBare))
+	if roomBare == "" {
+		return
+	}
+	a.mu.Lock()
+	profDir := a.profileDir
+	client := a.xmpp
+	if a.meta == nil {
+		a.meta = newMetadataCache()
+	}
+	byBare := make(map[string]Contact, len(a.meta.Contacts))
+	for _, ct := range a.meta.Contacts {
+		if b := bareJID(ct.UserKey); b != "" {
+			byBare[strings.ToLower(b)] = ct
+		}
+	}
+	idx := -1
+	for i := range a.meta.Chatrooms {
+		r := &a.meta.Chatrooms[i]
+		if strings.EqualFold(bareJID(r.Key), roomBare) || strings.EqualFold(bareJID(r.NewKey), roomBare) {
+			idx = i
+			break
+		}
+	}
+	var existingMembers []ChatroomMember
+	if idx >= 0 {
+		existingMembers = a.meta.Chatrooms[idx].Members
+	}
+	nameByID := make(map[int64]string, len(existingMembers))
+	for _, m := range existingMembers {
+		nameByID[m.ServerUserID] = m.DisplayName
+	}
+	buildMembers := func(jids []string, role string) []ChatroomMember {
+		var out []ChatroomMember
+		seen := make(map[int64]bool)
+		for _, j := range jids {
+			b := bareJID(strings.TrimSpace(j))
+			if b == "" {
+				continue
+			}
+			var uid int64
+			name := ""
+			if ct, ok := byBare[strings.ToLower(b)]; ok {
+				uid = ct.ServerUserID
+				name = ct.DisplayName
+			}
+			if uid <= 0 {
+				if n, err := strconv.ParseInt(jidLocalPart(b), 10, 64); err == nil {
+					uid = n
+				}
+			}
+			if uid <= 0 || seen[uid] {
+				continue
+			}
+			seen[uid] = true
+			if name == "" {
+				name = nameByID[uid]
+			}
+			if name == "" {
+				name = jidLocalPart(b)
+			}
+			out = append(out, ChatroomMember{ServerUserID: uid, DisplayName: name, Role: role, IsActive: true})
+		}
+		return out
+	}
+	var newMembers []ChatroomMember
+	newMembers = append(newMembers, buildMembers(ev.Owners, "O")...)
+	newMembers = append(newMembers, buildMembers(ev.Admins, "A")...)
+	added := make(map[int64]bool, len(newMembers))
+	for _, m := range newMembers {
+		added[m.ServerUserID] = true
+	}
+	for _, m := range buildMembers(ev.Members, "M") {
+		if !added[m.ServerUserID] {
+			newMembers = append(newMembers, m)
+			added[m.ServerUserID] = true
+		}
+	}
+
+	photoChanged := false
+	var roomCopy Chatroom
+	if idx >= 0 {
+		r := &a.meta.Chatrooms[idx]
+		if strings.TrimSpace(ev.Name) != "" {
+			r.Name = strings.TrimSpace(ev.Name)
+		}
+		r.AllowLeave = ev.LeaveRoom
+		r.AdminOnly = ev.AdminOnly
+		if ev.PinMessage != nil {
+			r.PinMessage = strings.TrimSpace(*ev.PinMessage)
+		}
+		if ev.PhotoKey != nil {
+			pk := strings.TrimSpace(*ev.PhotoKey)
+			if pk != r.PhotoKey {
+				photoChanged = true
+			}
+			r.PhotoKey = pk
+			if pk == "" {
+				r.AvatarURL = ""
+			} else {
+				r.AvatarURL = loadRoomAvatarDataURL(profDir, pk)
+			}
+		}
+		if len(newMembers) > 0 {
+			r.Members = newMembers
+		}
+		r.IsActive = true
+		roomCopy = *r
+	} else {
+		roomCopy = Chatroom{
+			Key:        roomBare,
+			NewKey:     roomBare,
+			Name:       strings.TrimSpace(ev.Name),
+			AllowLeave: ev.LeaveRoom,
+			AdminOnly:  ev.AdminOnly,
+			IsActive:   true,
+			Members:    newMembers,
+		}
+		if roomCopy.Name == "" {
+			roomCopy.Name = jidLocalPart(roomBare)
+		}
+		if roomCopy.Name == "" {
+			roomCopy.Name = roomBare
+		}
+		if ev.PinMessage != nil {
+			roomCopy.PinMessage = strings.TrimSpace(*ev.PinMessage)
+		}
+		if ev.PhotoKey != nil {
+			roomCopy.PhotoKey = strings.TrimSpace(*ev.PhotoKey)
+		}
+		if roomCopy.PhotoKey != "" {
+			roomCopy.AvatarURL = loadRoomAvatarDataURL(profDir, roomCopy.PhotoKey)
+			photoChanged = true
+		}
+		if roomCopy.Members == nil {
+			roomCopy.Members = []ChatroomMember{}
+		}
+		a.meta.Chatrooms = append(a.meta.Chatrooms, roomCopy)
+	}
+	if roomCopy.Key != "" {
+		a.meta.RoomsByKey[roomCopy.Key] = roomCopy
+		a.meta.RoomCanonicalKey[roomCopy.Key] = roomCopy.Key
+	}
+	if roomCopy.NewKey != "" {
+		a.meta.RoomsByKey[roomCopy.NewKey] = roomCopy
+		a.meta.RoomCanonicalKey[roomCopy.NewKey] = roomCopy.Key
+	}
+	contactsCopy := append([]Contact{}, a.meta.Contacts...)
+	roomsCopy := append([]Chatroom{}, a.meta.Chatrooms...)
+	a.mu.Unlock()
+
+	id := insertOMDBChatRoom(profDir, roomCopy)
+	updateOMDBChatRoomAdminOnly(profDir, roomBare, roomCopy.AdminOnly)
+	updateOMDBChatRoomLeaveRoom(profDir, roomBare, roomCopy.AllowLeave)
+	if ev.PhotoKey != nil {
+		updateOMDBChatRoomPhotoKey(profDir, roomBare, roomCopy.PhotoKey)
+	}
+	if id > 0 {
+		a.mu.Lock()
+		for i := range a.meta.Chatrooms {
+			r := &a.meta.Chatrooms[i]
+			if strings.EqualFold(bareJID(r.Key), roomBare) || strings.EqualFold(bareJID(r.NewKey), roomBare) {
+				r.ChatroomID = id
+				if r.Key != "" {
+					a.meta.RoomsByKey[r.Key] = *r
+				}
+				if r.NewKey != "" {
+					a.meta.RoomsByKey[r.NewKey] = *r
+				}
+				break
+			}
+		}
+		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
+		a.mu.Unlock()
+	}
+	if photoChanged && roomCopy.PhotoKey != "" && client != nil {
+		_ = client.RequestDownloadRoomProfiles([]string{roomBare})
+	}
+	logFileRxLine("ROOMCONFIG room=%s leave=%v adminOnly=%v members=%d photoChanged=%v", roomBare, roomCopy.AllowLeave, roomCopy.AdminOnly, len(roomCopy.Members), photoChanged)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
@@ -2234,11 +2429,12 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 	}
 
 	nr := Chatroom{
-		Key:      roomKey,
-		NewKey:   roomKey,
-		Name:     roomName,
-		IsActive: true,
-		Members:  members,
+		Key:        roomKey,
+		NewKey:     roomKey,
+		Name:       roomName,
+		AllowLeave: true,
+		IsActive:   true,
+		Members:    members,
 	}
 	// Persist like an official-created room, otherwise the empty group
 	// vanishes on the next reload from OM.db3 (rooms load only from there).
@@ -2349,6 +2545,8 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 	var roomsCopy []Chatroom
 	var roomNameForForm string
 	var ownersForm, adminsForm, membersForm []string
+	adminOnlyForForm := false
+	allowLeaveForForm := true
 	if a.meta != nil {
 		for i := range a.meta.Chatrooms {
 			r := &a.meta.Chatrooms[i]
@@ -2364,6 +2562,8 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 					}
 				}
 				roomNameForForm = r.Name
+				adminOnlyForForm = r.AdminOnly
+				allowLeaveForForm = r.AllowLeave
 				for _, m := range r.Members {
 					jid := fmt.Sprintf("%d@%s", m.ServerUserID, domain)
 					if c, ok := a.meta.UsersByServerID[m.ServerUserID]; ok && bareJID(c.UserKey) != "" {
@@ -2394,7 +2594,7 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 
 	if len(ownersForm) > 0 || len(membersForm) > 0 {
 		_ = a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
-			return client.SendChatRoomForm(rk, roomNameForForm, ownersForm, adminsForm, membersForm)
+			return client.SendChatRoomForm(rk, roomNameForForm, ownersForm, adminsForm, membersForm, adminOnlyForForm, allowLeaveForForm)
 		})
 	}
 
@@ -2425,12 +2625,16 @@ func (a *App) RenameGroupChat(roomKey, newName string) (SendResult, error) {
 	var owners, admins, members []string
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	adminOnlyForForm := false
+	allowLeaveForForm := true
 	found := false
 	if a.meta != nil {
 		for i := range a.meta.Chatrooms {
 			r := &a.meta.Chatrooms[i]
 			if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
 				r.Name = cleanName
+				adminOnlyForForm = r.AdminOnly
+				allowLeaveForForm = r.AllowLeave
 				found = true
 				for _, m := range r.Members {
 					jid := fmt.Sprintf("%d@%s", m.ServerUserID, domain)
@@ -2456,7 +2660,7 @@ func (a *App) RenameGroupChat(roomKey, newName string) (SendResult, error) {
 			}
 		}
 		if !found {
-			nr := Chatroom{Key: rk, NewKey: rk, Name: cleanName, IsActive: true}
+			nr := Chatroom{Key: rk, NewKey: rk, Name: cleanName, AllowLeave: true, IsActive: true}
 			a.meta.Chatrooms = append(a.meta.Chatrooms, nr)
 			a.meta.RoomsByKey[rk] = nr
 			a.meta.RoomCanonicalKey[rk] = rk
@@ -2469,7 +2673,7 @@ func (a *App) RenameGroupChat(roomKey, newName string) (SendResult, error) {
 		owners = []string{myBare}
 	}
 	if err := a.withXMPPRetry(10*time.Second, func(client *XMPPClient) error {
-		return client.SendChatRoomForm(rk, cleanName, owners, admins, members)
+		return client.SendChatRoomForm(rk, cleanName, owners, admins, members, adminOnlyForForm, allowLeaveForForm)
 	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}

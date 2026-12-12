@@ -58,6 +58,7 @@ type Chatroom struct {
 	PhotoKey   string           `json:"photoKey,omitempty"`
 	AvatarURL  string           `json:"avatarUrl"`
 	AdminOnly  bool             `json:"adminOnly"`
+	AllowLeave bool             `json:"allowLeave"`
 	IsActive   bool             `json:"isActive"`
 	Members    []ChatroomMember `json:"members"`
 }
@@ -497,6 +498,10 @@ func insertOMDBChatRoom(profileDir string, room Chatroom) int64 {
 	if room.AdminOnly {
 		adminOnly = "1"
 	}
+	allowLeave := "0"
+	if room.AllowLeave {
+		allowLeave = "1"
+	}
 
 	var existingID int64
 	err = db.QueryRow(`SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE) LIMIT 1`, key, newKey).Scan(&existingID)
@@ -516,10 +521,18 @@ func insertOMDBChatRoom(profileDir string, room Chatroom) int64 {
 		return existingID
 	}
 
-	res, err := db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
-		name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly)
+	res, err := db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, leave_room, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, '1')`,
+		name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly, allowLeave)
 	if err != nil {
-		// Older OM.db3 without om_chatroom.photo_key.
+		// Older OM.db3 without om_chatroom.leave_room, then without photo_key.
+		res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
+			name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly)
+	}
+	if err != nil {
+		res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, admin_only_chat, leave_room, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
+			name, key, name, newKey, adminOnly, allowLeave)
+	}
+	if err != nil {
 		res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, '1')`,
 			name, key, name, newKey, adminOnly)
 		if err != nil {
@@ -575,6 +588,27 @@ func updateOMDBChatRoomAdminOnly(profileDir, roomKey string, adminOnly bool) {
 	}
 	key := strings.TrimSpace(roomKey)
 	_, _ = db.Exec(`UPDATE om_chatroom SET admin_only_chat = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
+}
+
+func updateOMDBChatRoomLeaveRoom(profileDir, roomKey string, allowLeave bool) {
+	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
+		return
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	v := "0"
+	if allowLeave {
+		v = "1"
+	}
+	key := strings.TrimSpace(roomKey)
+	_, _ = db.Exec(`UPDATE om_chatroom SET leave_room = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
 }
 
 func upsertOMDBUserPhoto(profileDir string, serverUserID int64, photoKey string) {
@@ -915,11 +949,12 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 				CAST(COALESCE(pin_message, '') AS TEXT),
 				CAST(COALESCE(admin_only_chat, '0') AS TEXT),
 				CAST(COALESCE(is_active, '1') AS TEXT),
-				CAST(COALESCE(photo_key, '') AS TEXT)
+				CAST(COALESCE(photo_key, '') AS TEXT),
+				CAST(COALESCE(leave_room, '1') AS TEXT)
 			FROM om_chatroom
 		`)
 		if err != nil {
-			// Older OM.db3 without om_chatroom.photo_key: load rooms without it.
+			// Older OM.db3 without om_chatroom.leave_room, then without photo_key.
 			roomRows, err = db.Query(`
 				SELECT
 					COALESCE(chatroom_id, 0),
@@ -930,7 +965,24 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 					CAST(COALESCE(pin_message, '') AS TEXT),
 					CAST(COALESCE(admin_only_chat, '0') AS TEXT),
 					CAST(COALESCE(is_active, '1') AS TEXT),
-					'' AS photo_key
+					CAST(COALESCE(photo_key, '') AS TEXT),
+					'1' AS leave_room
+				FROM om_chatroom
+			`)
+		}
+		if err != nil {
+			roomRows, err = db.Query(`
+				SELECT
+					COALESCE(chatroom_id, 0),
+					CAST(COALESCE(chatroom_key, '') AS TEXT),
+					CAST(COALESCE(chatroom_new_key, '') AS TEXT),
+					CAST(COALESCE(chatroom_name, '') AS TEXT),
+					CAST(COALESCE(chatroom_new_name, '') AS TEXT),
+					CAST(COALESCE(pin_message, '') AS TEXT),
+					CAST(COALESCE(admin_only_chat, '0') AS TEXT),
+					CAST(COALESCE(is_active, '1') AS TEXT),
+					'' AS photo_key,
+					'1' AS leave_room
 				FROM om_chatroom
 			`)
 		}
@@ -938,9 +990,9 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 			defer roomRows.Close()
 			for roomRows.Next() {
 				var r Chatroom
-				var oldName, newName, adminOnly, isAct string
+				var oldName, newName, adminOnly, isAct, leaveRoom string
 				if sErr := roomRows.Scan(
-					&r.ChatroomID, &r.Key, &r.NewKey, &oldName, &newName, &r.PinMessage, &adminOnly, &isAct, &r.PhotoKey,
+					&r.ChatroomID, &r.Key, &r.NewKey, &oldName, &newName, &r.PinMessage, &adminOnly, &isAct, &r.PhotoKey, &leaveRoom,
 				); sErr == nil {
 					r.PhotoKey = strings.TrimSpace(r.PhotoKey)
 					r.AvatarURL = loadRoomAvatarDataURL(profileDir, r.PhotoKey)
@@ -952,6 +1004,7 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 						r.Name = r.Key
 					}
 					r.AdminOnly = toBool(adminOnly)
+					r.AllowLeave = toBool(leaveRoom)
 					r.IsActive = toBool(isAct)
 					r.Members = membersByRoomID[r.ChatroomID]
 					if r.Members == nil {

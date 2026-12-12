@@ -110,12 +110,13 @@ func (a *App) handleRoomListSync(body string) {
 			name = roomKey
 		}
 		nr := Chatroom{
-			Key:      roomKey,
-			NewKey:   roomKey,
-			Name:     name,
-			PhotoKey: serverKey,
-			IsActive: true,
-			Members:  []ChatroomMember{},
+			Key:        roomKey,
+			NewKey:     roomKey,
+			Name:       name,
+			PhotoKey:   serverKey,
+			AllowLeave: true,
+			IsActive:   true,
+			Members:    []ChatroomMember{},
 		}
 		if serverKey != "" {
 			nr.AvatarURL = loadRoomAvatarDataURL(profDir, serverKey)
@@ -452,6 +453,7 @@ func (a *App) UpdateRoomSettings(req RoomSettingsRequest) (SendResult, error) {
 		rc := &a.meta.Chatrooms[roomIdx]
 		rc.Name = name
 		rc.AdminOnly = req.AdminOnly
+		rc.AllowLeave = req.AllowLeave
 		if req.RemovePhoto {
 			rc.PhotoKey = ""
 			rc.AvatarURL = ""
@@ -494,6 +496,7 @@ func (a *App) UpdateRoomSettings(req RoomSettingsRequest) (SendResult, error) {
 	}
 	a.mu.Unlock()
 	updateOMDBChatRoomAdminOnly(profDir, roomBare, req.AdminOnly)
+	updateOMDBChatRoomLeaveRoom(profDir, roomBare, req.AllowLeave)
 	if req.RemovePhoto {
 		updateOMDBChatRoomPhotoKey(profDir, roomBare, "")
 	}

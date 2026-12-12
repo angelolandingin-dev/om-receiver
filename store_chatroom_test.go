@@ -21,6 +21,7 @@ func TestInsertOMDBChatRoomPersistsEmptyGroup(t *testing.T) {
 			chatroom_name NVARCHAR(50), chatroom_key NVARCHAR(50),
 			chatroom_new_name NVARCHAR(100), photo_key NVARCHAR(100),
 			chatroom_new_key NVARCHAR(100), admin_only_chat BOOLEAN,
+			leave_room BOOLEAN,
 			is_active BOOLEAN, pin_message NTEXT)`,
 		`CREATE TABLE om_chatroom_user (
 			chatroom_user_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -59,6 +60,9 @@ func TestInsertOMDBChatRoomPersistsEmptyGroup(t *testing.T) {
 	if got.Name != "Empty Group" || !got.IsActive || got.ChatroomID != id {
 		t.Fatalf("room = %+v", got)
 	}
+	if got.AllowLeave {
+		t.Fatalf("allowLeave = true, want false (inserted zero value)")
+	}
 	if len(got.Members) != 2 || got.Members[1].ServerUserID != 101 {
 		t.Fatalf("members = %+v", got.Members)
 	}
@@ -80,5 +84,28 @@ func TestInsertOMDBChatRoomPersistsEmptyGroup(t *testing.T) {
 	}
 	if len(meta.Chatrooms[0].Members) != 2 {
 		t.Fatalf("members clobbered by empty re-insert: %+v", meta.Chatrooms[0].Members)
+	}
+
+	// leave_room round-trips through the dedicated updater, and a NULL
+	// leave_room (official rows predating the flag) loads as allowed.
+	updateOMDBChatRoomLeaveRoom(dir, room.Key, true)
+	db3, _ := sql.Open("sqlite", filepath.Join(dir, "OM.db3"))
+	if _, err := db3.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, admin_only_chat, leave_room, is_active) VALUES ('Null Room', 'null_1@conference.x', 'Null Room', 'null_1@conference.x', '0', NULL, '1')`); err != nil {
+		t.Fatal(err)
+	}
+	db3.Close()
+	meta, err = loadMetadataSnapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]Chatroom{}
+	for _, r := range meta.Chatrooms {
+		byKey[r.Key] = r
+	}
+	if !byKey[room.Key].AllowLeave {
+		t.Fatalf("allowLeave after updater = false, want true")
+	}
+	if nr, ok := byKey["null_1@conference.x"]; !ok || !nr.AllowLeave {
+		t.Fatalf("NULL leave_room room = %+v (present=%v), want AllowLeave true", nr, ok)
 	}
 }

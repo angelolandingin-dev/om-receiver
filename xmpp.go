@@ -131,6 +131,20 @@ type XMPPRoomPresenceEvent struct {
 	Available bool
 }
 
+// XMPPRoomConfigEvent mirrors the fields official ChatRoom.CreateChatRoom
+// reads from a muc#owner roomconfig IQ relayed by the server.
+type XMPPRoomConfigEvent struct {
+	RoomBare   string
+	Name       string
+	LeaveRoom  bool
+	AdminOnly  bool
+	PhotoKey   *string // nil when the pkey attr is absent
+	PinMessage *string // nil when the pinmsg attr is absent
+	Owners     []string
+	Admins     []string
+	Members    []string
+}
+
 type XMPPCallbacks struct {
 	OnRoster           func(contacts []Contact)
 	OnMessage          func(msg Message)
@@ -149,6 +163,7 @@ type XMPPCallbacks struct {
 	OnRoomProfileZip   func(zipPath string)
 	OnRoomPhotoKey     func(roomBare, photoKey string)
 	OnRoomListSync     func(body string)
+	OnRoomConfig       func(ev XMPPRoomConfigEvent)
 	OnDisconnected     func(err error)
 }
 
@@ -746,6 +761,7 @@ type rawIQ struct {
 	Enc                 string    `xml:"enc,attr"`
 	EncKey              string    `xml:"enckey,attr"`
 	EncFileSize         int64     `xml:"encfilesize,attr"`
+	Attrs               []xml.Attr `xml:",any,attr"`
 	Bind                *rawBind  `xml:"bind"`
 	Query               *rawQuery `xml:"query"`
 	SI                  *rawSI    `xml:"si"`
@@ -814,6 +830,17 @@ type rawQuery struct {
 	Features       []rawDiscoFeature  `xml:"feature"`
 	StreamHosts    []rawStreamHost    `xml:"streamhost"`
 	StreamHostUsed *rawStreamHostUsed `xml:"streamhost-used"`
+	X              *rawDataForm       `xml:"x"`
+}
+
+type rawDataForm struct {
+	Type   string     `xml:"type,attr"`
+	Fields []rawField `xml:"field"`
+}
+
+type rawField struct {
+	Var    string   `xml:"var,attr"`
+	Values []string `xml:"value"`
 }
 
 type rawDiscoFeature struct {
@@ -959,6 +986,65 @@ func (c *XMPPClient) readLoop() {
 	}
 }
 
+// parseRoomConfigIQ extracts a roomconfig event from a muc#owner IQ,
+// mirroring official ChatRoom.CreateChatRoom defaults: absent leaveroom
+// means true, absent adminonlychat means false.
+func parseRoomConfigIQ(iq rawIQ) (XMPPRoomConfigEvent, bool) {
+	if iq.Query == nil || iq.Query.XMLNS != "http://jabber.org/protocol/muc#owner" {
+		return XMPPRoomConfigEvent{}, false
+	}
+	ev := XMPPRoomConfigEvent{LeaveRoom: true}
+	ev.RoomBare = bareJID(strings.TrimSpace(iq.From))
+	if ev.RoomBare == "" {
+		ev.RoomBare = bareJID(strings.TrimSpace(iq.To))
+	}
+	if ev.RoomBare == "" {
+		return XMPPRoomConfigEvent{}, false
+	}
+	attrs := make(map[string]string, len(iq.Attrs))
+	for _, at := range iq.Attrs {
+		attrs[strings.ToLower(at.Name.Local)] = at.Value
+	}
+	if v, ok := attrs["leaveroom"]; ok {
+		ev.LeaveRoom = v == "1"
+	}
+	if v, ok := attrs["adminonlychat"]; ok {
+		ev.AdminOnly = v == "1"
+	}
+	if v, ok := attrs["pkey"]; ok {
+		pk := strings.TrimSpace(v)
+		ev.PhotoKey = &pk
+	}
+	if v, ok := attrs["pinmsg"]; ok {
+		pm := strings.TrimSpace(v)
+		ev.PinMessage = &pm
+	}
+	if iq.Query.X != nil {
+		for _, f := range iq.Query.X.Fields {
+			name := strings.ToLower(strings.TrimSpace(f.Var))
+			vals := make([]string, 0, len(f.Values))
+			for _, v := range f.Values {
+				if b := bareJID(strings.TrimSpace(v)); b != "" {
+					vals = append(vals, b)
+				}
+			}
+			switch {
+			case strings.HasSuffix(name, "roomowners"):
+				ev.Owners = vals
+			case strings.HasSuffix(name, "roomadmins"):
+				ev.Admins = vals
+			case strings.HasSuffix(name, "roommembers"):
+				ev.Members = vals
+			case strings.HasSuffix(name, "roomname"):
+				if len(f.Values) > 0 {
+					ev.Name = strings.TrimSpace(f.Values[0])
+				}
+			}
+		}
+	}
+	return ev, true
+}
+
 func (c *XMPPClient) handleIQ(iq rawIQ) {
 	if iq.Type == "set" && (iq.SI != nil || (iq.Query != nil && strings.Contains(iq.Query.XMLNS, "bytestreams"))) {
 		siID, fName, fSize := "", "", int64(0)
@@ -987,6 +1073,14 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			ch <- iq
 			return
 		}
+	}
+	// Roomconfig IQ relayed by the server (another client edited the room):
+	// official routes any non-error muc#owner IQ to ChatRoom.CreateChatRoom.
+	if iq.Query != nil && iq.Query.XMLNS == "http://jabber.org/protocol/muc#owner" {
+		if ev, ok := parseRoomConfigIQ(iq); ok && c.cb.OnRoomConfig != nil {
+			c.cb.OnRoomConfig(ev)
+		}
+		return
 	}
 	if iq.Type == "set" && iq.SI != nil && iq.SI.File != nil && iq.ID != "" {
 		isDownloadProfile := iq.DownloadProfile == "1" || strings.EqualFold(iq.DownloadProfile, "true")
@@ -1864,8 +1958,8 @@ type GroupInviteTarget struct {
 
 // SendChatRoomForm mirrors Output Messenger's ChatRoom.SendChatRoomForm (XEP-0045 muc#owner roomconfig IQ).
 // Used for both creating a named group/chatroom and renaming/updating membership on the server.
-func (c *XMPPClient) SendChatRoomForm(roomJID, roomName string, owners, admins, members []string) error {
-	return c.SubmitRoomSettingsForm(roomJID, roomName, owners, admins, members, false, true, false, false)
+func (c *XMPPClient) SendChatRoomForm(roomJID, roomName string, owners, admins, members []string, adminOnly, allowLeave bool) error {
+	return c.SubmitRoomSettingsForm(roomJID, roomName, owners, admins, members, adminOnly, allowLeave, false, true)
 }
 
 // SubmitRoomSettingsForm mirrors the Edit Chat Room save (frmCustomGroups.SubmitChatRoomForm):
@@ -1963,7 +2057,7 @@ func (c *XMPPClient) CreateGroupChat(roomJID, roomName, ownerID string, memberUs
 			memberJIDs = append(memberJIDs, j)
 		}
 	}
-	_ = c.SendChatRoomForm(bare, roomName, []string{bareJID(c.myJID)}, nil, memberJIDs)
+	_ = c.SendChatRoomForm(bare, roomName, []string{bareJID(c.myJID)}, nil, memberJIDs, false, true)
 
 	// 3. Register groupchat member list on server (cmd='80', semicolon-separated server user IDs)
 	if len(memberUserIDs) > 0 {

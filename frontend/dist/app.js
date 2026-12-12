@@ -2342,6 +2342,7 @@
           personalMessage: contact ? contact.personalMessage : "",
           pinMessage: room ? room.pinMessage : contact ? contact.pinMessage : "",
           members: room ? room.members || [] : [],
+          allowLeave: room ? room.allowLeave !== false : true,
           participants: new Set(),
           lastMsg: m,
           lastIndex: i,
@@ -2419,6 +2420,7 @@
           personalMessage: "",
           pinMessage: r.pinMessage || "",
           members: r.members || [],
+          allowLeave: r.allowLeave !== false,
           lastMsg: null,
           lastIndex: -1,
           count: 0,
@@ -2480,6 +2482,7 @@
           personalMessage: "",
           pinMessage: room.pinMessage || "",
           members: room.members || [],
+          allowLeave: room.allowLeave !== false,
           lastMsg: null,
           count: 0,
         };
@@ -3572,7 +3575,7 @@
           </div>
           ${cur.isRoom
             ? `<div class="insp-actions insp-actions-danger">
-                 <button class="insp-act-btn ghost" data-insp-act="leave-room" title="Leave group chat">Leave group</button>
+                 ${cur.allowLeave !== false ? `<button class="insp-act-btn ghost" data-insp-act="leave-room" title="Leave group chat">Leave group</button>` : ""}
                  <button class="insp-act-btn ghost danger-text" data-insp-act="delete-room" title="Delete group chat and clear local history">Delete chat</button>
                </div>`
             : ""}
@@ -4696,6 +4699,7 @@
                 newKey: res.roomKey,
                 name: res.name || res.roomKey,
                 isActive: true,
+                allowLeave: true,
                 members: [],
               });
             }
@@ -4850,7 +4854,7 @@
     };
     if ($("editRoomNameInput")) $("editRoomNameInput").value = editRoom.name;
     if ($("editRoomAdminOnly")) $("editRoomAdminOnly").checked = Boolean(room && room.adminOnly);
-    if ($("editRoomAllowLeave")) $("editRoomAllowLeave").checked = true;
+    if ($("editRoomAllowLeave")) $("editRoomAllowLeave").checked = !(room && room.allowLeave === false);
     if ($("editRoomAvailSearch")) $("editRoomAvailSearch").value = "";
     if ($("editRoomSelSearch")) $("editRoomSelSearch").value = "";
     updateEditRoomPhotoPreview();
