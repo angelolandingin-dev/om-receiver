@@ -425,6 +425,24 @@ func removeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string
 	}
 }
 
+func getOMDBSetting(profileDir, typ string) string {
+	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(typ) == "" {
+		return ""
+	}
+	dbPath := filepath.Join(profileDir, "OM.db3")
+	if _, err := os.Stat(dbPath); err != nil {
+		return ""
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var v string
+	_ = db.QueryRow(`SELECT COALESCE(value,'') FROM om_settings WHERE type = ? LIMIT 1`, typ).Scan(&v)
+	return v
+}
+
 func updateOMDBPinMessage(profileDir string, serverUserID int64, roomKey string, pin string) {
 	if strings.TrimSpace(profileDir) == "" {
 		return

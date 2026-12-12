@@ -117,6 +117,23 @@ type XMPPPinEvent struct {
 	SyncDate   string
 }
 
+// XMPPReadEntry is one comma-separated entry of a cmd=74/cmd=89 body,
+// split on '|'.
+type XMPPReadEntry struct {
+	Fields []string
+}
+
+// XMPPReadSyncEvent mirrors one cmd=74 (read-state sync reply) or
+// cmd=89 (activity log) message.
+type XMPPReadSyncEvent struct {
+	Cmd        int // 74 or 89
+	RMType     string
+	Matched    bool
+	Chatroom   bool
+	Entries    []XMPPReadEntry
+	LastSyncID string
+}
+
 type XMPPStarEvent struct {
 	FromJID   string
 	MessageID string
@@ -176,6 +193,7 @@ type XMPPCallbacks struct {
 	OnRoomPhotoKey     func(roomBare, photoKey string)
 	OnRoomListSync     func(body string)
 	OnRoomConfig       func(ev XMPPRoomConfigEvent)
+	OnReadSync         func(ev XMPPReadSyncEvent)
 	OnDisconnected     func(err error)
 }
 
@@ -633,6 +651,37 @@ func (c *XMPPClient) handshake(user, password string) error {
 	return nil
 }
 
+// RequestReadMessages mirrors Actions.RequestReadMessages (cmd=74 read-state
+// sync request): rmtype S/R/A, mid = first id (+"|"+ackUID for A), amid = all ids.
+func (c *XMPPClient) RequestReadMessages(rmtype string, ids []string, ackUID int64, syncDate string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	mid := ids[0]
+	if rmtype == "A" && ackUID > 0 {
+		mid += "|" + strconv.FormatInt(ackUID, 10)
+	}
+	dtAttr := ""
+	if strings.TrimSpace(syncDate) != "" {
+		dtAttr = fmt.Sprintf(` dt='%s'`, xmlEscape(strings.TrimSpace(syncDate)))
+	}
+	stanza := fmt.Sprintf(`<message id='%s' from='%s' type='custom' mt='5' cmd='74' mid='%s' amid='%s' rmtype='%s'%s/>`,
+		xmlEscape(generateMessageID()), xmlEscape(c.myJID), xmlEscape(mid), xmlEscape(strings.Join(ids, ",")), xmlEscape(rmtype), dtAttr)
+	logFileRxLine("READTX cmd=74 rmtype=%s ids=%d ackUID=%d", rmtype, len(ids), ackUID)
+	return c.sendRaw(stanza)
+}
+
+// RequestGroupAckLog mirrors ChatRoom.RequestAcknowledgedGroupChatMessage (cmd=74, rmtype=GA).
+func (c *XMPPClient) RequestGroupAckLog(mid string) error {
+	if strings.TrimSpace(mid) == "" {
+		return nil
+	}
+	stanza := fmt.Sprintf(`<message id='%s' from='%s' type='custom' mt='5' cmd='74' mid='%s' rmtype='GA'/>`,
+		xmlEscape(generateMessageID()), xmlEscape(c.myJID), xmlEscape(mid))
+	logFileRxLine("READTX cmd=74 rmtype=GA")
+	return c.sendRaw(stanza)
+}
+
 // readStreamFeatures consumes one <stream:features> element and returns the
 // local names of its direct children (starttls, register, mechanisms, bind, session).
 func readStreamFeatures(dec *xml.Decoder) (map[string]bool, error) {
@@ -916,6 +965,10 @@ type rawMessage struct {
 	SyncDate       string             `xml:"syncdate,attr"`
 	Mode           string             `xml:"mode,attr"`
 	SessionID      string             `xml:"sessionid,attr"`
+	RMType         string             `xml:"rmtype,attr"`
+	Matched        string             `xml:"matched,attr"`
+	LastSyncID     string             `xml:"lastsyncid,attr"`
+	Amid           string             `xml:"amid,attr"`
 	Body           string             `xml:"body"`
 	Subject        string             `xml:"subject"`
 	XList          []rawXEvent        `xml:"x"`
@@ -1499,6 +1552,35 @@ func mapOMShowStatus(show string) string {
 }
 
 func (c *XMPPClient) handleMessage(rm rawMessage) {
+	// Read-state sync (official CAD dispatch is by cmd regardless of type):
+	// cmd=74 replies and cmd=89 activity log.
+	if rm.Cmd == "74" || rm.Cmd == "89" {
+		body := strings.TrimSpace(rm.Body)
+		logFileRxLine("READRX cmd=%s rmtype=%q matched=%q chatroom=%q from=%s bodyLen=%d", rm.Cmd, rm.RMType, rm.Matched, rm.Chatroom, rm.From, len(body))
+		if c.cb.OnReadSync != nil {
+			ev := XMPPReadSyncEvent{
+				Cmd:        74,
+				RMType:     strings.TrimSpace(rm.RMType),
+				Matched:    rm.Matched == "1",
+				Chatroom:   strings.TrimSpace(rm.Chatroom) != "",
+				LastSyncID: strings.TrimSpace(rm.LastSyncID),
+			}
+			if rm.Cmd == "89" {
+				ev.Cmd = 89
+			}
+			if body != "" {
+				for _, ent := range strings.Split(body, ",") {
+					ent = strings.TrimSpace(ent)
+					if ent == "" {
+						continue
+					}
+					ev.Entries = append(ev.Entries, XMPPReadEntry{Fields: strings.Split(ent, "|")})
+				}
+			}
+			c.cb.OnReadSync(ev)
+		}
+		return
+	}
 	if strings.TrimSpace(rm.CRoomName) != "" {
 		c.rememberRoomName(bareJID(rm.From), rm.CRoomName)
 	}

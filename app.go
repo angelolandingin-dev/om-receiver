@@ -822,6 +822,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	OnRoomPhotoKey:     a.handleRoomPhotoKey,
 	OnRoomListSync:     a.handleRoomListSync,
 	OnRoomConfig:       a.handleRoomConfig,
+	OnReadSync:         a.handleXMPPReadSync,
 		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {
@@ -1900,6 +1901,230 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 			"contacts":  contactsCopy,
 			"chatrooms": roomsCopy,
 		})
+	}
+}
+
+// handleXMPPReadSync applies cmd=74 read-state replies and cmd=89 activity
+// log entries, mirroring official UpdateReadMessages / ProcessActivityLogs:
+// room entries and acks land in acknowledged_users, S/R ids clear is_unread.
+func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
+	profDir := a.profileDir
+	username := a.auth.Username
+	if username == "" {
+		username = a.config.Username
+	}
+	a.mu.RLock()
+	nameForUID := func(uid int64) string {
+		if a.meta != nil {
+			if c, ok := a.meta.UsersByServerID[uid]; ok && strings.TrimSpace(c.DisplayName) != "" {
+				return c.DisplayName
+			}
+		}
+		return fmt.Sprintf("%d", uid)
+	}
+	a.mu.RUnlock()
+
+	fieldAt := func(f []string, i int) string {
+		if i < 0 || i >= len(f) {
+			return ""
+		}
+		return strings.TrimSpace(f[i])
+	}
+	uidName := func(s string) string {
+		if uid, err := strconv.ParseInt(s, 10, 64); err == nil && uid > 0 {
+			return nameForUID(uid)
+		}
+		return s
+	}
+	applyRoom := func(entries []XMPPReadEntry) {
+		for _, e := range entries {
+			f := e.Fields
+			if len(f) < 2 || fieldAt(f, 0) == "RE" {
+				continue
+			}
+			msgID := fieldAt(f, 1)
+			if msgID == "" {
+				continue
+			}
+			name := fieldAt(f, 6)
+			if name == "" {
+				name = uidName(fieldAt(f, 3))
+			}
+			go updateOMLogAck(profDir, username, fieldAt(f, 5), msgID, name)
+		}
+	}
+	applyAck := func(entries []XMPPReadEntry) {
+		for _, e := range entries {
+			f := e.Fields
+			if len(f) < 1 {
+				continue
+			}
+			if msgID := fieldAt(f, 0); msgID != "" {
+				go updateOMLogAck(profDir, username, fieldAt(f, 4), msgID, uidName(fieldAt(f, 2)))
+			}
+		}
+	}
+	saveReadDate := func() {
+		go upsertOMDBSetting(profDir, "ReadMessageUpdatedDate", time.Now().UTC().Format("2006-01-02 15:04:05"))
+	}
+
+	if ev.Cmd == 89 {
+		if ev.Chatroom {
+			applyRoom(ev.Entries)
+			return
+		}
+		text2 := ""
+		for _, e := range ev.Entries {
+			f := e.Fields
+			if len(f) < 2 {
+				continue
+			}
+			code := fieldAt(f, 0)
+			id := fieldAt(f, 1)
+			switch code {
+			case "DL":
+				go updateOMLogReceipt(profDir, username, "", id, true, false, "", "")
+				continue
+			case "SR":
+				go deleteOMLogStarred(profDir, username, id)
+			case "GA":
+				go updateOMLogAck(profDir, username, fieldAt(f, 5), id, uidName(fieldAt(f, 3)))
+			case "A":
+				applyAck([]XMPPReadEntry{{Fields: f[1:]}})
+			case "S", "R":
+				go updateOMLogRead(profDir, username, "", id)
+			default:
+				logFileRxLine("READ89SKIP code=%s", code)
+				continue
+			}
+			if id != "" {
+				text2 = id
+			}
+		}
+		if text2 == "" && ev.Matched && ev.LastSyncID != "" {
+			parts := strings.Split(ev.LastSyncID, "|")
+			if len(parts) > 1 {
+				text2 = strings.TrimSpace(parts[1])
+			}
+		}
+		if text2 != "" {
+			go upsertOMDBSetting(profDir, "LastSyncActivityMessageID ", text2)
+		}
+		saveReadDate()
+		return
+	}
+
+	// cmd=74
+	if ev.Chatroom {
+		applyRoom(ev.Entries)
+		saveReadDate()
+		return
+	}
+	if ev.RMType == "GA" {
+		for _, e := range ev.Entries {
+			f := e.Fields
+			if len(f) < 1 {
+				continue
+			}
+			if msgID := fieldAt(f, 0); msgID != "" {
+				go updateOMLogAck(profDir, username, fieldAt(f, 5), msgID, uidName(fieldAt(f, 2)))
+			}
+		}
+		saveReadDate()
+		return
+	}
+	if ev.Matched {
+		switch ev.RMType {
+		case "A":
+			applyAck(ev.Entries)
+		default:
+			for _, e := range ev.Entries {
+				if len(e.Fields) > 1 {
+					if id := fieldAt(e.Fields, 1); id != "" {
+						go updateOMLogRead(profDir, username, "", id)
+					}
+				}
+			}
+		}
+	}
+	saveReadDate()
+}
+
+// requestReadStateSync sends the cmd=74 S/R/A/GA sync requests, mirroring
+// ChatLogHelper's post-log-load calls. Ids are computed from loaded messages.
+func (a *App) requestReadStateSync(client *XMPPClient) {
+	if client == nil {
+		return
+	}
+	a.mu.RLock()
+	msgs := append([]Message{}, a.messages...)
+	selfName := strings.TrimSpace(a.status.SelfName)
+	var selfUID int64
+	peerUIDByConvo := make(map[string]int64)
+	if a.meta != nil {
+		if c, ok := a.meta.UsersByName[strings.ToLower(selfName)]; ok {
+			selfUID = c.ServerUserID
+		}
+	}
+	myUID, _ := strconv.ParseInt(jidLocalPart(bareJID(a.auth.MyJID)), 10, 64)
+	if selfUID == 0 {
+		selfUID = myUID
+	}
+	if a.meta != nil {
+		for _, m := range msgs {
+			if m.IsChatroom || !strings.HasPrefix(m.ConvoKey, "dm:") {
+				continue
+			}
+			if _, done := peerUIDByConvo[m.ConvoKey]; done {
+				continue
+			}
+			peerName := strings.TrimSpace(strings.TrimPrefix(m.ConvoKey, "dm:"))
+			if c, ok := a.meta.UsersByName[strings.ToLower(peerName)]; ok {
+				peerUIDByConvo[m.ConvoKey] = c.ServerUserID
+			}
+		}
+	}
+	a.mu.RUnlock()
+
+	lastOut := make(map[string]string)
+	lastIn := make(map[string]string)
+	ackByPeer := make(map[int64][]string)
+	var roomIDs []string
+	for _, m := range msgs {
+		id := strings.TrimSpace(m.MessageID)
+		if id == "" {
+			continue
+		}
+		if m.IsChatroom {
+			roomIDs = append(roomIDs, id)
+			continue
+		}
+		if m.IsOutgoing {
+			lastOut[m.ConvoKey] = id
+			if uid := peerUIDByConvo[m.ConvoKey]; uid > 0 {
+				ackByPeer[uid] = append(ackByPeer[uid], id)
+			}
+		} else {
+			lastIn[m.ConvoKey] = id
+		}
+	}
+	sIDs := make([]string, 0, len(lastOut))
+	for _, id := range lastOut {
+		sIDs = append(sIDs, id)
+	}
+	rIDs := make([]string, 0, len(lastIn))
+	for _, id := range lastIn {
+		rIDs = append(rIDs, id)
+	}
+	syncDate := getOMDBSetting(a.profileDir, "ReadMessageUpdatedDate")
+	_ = client.RequestReadMessages("S", sIDs, 0, syncDate)
+	_ = client.RequestReadMessages("R", rIDs, 0, syncDate)
+	for uid, ids := range ackByPeer {
+		_ = client.RequestReadMessages("A", ids, uid, syncDate)
+	}
+	if len(roomIDs) > 0 && selfUID > 0 {
+		gaMid := roomIDs[len(roomIDs)-1] + "|" + strconv.FormatInt(selfUID, 10) + "|" + strings.Join(roomIDs, ",")
+		_ = client.RequestGroupAckLog(gaMid)
 	}
 }
 
@@ -3655,6 +3880,7 @@ func (a *App) SyncBacklog(days int) error {
 		return nil
 	}
 	_ = client.RequestStarredSync(lastStarID, lastStarUTC)
+	a.requestReadStateSync(client)
 	return client.RequestBacklogSync(lastMsgID, lastUTC, days)
 }
 
